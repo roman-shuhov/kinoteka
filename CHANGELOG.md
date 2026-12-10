@@ -1,0 +1,46 @@
+# Changelog
+
+## 0.3.0
+
+### Added
+
+- **Two supported ways to run it, each with an installer.** `sudo kinoteka install` sets the server up as a systemd service: a user of its own, the program in `/opt/kinoteka`, a hardened unit, a settings file in `/etc/kinoteka`, started now and at boot (`--dry-run` shows it all first; `kinoteka uninstall` removes it and keeps your data). `scripts/install.sh container` asks for your media folders, writes them into a Compose override, builds and starts the container. `scripts/install.sh` alone asks which of the two.
+- **A setup wizard at the first start**, in the browser and in the terminal (`kinoteka setup`): pick the folders (found ones are suggested with a guess at what they hold), see whether Fetch has a TMDB key, and decide who may open the server. It can be skipped, and run again from Settings → About.
+- **The server makes its own data folder.** Without `--data` it uses `~/.local/share/kinoteka` (`/var/lib/kinoteka` for root, the state directory under systemd). Started as root, as in a container, it creates the folder, hands it to the right user and gives up root for good; `KINOTEKA_RUN_AS` names that user for a folder that is new or root's.
+- **A TMDB key can come with a build** (`KINOTEKA_BUILD_TMDB_KEY` at build time) or with a server (`KINOTEKA_TMDB_KEY`), so Fetch works with nothing typed. A key saved in Settings always takes its place. TMDB's long "read access token" is accepted as well as the short API key.
+- Clearer answers when a folder cannot be used: whether it is missing, a file, or closed to the user the server runs as, and what to do about it.
+
+### Changed
+
+- The Docker image no longer has a fixed user. It starts as root and drops to the owner of `/data` (or `KINOTEKA_RUN_AS`), so `mkdir data` and matching user ids are no longer needed. Start it with `--user` to choose the user yourself, as before.
+- The Compose file no longer lists placeholder media folders; add yours, or let `scripts/install.sh container` write them.
+- `--data` no longer defaults to `./data`. An existing `./data` folder is still found and used when the server is started in the same place.
+- `packaging/kinoteka.service` is now exactly the unit `kinoteka install` writes (data in `/var/lib/kinoteka` through `StateDirectory`, settings from `/etc/kinoteka/kinoteka.env`).
+
+## 0.2.0
+
+### Added
+
+- **Access control.** Connections are sorted into home and outside by their address. Outside connections are refused by default; switch them to *Sign in* to let them in with an account. The home network can be *Open*, *Watch freely* (sign in only to manage) or *Sign in*.
+- **Accounts** with two roles, admin and viewer, managed in Settings → Access or with `kinoteka user …`. Argon2id password hashes, hashed session tokens, sign-in throttling, a list of signed-in devices.
+- `--home-nets` and `--trusted-proxies` to define what home means and which reverse proxies are believed.
+- **Theme music and soundtracks**: `theme.mp3`, `theme-music/` and `Soundtrack/` next to a movie or show are picked up and play from the title's page; optional quiet theme playback per device.
+- **Pull extras and music**: lists a title's trailers and extras (TMDB) and theme song (ThemerrDB on GitHub) and downloads what you tick with yt-dlp into the data folder.
+- A token for plugins (`KINOTEKA_TOKEN`) and three new events: `auth.signed_in`, `auth.failed`, `access.changed`.
+- `scripts/demo.sh`: a real, openly licensed film to try all of this on.
+
+### Changed
+
+- **Upgrading from 0.1:** anything that does not come from a private address, the machine itself, or the server's own IPv6 network is now refused until outside access is switched on. That includes VPN ranges such as Tailscale's `100.64.0.0/10` (add them with `--home-nets +100.64.0.0/10`) and anything arriving through a reverse proxy (list it in `--trusted-proxies`).
+- The Compose file uses host networking so the server sees real client addresses, and the image now contains python3, yt-dlp and Deno.
+- Viewers do not see server file paths; internal error details are shown to admins only.
+- The database moves to schema 2 on first start; older databases are upgraded in place.
+
+### Fixed
+
+- A failed TMDB request could show the request address, including the API key, in its error message.
+- The Docker image had no Python, so Python plugins could not run in a container.
+
+## 0.1.0
+
+First working cut: libraries for movies, shows, photos and home videos; direct play and on-demand HLS conversion; local artwork, NFO, extras and subtitles; collections; the opt-in TMDB fetch; plugins and hooks; signed updates from GitHub or a file; the embedded web client.

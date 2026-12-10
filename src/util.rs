@@ -1,0 +1,280 @@
+//! Small helpers shared across modules.
+
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Seconds since the Unix epoch.
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// Random bytes from the OS, hex encoded. Used for session ids.
+pub fn random_hex(n: usize) -> String {
+    let mut buf = vec![0u8; n];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
+        // Extremely unlikely; fall back to something unique enough for an id.
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        return sha256_hex(format!("{t}-{}", std::process::id()).as_bytes())[..n * 2].to_string();
+    }
+    hex(&buf)
+}
+
+pub fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut buf = [0u8; N];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Lower-cased title with a leading article removed, for alphabetical order.
+pub fn sort_key(title: &str) -> String {
+    let lower = title.trim().to_lowercase();
+    let trimmed = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
+    for article in ["the ", "a ", "an "] {
+        if let Some(rest) = trimmed.strip_prefix(article) {
+            if !rest.trim().is_empty() {
+                return rest.trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Case-folded text used for substring search (SQLite only folds ASCII).
+pub fn search_key(parts: &[Option<&str>]) -> String {
+    parts.iter().flatten().map(|p| p.to_lowercase().replace('ё', "е")).collect::<Vec<_>>().join(" ")
+}
+
+/// Letters and digits only, lower-cased; used to compare titles loosely.
+pub fn norm_title(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parses `YYYY:MM:DD HH:MM:SS` (EXIF) and ISO 8601 timestamps into epoch
+/// seconds. Timestamps without a zone are taken as written (wall-clock time).
+pub fn parse_datetime(s: &str) -> Option<i64> {
+    let s = s.trim().trim_matches('"');
+    let b = s.as_bytes();
+    if b.len() < 10 {
+        return None;
+    }
+    let num = |from: usize, to: usize| -> Option<i64> { s.get(from..to)?.parse::<i64>().ok() };
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 1900 {
+        return None;
+    }
+    let mut secs = days_from_civil(y, mo, d) * 86400;
+    if b.len() >= 19 {
+        if let (Some(h), Some(mi), Some(se)) = (num(11, 13), num(14, 16), num(17, 19)) {
+            secs += h * 3600 + mi * 60 + se;
+        }
+        // Optional zone offset such as +03:00 after the time (and fraction).
+        let rest = &s[19..];
+        if let Some(pos) = rest.rfind(['+', '-']) {
+            let z = &rest[pos..];
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            let digits: String = z[1..].chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() >= 4 {
+                if let (Ok(h), Ok(m)) = (digits[0..2].parse::<i64>(), digits[2..4].parse::<i64>()) {
+                    secs -= sign * (h * 3600 + m * 60);
+                }
+            }
+        }
+    }
+    Some(secs)
+}
+
+/// Compares dotted numeric versions ("0.10.2" > "0.9"). A leading `v` is ignored.
+pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse =
+        |v: &str| -> Vec<u64> { v.trim().trim_start_matches('v').split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0)).collect() };
+    let (mut x, mut y) = (parse(a), parse(b));
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    x.cmp(&y)
+}
+
+/// Why an outgoing request failed — without its URL, which may carry an API key.
+pub fn net_reason(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, _) => format!("the other side answered with status {code}"),
+        ureq::Error::Transport(t) => match t.message() {
+            Some(m) => format!("{}: {m}", t.kind()),
+            None => t.kind().to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_keys_drop_articles() {
+        assert_eq!(sort_key("The Matrix"), "matrix");
+        assert_eq!(sort_key("A Quiet Place"), "quiet place");
+        assert_eq!(sort_key("An Education"), "education");
+        assert_eq!(sort_key("Amélie"), "amélie");
+        assert_eq!(sort_key("Брат 2"), "брат 2");
+        assert_eq!(sort_key("The"), "the");
+    }
+
+    #[test]
+    fn datetimes() {
+        assert_eq!(parse_datetime("1970:01:01 00:00:00"), Some(0));
+        assert_eq!(parse_datetime("2024:05:17 14:03:22"), Some(1715954602));
+        assert_eq!(parse_datetime("2024-05-17T14:03:22.000000Z"), Some(1715954602));
+        assert_eq!(parse_datetime("2024-05-17T14:03:22+03:00"), Some(1715954602 - 3 * 3600));
+        assert_eq!(parse_datetime("2024-05-17"), Some(1715904000));
+        assert_eq!(parse_datetime("garbage"), None);
+    }
+
+    #[test]
+    fn versions() {
+        use std::cmp::Ordering::*;
+        assert_eq!(version_cmp("0.10.2", "0.9"), Greater);
+        assert_eq!(version_cmp("v1.0.0", "1.0"), Equal);
+        assert_eq!(version_cmp("0.1.0", "0.1.1"), Less);
+    }
+}
+
+/// Percent-encodes a value for a query string.
+pub fn url_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The name of the user the server runs as, for messages ("kinoteka", or "user 1000" when it has no name here).
+pub fn whoami() -> String {
+    // SAFETY: no arguments, no failure mode.
+    let uid = unsafe { libc::geteuid() };
+    user_name(uid, &std::fs::read_to_string("/etc/passwd").unwrap_or_default())
+}
+
+pub fn user_name(uid: u32, passwd: &str) -> String {
+    passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.len() > 2 && f[2].parse() == Ok(uid))
+        .map(|f| f[0].to_string())
+        .unwrap_or_else(|| format!("user {uid}"))
+}
+
+/// Docker and Podman both leave a marker; a container only sees what was mounted into it.
+pub fn in_container() -> bool {
+    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() || std::env::var_os("container").is_some()
+}
+
+/// A value quoted for a shell command that someone will copy.
+pub fn sh_quote(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Why a folder cannot be used as a library folder, with what to do about it.
+/// `None` when the server can list it.
+pub fn folder_problem(path: &Path) -> Option<String> {
+    use std::io::ErrorKind;
+    let shown = path.display();
+    let e = match std::fs::read_dir(path) {
+        Ok(_) => return None,
+        Err(e) => e,
+    };
+    let container = if in_container() { " The server runs in a container and only sees folders that were mounted into it." } else { "" };
+    Some(match e.kind() {
+        ErrorKind::NotFound => format!("\"{shown}\" does not exist on the server.{container}"),
+        ErrorKind::PermissionDenied => {
+            let who = whoami();
+            let named = who.trim_start_matches("user ");
+            // The folder that stops us: the deepest one we can still look at.
+            let wall = path.ancestors().find(|a| std::fs::metadata(a).is_ok()).unwrap_or(Path::new("/"));
+            let (wall_q, path_q) = (sh_quote(&wall.to_string_lossy()), sh_quote(&path.to_string_lossy()));
+            let how = if wall == path {
+                format!("sudo setfacl -R -m u:{named}:rX {path_q}")
+            } else {
+                // Passing through a folder needs no more than "x" on it; only the media itself is opened up for reading.
+                format!("sudo setfacl -m u:{named}:x {wall_q} && sudo setfacl -R -m u:{named}:rX {path_q}")
+            };
+            format!("The server runs as {who}, who is not allowed into \"{}\". To let it in: {how}", wall.display())
+        }
+        _ if path.is_file() => format!("\"{shown}\" is a file, not a folder."),
+        _ => format!("\"{shown}\" cannot be opened ({e}).{container}"),
+    })
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn shell_values() {
+        assert_eq!(sh_quote("/srv/media/Movies"), "/srv/media/Movies");
+        assert_eq!(sh_quote("/srv/Home videos"), "'/srv/Home videos'");
+        assert_eq!(sh_quote("/srv/it's $HOME"), "'/srv/it'\\''s $HOME'");
+        assert_eq!(sh_quote(""), "''");
+    }
+
+    #[test]
+    fn query_values() {
+        assert_eq!(url_encode("/srv/media/Home videos"), "/srv/media/Home%20videos");
+        assert_eq!(url_encode("/mnt/фото & co?"), "/mnt/%D1%84%D0%BE%D1%82%D0%BE%20%26%20co%3F");
+    }
+
+    #[test]
+    fn names_for_user_ids() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nkinoteka:x:996:995::/var/lib/kinoteka:/usr/sbin/nologin\n";
+        assert_eq!(user_name(996, passwd), "kinoteka");
+        assert_eq!(user_name(1000, passwd), "user 1000");
+        assert_eq!(user_name(1000, ""), "user 1000");
+    }
+
+    #[test]
+    fn why_a_folder_cannot_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(folder_problem(tmp.path()), None);
+        assert!(folder_problem(&tmp.path().join("missing")).unwrap().contains("does not exist"));
+        let file = tmp.path().join("film.mkv");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(folder_problem(&file).unwrap().contains("is a file"), "{:?}", folder_problem(&file));
+    }
+}

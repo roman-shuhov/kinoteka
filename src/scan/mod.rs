@@ -1,0 +1,388 @@
+//! Library scanning: a single worker thread processes queued libraries, a
+//! file watcher and a timer queue rescans.
+
+pub mod names;
+pub mod nfo;
+pub mod probe;
+pub mod sync;
+pub mod walk;
+
+use crate::config::Config;
+use crate::db::Db;
+use crate::plugins::Events;
+use crate::util::now;
+use anyhow::Result;
+use notify::Watcher;
+use rayon::prelude::*;
+use rusqlite::params;
+use serde::Serialize;
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use sync::ProbeJob;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ScanStatus {
+    pub library_id: i64,
+    pub running: bool,
+    pub queued: bool,
+    pub phase: String,
+    pub total: usize,
+    pub done: usize,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub added: usize,
+    pub removed: usize,
+    pub updated: usize,
+    pub error: Option<String>,
+}
+
+pub struct Scanner {
+    db: Arc<Db>,
+    cfg: Config,
+    events: Events,
+    status: Mutex<HashMap<i64, ScanStatus>>,
+    queue: Mutex<VecDeque<i64>>,
+    wake: Condvar,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Libraries with recent file-system activity, waiting to settle.
+    pending: Mutex<HashMap<i64, Instant>>,
+    watched: Mutex<Vec<(PathBuf, i64)>>,
+    pool: rayon::ThreadPool,
+}
+
+enum Probed {
+    Video(Result<Box<probe::Probe>>),
+    Photo(probe::PhotoInfo),
+}
+
+impl Scanner {
+    pub fn start(db: Arc<Db>, cfg: Config, events: Events) -> Arc<Scanner> {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8);
+        let scanner = Arc::new(Scanner {
+            db,
+            cfg,
+            events,
+            status: Mutex::new(HashMap::new()),
+            queue: Mutex::new(VecDeque::new()),
+            wake: Condvar::new(),
+            watcher: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            watched: Mutex::new(Vec::new()),
+            pool: rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("probe-{i}")).build().expect("probe pool"),
+        });
+
+        let worker = scanner.clone();
+        std::thread::Builder::new()
+            .name("scanner".into())
+            .spawn(move || loop {
+                let id = {
+                    let mut q = worker.queue.lock().unwrap();
+                    loop {
+                        if let Some(id) = q.pop_front() {
+                            break id;
+                        }
+                        q = worker.wake.wait(q).unwrap();
+                    }
+                };
+                if let Err(e) = worker.scan_library(id) {
+                    tracing::error!("scan of library {id} failed: {e:#}");
+                    worker.update(id, |s| {
+                        s.running = false;
+                        s.finished_at = Some(now());
+                        s.error = Some(format!("{e:#}"));
+                    });
+                }
+            })
+            .expect("scanner thread");
+
+        // Debounce file-system events and run the periodic rescan.
+        let ticker = scanner.clone();
+        std::thread::Builder::new()
+            .name("scan-timer".into())
+            .spawn(move || {
+                let mut last_full = Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let due: Vec<i64> = {
+                        let mut pending = ticker.pending.lock().unwrap();
+                        let due: Vec<i64> =
+                            pending.iter().filter(|(_, t)| t.elapsed() > Duration::from_secs(8)).map(|(id, _)| *id).collect();
+                        for id in &due {
+                            pending.remove(id);
+                        }
+                        due
+                    };
+                    for id in due {
+                        ticker.request(id);
+                    }
+                    let hours: u64 = ticker.db.setting("scan.interval_hours").and_then(|v| v.parse().ok()).unwrap_or(12);
+                    if hours > 0 && last_full.elapsed() > Duration::from_secs(hours * 3600) {
+                        last_full = Instant::now();
+                        ticker.request_all();
+                    }
+                }
+            })
+            .expect("scan timer thread");
+
+        scanner.rewatch();
+        scanner
+    }
+
+    fn update(&self, id: i64, f: impl FnOnce(&mut ScanStatus)) {
+        let mut all = self.status.lock().unwrap();
+        let s = all.entry(id).or_insert_with(|| ScanStatus { library_id: id, ..Default::default() });
+        f(s);
+    }
+
+    pub fn status(&self) -> Vec<ScanStatus> {
+        let mut v: Vec<ScanStatus> = self.status.lock().unwrap().values().cloned().collect();
+        v.sort_by_key(|s| s.library_id);
+        v
+    }
+
+    pub fn forget(&self, id: i64) {
+        self.status.lock().unwrap().remove(&id);
+    }
+
+    /// Queues a scan unless that library is already waiting.
+    pub fn request(&self, id: i64) {
+        {
+            let mut q = self.queue.lock().unwrap();
+            if q.contains(&id) {
+                return;
+            }
+            q.push_back(id);
+        }
+        self.update(id, |s| s.queued = true);
+        self.wake.notify_one();
+    }
+
+    pub fn request_all(&self) {
+        let ids: Vec<i64> = self
+            .db
+            .get()
+            .ok()
+            .and_then(|c| {
+                let mut stmt = c.prepare("SELECT id FROM libraries ORDER BY id").ok()?;
+                let ids = stmt.query_map([], |r| r.get(0)).ok()?.flatten().collect();
+                Some(ids)
+            })
+            .unwrap_or_default();
+        for id in ids {
+            self.request(id);
+        }
+    }
+
+    /// (Re)registers file-system watches for every library folder.
+    pub fn rewatch(self: &Arc<Self>) {
+        let libs: Vec<(i64, Vec<String>)> = self
+            .db
+            .get()
+            .ok()
+            .and_then(|c| {
+                let mut stmt = c.prepare("SELECT id, paths FROM libraries").ok()?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                    .ok()?
+                    .flatten()
+                    .map(|(id, p)| (id, serde_json::from_str(&p).unwrap_or_default()))
+                    .collect();
+                Some(rows)
+            })
+            .unwrap_or_default();
+        let mut roots: Vec<(PathBuf, i64)> = Vec::new();
+        for (id, paths) in libs {
+            for p in paths {
+                roots.push((PathBuf::from(p), id));
+            }
+        }
+        *self.watched.lock().unwrap() = roots.clone();
+
+        let me = Arc::downgrade(self);
+        let handler = move |res: notify::Result<notify::Event>| {
+            let (Ok(event), Some(me)) = (res, me.upgrade()) else { return };
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            let watched = me.watched.lock().unwrap();
+            let mut pending = me.pending.lock().unwrap();
+            for path in &event.paths {
+                for (root, id) in watched.iter() {
+                    if path.starts_with(root) {
+                        pending.insert(*id, Instant::now());
+                    }
+                }
+            }
+        };
+        let mut slot = self.watcher.lock().unwrap();
+        *slot = None;
+        match notify::recommended_watcher(handler) {
+            Ok(mut w) => {
+                for (root, _) in &roots {
+                    if root.is_dir() {
+                        if let Err(e) = w.watch(root, notify::RecursiveMode::Recursive) {
+                            tracing::warn!("cannot watch {} for changes ({e}); relying on periodic scans", root.display());
+                        }
+                    }
+                }
+                *slot = Some(w);
+            }
+            Err(e) => tracing::warn!("file watching unavailable: {e}"),
+        }
+    }
+
+    fn probe_one(&self, job: &ProbeJob) -> Probed {
+        if job.item_kind == "photo" {
+            Probed::Photo(probe::photo_info(&job.path))
+        } else {
+            Probed::Video(probe::probe_file(&self.cfg.ffprobe, &job.path).map(Box::new))
+        }
+    }
+
+    fn store_probes(&self, jobs: &[ProbeJob], results: Vec<Probed>) -> Result<()> {
+        let mut conn = self.db.get()?;
+        let tx = conn.transaction()?;
+        for (job, result) in jobs.iter().zip(results) {
+            match result {
+                Probed::Photo(info) => {
+                    tx.execute("UPDATE files SET probed=1 WHERE id=?1", [job.file_id])?;
+                    tx.execute(
+                        "UPDATE items SET width=?1, height=?2, taken_at=?3 WHERE id=?4",
+                        params![info.width, info.height, info.taken_at.unwrap_or(job.mtime), job.item_id],
+                    )?;
+                }
+                Probed::Video(Ok(p)) => {
+                    tx.execute("UPDATE files SET probed=1, probe=?1 WHERE id=?2", params![serde_json::to_string(&p)?, job.file_id])?;
+                    if job.main {
+                        let (w, h) = p.video.as_ref().map(|v| (Some(v.width), Some(v.height))).unwrap_or((None, None));
+                        tx.execute(
+                            "UPDATE items SET duration=?1, width=?2, height=?3 WHERE id=?4",
+                            params![p.duration, w, h, job.item_id],
+                        )?;
+                        if job.item_kind == "video" {
+                            tx.execute("UPDATE items SET taken_at=?1 WHERE id=?2", params![p.created.unwrap_or(job.mtime), job.item_id])?;
+                        }
+                    }
+                }
+                Probed::Video(Err(e)) => {
+                    tracing::warn!("{}: {e:#}", job.path.display());
+                    // ffprobe itself could not be started (not installed yet): leave the
+                    // file unanalysed so the next scan tries again. A file ffprobe ran on
+                    // and could not read is not retried until it changes.
+                    let tool_missing = e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some());
+                    if !tool_missing {
+                        tx.execute("UPDATE files SET probed=1, probe=NULL WHERE id=?1", [job.file_id])?;
+                    }
+                    if job.main && job.item_kind == "video" {
+                        tx.execute("UPDATE items SET taken_at=COALESCE(taken_at, ?1) WHERE id=?2", params![job.mtime, job.item_id])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn scan_library(&self, id: i64) -> Result<()> {
+        let Some(lib) = sync::load_library(&*self.db.get()?, id)? else {
+            self.forget(id);
+            return Ok(());
+        };
+        let started = Instant::now();
+        self.update(id, |s| {
+            *s = ScanStatus { library_id: id, running: true, phase: "Looking for files".into(), started_at: now(), ..Default::default() }
+        });
+        self.events.emit("library.scan.started", json!({ "library": lib }));
+
+        let mut found = Vec::new();
+        let mut roots_ok = Vec::new();
+        let mut missing = Vec::new();
+        for p in &lib.paths {
+            let path = Path::new(p);
+            if !path.is_dir() {
+                missing.push(p.clone());
+                continue;
+            }
+            roots_ok.push(p.clone());
+            match lib.kind.as_str() {
+                "movies" => walk::walk_movies(path, &mut found),
+                "shows" => walk::walk_shows(path, &mut found),
+                "photos" => walk::walk_personal(path, true, &mut found),
+                _ => walk::walk_personal(path, false, &mut found),
+            }
+        }
+
+        self.update(id, |s| s.phase = "Updating library".into());
+        let first_scan = lib.scanned_at.is_none();
+        let res = {
+            let mut conn = self.db.get()?;
+            sync::apply(&mut conn, &lib, &roots_ok, &found)?
+        };
+        drop(found);
+
+        let total = res.probe.len();
+        self.update(id, |s| {
+            s.phase = "Reading media details".into();
+            s.total = total;
+            s.added = res.added.len();
+            s.removed = res.removed.len();
+            s.updated = res.updated;
+        });
+        let done = AtomicUsize::new(0);
+        self.pool.install(|| {
+            res.probe.par_chunks(24).for_each(|chunk| {
+                let results: Vec<Probed> = chunk.iter().map(|j| self.probe_one(j)).collect();
+                if let Err(e) = self.store_probes(chunk, results) {
+                    tracing::error!("storing media details failed: {e:#}");
+                }
+                let n = done.fetch_add(chunk.len(), Ordering::Relaxed) + chunk.len();
+                self.update(id, |s| s.done = n);
+            });
+        });
+
+        self.db.get()?.execute("UPDATE libraries SET scanned_at=?1 WHERE id=?2", params![now(), id])?;
+        for removed in &res.removed_ids {
+            let _ = std::fs::remove_dir_all(self.cfg.meta_dir().join("items").join(removed.to_string()));
+        }
+        let error = (!missing.is_empty()).then(|| format!("Folder not found: {}", missing.join(", ")));
+        self.update(id, |s| {
+            s.running = false;
+            s.phase = "Done".into();
+            s.finished_at = Some(now());
+            s.error = error.clone();
+        });
+        tracing::info!(
+            "scanned \"{}\": {} items, +{} -{} ~{}, {} files analysed in {:.1}s",
+            lib.name,
+            res.seen,
+            res.added.len(),
+            res.removed.len(),
+            res.updated,
+            total,
+            started.elapsed().as_secs_f64()
+        );
+
+        // The very first scan of a library would flood plugins with one event
+        // per item; they get the summary instead.
+        if !first_scan {
+            for item in &res.added {
+                self.events.emit("item.added", json!({ "item": item, "library": lib }));
+            }
+            for item in &res.removed {
+                self.events.emit("item.removed", json!({ "item": item, "library": lib }));
+            }
+        }
+        self.events.emit(
+            "library.scan.finished",
+            json!({
+                "library": lib, "first_scan": first_scan, "added": res.added.len(), "removed": res.removed.len(),
+                "updated": res.updated, "missing_folders": missing,
+            }),
+        );
+        Ok(())
+    }
+}

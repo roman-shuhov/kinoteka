@@ -1,0 +1,572 @@
+//! Kinoteka — an offline-first home media server.
+//!
+//! One binary serves the JSON API, the web client, direct streams and
+//! on-demand HLS transcodes. It never contacts the internet on its own; see
+//! the "Network behaviour" section of the README for the opt-in paths, and
+//! "Access" for how connections from outside the home network are handled.
+
+mod access;
+mod api;
+mod auth;
+mod config;
+mod datadir;
+mod db;
+mod error;
+mod images;
+mod install;
+mod media;
+mod model;
+mod plugins;
+mod pull;
+mod scan;
+mod setup;
+mod tmdb;
+mod update;
+mod util;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use config::{Config, APP_NAME, VERSION};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "kinoteka", version, about = "Offline-first home media server for movies, shows, photos and home videos")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    serve: ServeArgs,
+}
+
+#[derive(Args, Clone)]
+struct ServeArgs {
+    /// Where the database, artwork, cache and plugins live. Created if missing. Without this:
+    /// the service's state directory, else ./data if one exists from before,
+    /// else ~/.local/share/kinoteka (/var/lib/kinoteka for root)
+    #[arg(long, env = "KINOTEKA_DATA", global = true)]
+    data: Option<PathBuf>,
+    /// Address and port to listen on
+    #[arg(long, env = "KINOTEKA_BIND", default_value = "0.0.0.0:8321", global = true)]
+    bind: SocketAddr,
+    #[arg(long, env = "KINOTEKA_FFMPEG", default_value = "ffmpeg", global = true)]
+    ffmpeg: PathBuf,
+    #[arg(long, env = "KINOTEKA_FFPROBE", default_value = "ffprobe", global = true)]
+    ffprobe: PathBuf,
+    /// Downloader for trailers and theme music; only used when you pull them for a title
+    #[arg(long = "yt-dlp", env = "KINOTEKA_YTDLP", default_value = "yt-dlp", global = true)]
+    ytdlp: PathBuf,
+    /// Extra options passed to yt-dlp, separated by spaces, e.g. `--js-runtimes node`
+    #[arg(long = "yt-dlp-args", env = "KINOTEKA_YTDLP_ARGS", default_value = "", global = true, allow_hyphen_values = true)]
+    ytdlp_args: String,
+    /// Never contact the internet: disables fetching details, pulling extras and music, and update checks
+    #[arg(long, env = "KINOTEKA_OFFLINE", global = true, action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
+    offline: bool,
+    /// Report available updates but never replace the binary (containers, packages)
+    #[arg(long, env = "KINOTEKA_NO_SELF_UPDATE", global = true, action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
+    no_self_update: bool,
+    /// Extra host names that count as home-network names (comma separated, `*` for any)
+    #[arg(long, env = "KINOTEKA_ALLOWED_HOSTS", value_delimiter = ',', global = true)]
+    allowed_hosts: Vec<String>,
+    /// Address ranges that count as the home network, e.g. `192.168.2.0/24`. Replaces the
+    /// built-in list (private and link-local ranges); start with `+` to add to it instead
+    #[arg(long, env = "KINOTEKA_HOME_NETS", value_delimiter = ',', global = true)]
+    home_nets: Vec<String>,
+    /// Reverse proxies whose `X-Forwarded-For` is believed, e.g. `127.0.0.1`. Without this,
+    /// anything that arrives through a proxy is treated as coming from outside
+    #[arg(long, env = "KINOTEKA_TRUSTED_PROXIES", value_delimiter = ',', global = true)]
+    trusted_proxies: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default)
+    Serve,
+    /// Create an Ed25519 key pair for signing releases
+    Keygen {
+        /// File to write the private key to
+        #[arg(long, default_value = "release.key")]
+        out: PathBuf,
+    },
+    /// Build a signed update bundle from a compiled binary
+    Pack {
+        #[arg(long)]
+        binary: PathBuf,
+        /// Version of that binary, e.g. 0.2.0
+        #[arg(long)]
+        version: String,
+        /// `<os>-<arch>` of that binary; defaults to this machine's
+        #[arg(long)]
+        target: Option<String>,
+        /// Private key file from `keygen` (or set KINOTEKA_SIGNING_KEY)
+        #[arg(long)]
+        key: Option<PathBuf>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Check an update bundle against the trusted release keys
+    Verify { file: PathBuf },
+    /// Manage sign-in accounts (works while the server is running)
+    User {
+        #[command(subcommand)]
+        action: UserCommand,
+    },
+    /// Install as a systemd service: a user of its own, the program in /opt/kinoteka, a unit — then start it
+    Install {
+        /// The account the service runs as; created if it does not exist
+        #[arg(long, default_value = "kinoteka")]
+        service_user: String,
+        /// Where the program is installed
+        #[arg(long, default_value = "/opt/kinoteka")]
+        prefix: PathBuf,
+        /// Show what would be done without changing anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Write everything, but do not start the service yet
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Stop and remove the systemd service; the library's data and settings are kept
+    Uninstall {
+        #[arg(long, default_value = "/opt/kinoteka")]
+        prefix: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Set up a running server from the console: folders, the TMDB key, an account
+    Setup,
+    /// Show or change who may connect
+    Access {
+        /// Connections from outside the home network: `off` refuses them, `signin` makes them sign in
+        #[arg(long)]
+        outside: Option<String>,
+        /// The home network: `open` (no sign-in), `watch` (sign in only to manage) or `signin`
+        #[arg(long)]
+        home: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCommand {
+    /// Add an account; the password is asked for, or read from standard input
+    Add {
+        name: String,
+        /// May only watch, not manage the server
+        #[arg(long)]
+        viewer: bool,
+    },
+    /// Set a new password and sign the account out everywhere
+    Passwd { name: String },
+    /// Remove an account
+    Remove { name: String },
+    /// List accounts
+    List,
+}
+
+/// Reads a password without showing it. From a pipe, takes the first line.
+fn read_password(prompt: &str) -> Result<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    let read_hidden = |prompt: &str| -> Result<String> {
+        eprint!("{prompt}");
+        std::io::stderr().flush()?;
+        // SAFETY: plain termios calls on our own standard input.
+        let mut term: libc::termios = unsafe { std::mem::zeroed() };
+        let have = unsafe { libc::tcgetattr(0, &mut term) } == 0;
+        if have {
+            let mut quiet = term;
+            quiet.c_lflag &= !libc::ECHO;
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
+        }
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        if have {
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &term) };
+        }
+        eprintln!();
+        read?;
+        Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    };
+    let first = read_hidden(prompt)?;
+    if read_hidden("Once more: ")? != first {
+        anyhow::bail!("the two entries differ; nothing was changed");
+    }
+    Ok(first)
+}
+
+/// The data folder: the one that was asked for, or the default for this user.
+fn data_dir(args: &ServeArgs) -> PathBuf {
+    args.data.clone().unwrap_or_else(|| {
+        // SAFETY: no arguments, no failure mode.
+        let root = unsafe { libc::geteuid() } == 0;
+        datadir::default_dir(&|key| std::env::var(key).ok(), std::path::Path::new("data/kinoteka.db").exists(), root)
+    })
+}
+
+fn open_db(args: &ServeArgs) -> Result<Arc<db::Db>> {
+    let dir = data_dir(args);
+    // Run from a root shell (docker exec), these commands still act as the folder's owner.
+    datadir::enter(&dir, false)?;
+    let path = dir.join("kinoteka.db");
+    if !path.exists() {
+        anyhow::bail!("no database at {} — pass --data, or start the server once first", path.display());
+    }
+    db::Db::open(&path)
+}
+
+/// Unwraps the message of an API-style error for the terminal.
+fn plain<T>(r: error::Result<T>) -> Result<T> {
+    r.map_err(|e| match e {
+        error::AppError::Internal(e) => e,
+        error::AppError::NotFound(m)
+        | error::AppError::BadRequest(m)
+        | error::AppError::Forbidden(m)
+        | error::AppError::Unauthorized(m)
+        | error::AppError::TooMany(m)
+        | error::AppError::Unavailable(m) => anyhow::anyhow!(m),
+    })
+}
+
+fn user_command(args: &ServeArgs, action: UserCommand) -> Result<()> {
+    let db = open_db(args)?;
+    let c = db.get()?;
+    match action {
+        UserCommand::Add { name, viewer } => {
+            let role = if viewer && auth::count_users(&c).0 > 0 { auth::Role::Viewer } else { auth::Role::Admin };
+            let password = read_password(&format!("Password for {name}: "))?;
+            plain(auth::user_add(&c, &name, &password, role))?;
+            println!("Added {} account \"{}\".", role.as_str(), name.trim());
+        }
+        UserCommand::Passwd { name } => {
+            let user = plain(auth::user_find(&c, &name))?.with_context(|| format!("no account called \"{name}\""))?;
+            let password = read_password(&format!("New password for {}: ", user.name))?;
+            plain(auth::user_set_password(&c, user.id, &password, None))?;
+            println!("Password changed; {} is signed out everywhere.", user.name);
+        }
+        UserCommand::Remove { name } => {
+            let user = plain(auth::user_find(&c, &name))?.with_context(|| format!("no account called \"{name}\""))?;
+            let tx = c.unchecked_transaction()?;
+            tx.execute("DELETE FROM users WHERE id=?1", [user.id])?;
+            if auth::check_modes(&tx, auth::Modes::load(&db)).is_err() {
+                anyhow::bail!("this account is still needed for sign-in; change `kinoteka access` or add another account first");
+            }
+            tx.commit()?;
+            println!("Removed \"{}\".", user.name);
+        }
+        UserCommand::List => {
+            let mut stmt = c.prepare("SELECT name, role FROM users ORDER BY role, name COLLATE NOCASE")?;
+            let rows: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            if rows.is_empty() {
+                println!("No accounts yet. Add one with: kinoteka user add NAME");
+            }
+            for (name, role) in rows {
+                println!("{role:<7} {name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn access_command(args: &ServeArgs, outside: Option<String>, home: Option<String>) -> Result<()> {
+    let db = open_db(args)?;
+    let mut modes = auth::Modes::load(&db);
+    let changed = outside.is_some() || home.is_some();
+    if let Some(o) = outside {
+        modes.outside = auth::Modes::parse_outside(&o).context("--outside is `off` or `signin`")?;
+    }
+    if let Some(h) = home {
+        modes.home = auth::Modes::parse_home(&h).context("--home is `open`, `watch` or `signin`")?;
+    }
+    if changed {
+        plain(auth::check_modes(&*db.get()?, modes))?;
+        db.set_setting("access.outside", modes.outside_str())?;
+        db.set_setting("access.home", modes.home_str())?;
+    }
+    let (users, admins) = auth::count_users(&*db.get()?);
+    println!(
+        "Outside connections: {}",
+        match modes.outside {
+            auth::Outside::Off => "refused",
+            auth::Outside::SignIn => "must sign in",
+        }
+    );
+    println!(
+        "Home network:        {}",
+        match modes.home {
+            auth::Home::Open => "open, no sign-in",
+            auth::Home::Watch => "watch without sign-in; sign in to manage",
+            auth::Home::SignIn => "must sign in",
+        }
+    );
+    println!("Accounts:            {users} ({admins} admin)");
+    if changed {
+        println!("A running server picks this up within a few seconds.");
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<()> {
+    let mut cli = Cli::parse();
+    // `kinoteka setup`, `user` and `access` typed in a shell mean the server
+    // installed on this machine: use its port and data folder unless told
+    // otherwise. (The service itself gets these from systemd.)
+    if matches!(cli.command, Some(Command::Setup | Command::User { .. } | Command::Access { .. })) {
+        let mut found = false;
+        for (key, value) in install::service_env() {
+            if key.starts_with("KINOTEKA_") && std::env::var_os(&key).is_none() {
+                std::env::set_var(&key, value);
+                found = true;
+            }
+        }
+        if found {
+            cli = Cli::parse();
+        }
+    }
+    if !matches!(cli.command, None | Some(Command::Serve)) {
+        // One-shot commands print to a terminal or a pipe: end quietly when
+        // the reader goes away (`kinoteka user list | head`) instead of failing loudly.
+        // SAFETY: restores the default action for one signal, before any thread exists.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    }
+    match cli.command {
+        None | Some(Command::Serve) => serve(cli.serve),
+        Some(Command::Keygen { out }) => {
+            let (private, public) = update::keygen()?;
+            std::fs::write(&out, format!("{private}\n")).with_context(|| format!("writing {}", out.display()))?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
+            println!("Private key written to {} — keep it secret and offline.", out.display());
+            println!("Public key (add this line to keys/release.pub before building):\n{public}");
+            Ok(())
+        }
+        Some(Command::Pack { binary, version, target, key, notes, out }) => {
+            let private = match key {
+                Some(path) => std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?,
+                None => std::env::var("KINOTEKA_SIGNING_KEY").context("pass --key or set KINOTEKA_SIGNING_KEY")?,
+            };
+            let target = target.unwrap_or_else(update::current_target);
+            let m = update::pack(&binary, &version, &target, &private, notes, &out)?;
+            println!("{} — version {} for {} ({} bytes, sha256 {})", out.display(), m.version, m.target, m.size, m.sha256);
+            Ok(())
+        }
+        Some(Command::Verify { file }) => {
+            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let bundle = update::open_bundle(&bytes, &update::trusted_keys())?;
+            println!("Signature OK — version {} for {} ({} bytes)", bundle.manifest.version, bundle.manifest.target, bundle.manifest.size);
+            Ok(())
+        }
+        Some(Command::Install { service_user, prefix, dry_run, no_start }) => install::install(&install::Options {
+            user: service_user,
+            prefix,
+            bind: cli.serve.bind,
+            data: cli.serve.data.clone(),
+            dry_run,
+            start: !no_start,
+        }),
+        Some(Command::Uninstall { prefix, dry_run }) => install::uninstall(&prefix, dry_run),
+        Some(Command::Setup) => setup::run(cli.serve.bind),
+        Some(Command::User { action }) => user_command(&cli.serve, action),
+        Some(Command::Access { outside, home }) => access_command(&cli.serve, outside, home),
+    }
+}
+
+fn serve(args: ServeArgs) -> Result<()> {
+    tracing_subscriber::fmt().with_target(false).init();
+    // First of all, before any thread exists: make the data folder and, if
+    // started as root, stop being root.
+    let chosen = data_dir(&args);
+    if let Some(note) = datadir::enter(&chosen, true)? {
+        tracing::info!("{note}");
+    }
+    let data_dir = std::fs::canonicalize(&chosen)?;
+    let net_policy = access::NetPolicy::from_args(&args.home_nets, &args.trusted_proxies)?;
+    let env_or = |key: &str, default: &str| std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string());
+    let cfg = Config {
+        data_dir,
+        bind: args.bind,
+        ffmpeg: args.ffmpeg,
+        ffprobe: args.ffprobe,
+        ytdlp: args.ytdlp,
+        // A key that came with this copy: set for this server, or put into an official build.
+        tmdb_key: std::env::var("KINOTEKA_TMDB_KEY")
+            .ok()
+            .or_else(|| config::BUILTIN_TMDB_KEY.map(str::to_string))
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+        ytdlp_args: args.ytdlp_args.split_whitespace().map(str::to_string).collect(),
+        offline: args.offline,
+        self_update: !args.no_self_update,
+        allowed_hosts: args.allowed_hosts.iter().map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty()).collect(),
+        // Overridable so the test-suite can point at local stand-ins.
+        tmdb_api: env_or("KINOTEKA_TMDB_API", "https://api.themoviedb.org/3"),
+        tmdb_img: env_or("KINOTEKA_TMDB_IMG", "https://image.tmdb.org/t/p"),
+        github_api: env_or("KINOTEKA_GITHUB_API", "https://api.github.com"),
+        // The database lives on GitHub; the project's own site is the second choice.
+        themes_api: env_or(
+            "KINOTEKA_THEMES_API",
+            "https://raw.githubusercontent.com/Themerr/ThemerrDB/gh-pages,https://themerr.lizardbyte.dev/ThemerrDB",
+        )
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect(),
+    };
+    for dir in [cfg.cache_dir(), cfg.meta_dir(), cfg.plugins_dir()] {
+        std::fs::create_dir_all(&dir)?;
+    }
+    let db = db::Db::open(&cfg.db_path())?;
+    if db.setting("server.id").is_none() {
+        db.set_setting("server.id", &util::random_hex(8))?;
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let restart = runtime.block_on(run(cfg, db, net_policy))?;
+    // Give streaming connections a moment, then drop everything.
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    if let Some(exe) = restart {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+        anyhow::bail!("could not restart into {}: {err}", exe.display());
+    }
+    Ok(())
+}
+
+/// Runs the server until it is told to stop. Returns the binary to restart
+/// into when the stop was caused by an update.
+async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Result<Option<PathBuf>> {
+    let plugin_token = auth::new_token()?;
+    let (events, plugin_host) = plugins::start(cfg.clone(), db.clone(), plugin_token.clone());
+    let scanner = scan::Scanner::start(db.clone(), cfg.clone(), events.clone());
+    let hls = media::hls::HlsManager::new(cfg.transcode_dir(), cfg.ffmpeg.clone());
+    let app: api::AppState = Arc::new(api::App {
+        images: images::Images::new(cfg.clone()),
+        updater: update::Updater::new(cfg.clone(), db.clone()),
+        pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),
+        tools: RwLock::new(media::tools::Tools::default()),
+        access: access::Access::new(net_policy),
+        auth: auth::Auth::new(db.clone(), plugin_token)?,
+        restart: tokio::sync::Notify::new(),
+        started_at: util::now(),
+        cfg: cfg.clone(),
+        db: db.clone(),
+        scanner: scanner.clone(),
+        events: events.clone(),
+        plugins: plugin_host,
+        hls: hls.clone(),
+    });
+
+    // Probe ffmpeg in the background; the server is usable meanwhile.
+    {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            let tools = media::tools::detect(&app.cfg.ffmpeg, &app.cfg.ffprobe, &app.cfg.ytdlp);
+            match &tools.ffmpeg {
+                Some(v) => tracing::info!(
+                    "ffmpeg {v}: software H.264 {}, hardware (VAAPI) {}, HDR tone mapping {}",
+                    if tools.libx264 { "yes" } else { "no" },
+                    tools.vaapi_device.as_deref().unwrap_or("no"),
+                    if tools.tonemap { "yes" } else { "no" }
+                ),
+                None => tracing::warn!("ffmpeg was not found: scanning works, but nothing can be transcoded or thumbnailed"),
+            }
+            if !tools.ffprobe {
+                tracing::warn!("ffprobe was not found: videos cannot be analysed");
+            }
+            *app.tools.write().unwrap() = tools;
+        });
+    }
+
+    // Optional daily update check — off unless enabled in Settings.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+                let wanted = api::blocking(|| !app.cfg.offline && app.db.setting_bool("update.auto_check", false));
+                if wanted {
+                    let app2 = app.clone();
+                    if let Ok(Ok(state)) = tokio::task::spawn_blocking(move || app2.updater.check()).await {
+                        if state.available {
+                            app.events.emit("update.available", serde_json::json!({ "current": VERSION, "latest": state.latest }));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    scanner.request_all();
+    let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;
+    tracing::info!("{APP_NAME} {VERSION} is listening on http://{}", cfg.bind);
+    tracing::info!("data folder: {}", cfg.data_dir.display());
+    if setup::needed(&app.db) {
+        tracing::info!("first start: open {} on a device at home to set up the library", setup::reachable_url(cfg.bind));
+        tracing::info!("(or set it up from this console with: kinoteka setup)");
+    }
+    if cfg.offline {
+        tracing::info!("offline mode: fetching, pulling and update checks are disabled");
+    }
+    {
+        let modes = app.auth.modes();
+        tracing::info!(
+            "access: outside connections {}; home network {} ({})",
+            if modes.outside == auth::Outside::Off { "are refused" } else { "must sign in" },
+            match modes.home {
+                auth::Home::Open => "is open, no sign-in",
+                auth::Home::Watch => "watches without sign-in",
+                auth::Home::SignIn => "must sign in",
+            },
+            app.access.home_ranges().join(", ")
+        );
+        if !app.access.policy.trusted_proxies.is_empty() {
+            let list: Vec<String> = app.access.policy.trusted_proxies.iter().map(|n| n.to_string()).collect();
+            tracing::info!("trusting X-Forwarded-For from {}", list.join(", "));
+        }
+    }
+    events.emit("server.started", serde_json::json!({ "version": VERSION }));
+
+    let restarting = Arc::new(AtomicBool::new(false));
+    let shutdown = {
+        let (app, restarting) = (app.clone(), restarting.clone());
+        async move {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => tracing::info!("stopping"),
+                _ = term.recv() => tracing::info!("stopping"),
+                _ = app.restart.notified() => restarting.store(true, Ordering::SeqCst),
+            }
+        }
+    };
+    let router = api::router(app.clone());
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(async {
+                let _ = stop_rx.await;
+            })
+            .await
+    });
+    shutdown.await;
+    let _ = stop_tx.send(());
+    // Open video streams would keep a graceful shutdown waiting forever.
+    let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
+    hls.close_all().await;
+    Ok(restarting.load(Ordering::SeqCst).then(|| app.updater.exe.clone()))
+}

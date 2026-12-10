@@ -1,0 +1,10 @@
+/target
+/data
+/dist
+*.key
+__pycache__/
+.DS_Store
+/demo/
+# Written by scripts/install.sh for this machine: media folders, port, user.
+/docker-compose.override.yml
+/docker-compose.override.yml.bak

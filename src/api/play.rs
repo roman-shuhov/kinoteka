@@ -1,0 +1,280 @@
+//! Playback: negotiation, direct streaming, HLS, subtitles and images.
+
+use super::{blocking, AppState};
+use crate::error::{AppError, Result};
+use crate::images::Rendered;
+use crate::media::decide::{decide, quality_options, Method, PlayRequest};
+use crate::media::subs;
+use crate::model::{self, FileRow};
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rusqlite::OptionalExtension;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+fn load_file(app: &AppState, id: i64) -> Result<FileRow> {
+    blocking(|| -> Result<FileRow> { model::get_file(&*app.db.get()?, id)?.ok_or_else(|| AppError::not_found("file not found")) })
+}
+
+/// Serves a file from disk with Range and conditional-request support.
+async fn serve_path(path: &std::path::Path, mime: Option<&str>, req: Request, cache: &'static str) -> Response {
+    let service = match mime.and_then(|m| m.parse::<mime::Mime>().ok()) {
+        Some(m) => ServeFile::new_with_mime(path, &m),
+        None => ServeFile::new(path),
+    };
+    match service.oneshot(req).await {
+        Ok(res) => {
+            let mut res = res.into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+            res
+        }
+        Err(e) => match e {},
+    }
+}
+
+/// The untouched file, for direct play and downloads.
+pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Request) -> Result<Response> {
+    let file = load_file(&app, id)?;
+    let path = std::path::Path::new(&file.path);
+    // Browsers refuse QuickTime's own type even when they can play the content.
+    let mime = match crate::scan::names::ext_of(path).as_str() {
+        "mov" | "m4v" | "mp4" => Some("video/mp4"),
+        "mkv" => Some("video/x-matroska"),
+        "ts" | "m2ts" | "mts" => Some("video/mp2t"),
+        // Theme music and soundtracks.
+        "m4a" => Some("audio/mp4"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "flac" => Some("audio/flac"),
+        "wav" => Some("audio/wav"),
+        "aac" => Some("audio/aac"),
+        _ => None,
+    };
+    Ok(serve_path(path, mime, req, "private, no-cache").await)
+}
+
+pub async fn playback(State(app): State<AppState>, Path(id): Path<i64>, Json(req): Json<PlayRequest>) -> Result<Json<Value>> {
+    let file = load_file(&app, id)?;
+    let Some(probe) = file.probe.clone() else {
+        return Err(AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"));
+    };
+    if !std::path::Path::new(&file.path).is_file() {
+        return Err(AppError::not_found("the media file is missing on disk"));
+    }
+    let tools = app.tools.read().unwrap().clone();
+    let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
+    let decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
+
+    let mut out = json!({
+        "file_id": file.id,
+        "item_id": file.item_id,
+        "duration": probe.duration,
+        "audio": model::audio_list(&file),
+        "audio_selected": decision.audio_ord,
+        "subtitles": model::subtitle_list(&file),
+        "chapters": probe.chapters,
+        "qualities": probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default(),
+        "source": probe.video.as_ref().map(|v| json!({ "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr })),
+        "reasons": decision.reasons,
+    });
+    let o = out.as_object_mut().unwrap();
+    match decision.method {
+        Method::Direct => {
+            o.insert("method".into(), json!("direct"));
+            o.insert("url".into(), json!(format!("/api/v1/files/{}/stream", file.id)));
+        }
+        Method::Transcode(spec) => {
+            if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
+                return Err(AppError::unavailable(
+                    "this file needs transcoding, but ffmpeg with H.264 encoding is not available on the server",
+                ));
+            }
+            let info = json!({
+                "width": spec.width, "height": spec.height, "video_kbps": spec.video_kbps,
+                "hardware": spec.vaapi.is_some(), "tonemap": spec.tonemap, "segment_seconds": spec.seg_dur,
+            });
+            let duration = spec.duration;
+            let session = app.hls.create(file.item_id, file.id, *spec, req.start.unwrap_or(0.0)).await;
+            o.insert("method".into(), json!("hls"));
+            o.insert("session".into(), json!(session.id));
+            o.insert("url".into(), json!(format!("/api/v1/hls/{}/master.m3u8", session.id)));
+            o.insert("transcode".into(), info);
+            o.insert("duration".into(), json!(duration));
+        }
+    }
+    Ok(Json(out))
+}
+
+fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {
+    let mut res = Response::new(body.into());
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+pub async fn hls_file(State(app): State<AppState>, Path((sid, file)): Path<(String, String)>) -> Result<Response> {
+    let session = app.hls.get(&sid).ok_or_else(|| AppError::not_found("playback session expired"))?;
+    match file.as_str() {
+        "master.m3u8" => Ok(text_response("application/vnd.apple.mpegurl", session.spec.master_playlist())),
+        "index.m3u8" => Ok(text_response("application/vnd.apple.mpegurl", session.spec.media_playlist())),
+        name => {
+            let n: u32 = name
+                .strip_prefix("seg-")
+                .and_then(|s| s.strip_suffix(".ts"))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| AppError::not_found("no such file in this session"))?;
+            let path = session.segment(&app.hls, n).await?;
+            let bytes = tokio::fs::read(&path).await?;
+            Ok(text_response("video/mp2t", bytes))
+        }
+    }
+}
+
+pub async fn hls_close(State(app): State<AppState>, Path(sid): Path<String>) -> Json<Value> {
+    app.hls.close(&sid).await;
+    Json(json!({ "ok": true }))
+}
+
+pub async fn sessions(State(app): State<AppState>) -> Json<Value> {
+    Json(json!({ "sessions": app.hls.list().await }))
+}
+
+pub async fn subtitle(State(app): State<AppState>, Path((id, track)): Path<(i64, String)>) -> Result<Response> {
+    let file = load_file(&app, id)?;
+    let track = track.trim_end_matches(".vtt");
+    let vtt = if let Some(n) = track.strip_prefix('s').and_then(|n| n.parse::<usize>().ok()) {
+        let side = file.sidecars.get(n).ok_or_else(|| AppError::not_found("subtitle not found"))?;
+        subs::sidecar_vtt(&app.cfg, std::path::Path::new(&side.path)).await?
+    } else if let Some(index) = track.strip_prefix('e').and_then(|n| n.parse::<u32>().ok()) {
+        let ok = file.probe.as_ref().is_some_and(|p| p.subs.iter().any(|s| s.index == index && s.text));
+        if !ok {
+            return Err(AppError::not_found("subtitle track not found or not text-based"));
+        }
+        subs::embedded_vtt(&app.cfg, std::path::Path::new(&file.path), index).await?
+    } else {
+        return Err(AppError::not_found("subtitle not found"));
+    };
+    let mut res = text_response("text/vtt; charset=utf-8", vtt);
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    Ok(res)
+}
+
+#[derive(Deserialize)]
+pub struct ImageQuery {
+    #[serde(default)]
+    w: Option<u32>,
+}
+
+async fn send_rendered(r: Rendered, req: Request) -> Response {
+    serve_path(&r.path, Some(r.mime), req, "private, max-age=600").await
+}
+
+/// An artwork row (poster, backdrop…) at the requested width.
+pub async fn image(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let path: String = blocking(|| -> Result<Option<String>> {
+        Ok(app.db.get()?.query_row("SELECT path FROM images WHERE id=?1", [id], |r| r.get(0)).optional()?)
+    })?
+    .ok_or_else(|| AppError::not_found("image not found"))?;
+    let r = app.images.resized(std::path::Path::new(&path), q.w.unwrap_or(780)).await?;
+    Ok(send_rendered(r, req).await)
+}
+
+pub async fn person_image(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let path: String = blocking(|| -> Result<Option<String>> {
+        Ok(app.db.get()?.query_row("SELECT image FROM people WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+    })?
+    .ok_or_else(|| AppError::not_found("no image for this person"))?;
+    let r = app.images.resized(std::path::Path::new(&path), q.w.unwrap_or(320)).await?;
+    Ok(send_rendered(r, req).await)
+}
+
+async fn frame_of(app: &AppState, file: &FileRow, w: u32) -> Result<Rendered> {
+    let (duration, hdr) = file.probe.as_ref().map(|p| (p.duration, p.video.as_ref().is_some_and(|v| v.hdr))).unwrap_or((0.0, false));
+    let tonemap = hdr && app.tools.read().unwrap().tonemap;
+    app.images.frame(std::path::Path::new(&file.path), duration, tonemap, w).await
+}
+
+pub async fn file_frame(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let file = load_file(&app, id)?;
+    let r = frame_of(&app, &file, q.w.unwrap_or(480)).await?;
+    Ok(send_rendered(r, req).await)
+}
+
+enum ThumbSource {
+    Image(String),
+    Photo(FileRow),
+    Frame(FileRow),
+    None,
+}
+
+/// Picks what represents an item visually: explicit thumb artwork, the photo
+/// itself, a frame of its video, or (for containers) one of its children.
+fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Result<ThumbSource> {
+    let Some(kind) = conn.query_row("SELECT kind FROM items WHERE id=?1", [id], |r| r.get::<_, String>(0)).optional()? else {
+        return Ok(ThumbSource::None);
+    };
+    let art = |kinds: &str| -> rusqlite::Result<Option<String>> {
+        conn.query_row(
+            &format!("SELECT path FROM images m WHERE item_id=?1 AND kind IN ({kinds}) ORDER BY (kind='thumb') DESC, selected DESC, prio, ord, id LIMIT 1"),
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+    };
+    match kind.as_str() {
+        "photo" => Ok(model::main_file(conn, id)?.map(ThumbSource::Photo).unwrap_or(ThumbSource::None)),
+        "movie" | "episode" | "video" => {
+            if let Some(p) = art("'thumb'")? {
+                return Ok(ThumbSource::Image(p));
+            }
+            Ok(model::main_file(conn, id)?.map(ThumbSource::Frame).unwrap_or(ThumbSource::None))
+        }
+        _ => {
+            if let Some(p) = art("'thumb','backdrop','poster'")? {
+                return Ok(ThumbSource::Image(p));
+            }
+            if depth >= 3 {
+                return Ok(ThumbSource::None);
+            }
+            // Album cover: newest photo first; shows and seasons: first episode.
+            let child: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM items WHERE parent_id=?1 ORDER BY (kind='photo') DESC,
+                       CASE WHEN kind IN ('photo','video') THEN -COALESCE(taken_at, 0) ELSE COALESCE(index_number, 0) END, id LIMIT 1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match child {
+                Some(c) => thumb_source(conn, c, depth + 1),
+                None => Ok(ThumbSource::None),
+            }
+        }
+    }
+}
+
+pub async fn item_thumb(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let w = q.w.unwrap_or(480);
+    let source = blocking(|| -> Result<ThumbSource> { Ok(thumb_source(&*app.db.get()?, id, 0)?) })?;
+    let r = match source {
+        ThumbSource::Image(p) => app.images.resized(std::path::Path::new(&p), w).await?,
+        ThumbSource::Photo(f) => app.images.resized(std::path::Path::new(&f.path), w).await?,
+        ThumbSource::Frame(f) => frame_of(&app, &f, w).await?,
+        ThumbSource::None => return Ok(StatusCode::NOT_FOUND.into_response()),
+    };
+    Ok(send_rendered(r, req).await)
+}
+
+/// A photo at the requested width; `w=0` is the full-resolution image in a
+/// format every browser can show.
+pub async fn item_photo(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let file = blocking(|| -> Result<Option<FileRow>> { Ok(model::main_file(&*app.db.get()?, id)?) })?
+        .ok_or_else(|| AppError::not_found("photo not found"))?;
+    let r = app.images.resized(std::path::Path::new(&file.path), q.w.unwrap_or(1920)).await?;
+    Ok(send_rendered(r, req).await)
+}

@@ -1,0 +1,34 @@
+# The unit that `sudo kinoteka install` writes to /etc/systemd/system/kinoteka.service,
+# kept here for reading and for packaging by hand. That command also creates the
+# service user, puts the program into /opt/kinoteka and writes the settings file.
+#
+# Written by `kinoteka install`. Settings live in /etc/kinoteka/kinoteka.env;
+# after changing either file: systemctl daemon-reload && systemctl restart kinoteka
+[Unit]
+Description=Kinoteka media server
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+User=kinoteka
+# Access to the graphics card for hardware encoding.
+SupplementaryGroups=render video
+# /var/lib/kinoteka: created by systemd, owned by the service user, and used as the data folder.
+StateDirectory=kinoteka
+EnvironmentFile=-/etc/kinoteka/kinoteka.env
+ExecStart=/opt/kinoteka/kinoteka
+Restart=on-failure
+RestartSec=3
+
+# Hardening: media stays read-only; only the data folder and the install folder (for signed updates) are writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/kinoteka
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

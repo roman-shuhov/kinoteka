@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1612">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kinoteka">
+<title>Kinoteka</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="preload" href="/fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-row">
+    <a class="wordmark" href="#/" aria-label="Kinoteka, home">Kinoteka</a>
+    <form class="search" role="search" id="search-form">
+      <input type="search" id="search-input" placeholder="Search titles" autocomplete="off" aria-label="Search titles">
+    </form>
+    <button class="icon-btn" type="button" id="account-btn" aria-label="Account" hidden></button>
+    <a class="icon-btn" href="#/settings" id="settings-link" aria-label="Settings"></a>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Libraries"></nav>
+</header>
+<main id="main" tabindex="-1"></main>
+<div id="overlay-root"></div>
+<div id="toasts" aria-live="polite"></div>
+<noscript><p style="padding:2rem">Kinoteka's web client needs JavaScript.</p></noscript>
+<script src="/vendor/hls.light.min.js"></script>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

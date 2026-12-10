@@ -1,0 +1,189 @@
+# Kinoteka API
+
+Everything the web client does goes through this JSON API, so a native app is "just another client". The base path is `/api/v1`.
+
+Errors are `{"error": "message"}` with a 4xx/5xx status. Image and stream URLs inside responses are paths on the same server.
+
+## Finding a server
+
+`GET /api/v1/ping` answers quickly and identifies a Kinoteka server:
+
+```json
+{"product": "kinoteka", "name": "Living room", "version": "0.3.0", "id": "08a7b150aacf7a55", "api": 1}
+```
+
+A client that still has to sign in gets only `{"product": "kinoteka", "api": 1, "sign_in_required": true}`. Until network discovery is added, apps ask for the address once (`http://192.168.1.10:8321`) and confirm it with `/ping`.
+
+## Who may do what
+
+The server sorts every connection into **home** or **outside** by its address (the README's "Access" section has the rules) and then applies two switches. Depending on them, a request is let through as an admin, let through as a viewer, asked to sign in, or refused:
+
+| Answer | Meaning |
+|---|---|
+| `403` `{"refused": true, "address", "why"}` | Outside connections are switched off. Nothing else is served, not even the web client. |
+| `401` `{"sign_in": true}` | Sign in first. |
+| `403` `{"admin": true}` | Signed in (or watching at home), but this needs an admin. |
+| `403` `cross-site request refused` | A state-changing request carried another site's `Origin`. Apps send no `Origin` and are not affected. |
+| `429` | Too many wrong passwords from this address; try again later. |
+
+`GET /auth/me` tells a client where it stands before it tries anything else:
+
+```json
+{"product": "kinoteka", "name": "Living room", "zone": "outside", "address": "203.0.113.9",
+ "user": null, "role": null, "sign_in_required": true, "can_sign_in": true, "can_manage": false, "home_mode": null, "secure": false,
+ "setup_needed": false}
+```
+
+`role` is `admin`, `viewer` or `null`; `can_manage` says whether to show editing and settings; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
+
+| Request | Effect |
+|---|---|
+| `POST /auth/login` `{name, password}` | Signs in. Browsers get the session as an `HttpOnly` cookie. |
+| `POST /auth/login` `{name, password, "token": true}` | For apps: answers `{"token": "…"}` instead of setting a cookie. Send it as `Authorization: Bearer <token>` on every request, including image, stream and HLS requests. |
+| `POST /auth/logout` | Ends this session |
+| `POST /auth/password` `{current, new}` | Changes your own password; your other devices are signed out |
+| `GET /auth/sessions` (`?all=1` for admins) | Signed-in devices: `id`, `user`, `device`, `address`, `last_seen`, `current` |
+| `DELETE /auth/sessions/{id}` | Signs a device out (your own; any for admins) |
+
+A session ends after thirty days without use. Viewers may use everything under *Browsing*, *Images* and *Playing* below, plus the watched and progress calls; the responses leave out server file paths for them. Everything under *Changing things* and *Server* needs an admin.
+
+## Browsing
+
+| Request | Returns |
+|---|---|
+| `GET /home` | Libraries, "continue watching", "next up", one row per library, collections |
+| `GET /libraries` | Libraries with folders, item counts and scan status |
+| `GET /items?…` | A page of item summaries: `{items, total, offset, limit}` |
+| `GET /items/{id}` | Full detail: `files`, their tracks, `extras`, `music` (theme first, then soundtrack; play a track with `/files/{id}/stream`), cast, genres, collections, artwork, children. Extras and music that were pulled carry `pulled: true` and an `origin` |
+| `GET /genres?library=` | Genre names with counts |
+| `GET /collections`, `GET /collections/{id}` | Collections and their items |
+| `GET /people/{id}` | A person and the titles they appear in |
+
+`/items` filters: `library`, `kind` (comma separated: `movie,show,season,episode,album,photo,video`), `parent`, `root` (all episodes of a show), `collection`, `person`, `genre`, `year`, `q` (title search), `unplayed=true|false`. Sorting: `sort=title|added|year|rating|taken|index|played|duration|random`, `order=asc|desc`. Paging: `limit` (≤ 500), `offset`.
+
+An item summary:
+
+```json
+{
+  "id": 3, "kind": "movie", "library_id": 1, "parent_id": null, "root_id": null,
+  "title": "The Matrix", "original_title": null, "year": 1999, "overview": "…", "tagline": "…",
+  "rating": 8.2, "content_rating": "R", "duration": 8160.0, "width": 1920, "height": 1080,
+  "index": null, "season": null, "taken_at": null, "added_at": 1765300000,
+  "images": {"poster": "/api/v1/images/3", "backdrop": "/api/v1/images/4", "thumb": "/api/v1/items/3/thumb", "logo": null},
+  "state": {"position": 754.7, "duration": 8160.0, "played": false, "updated_at": 1765301000},
+  "children": 0, "unplayed": null, "root_title": null
+}
+```
+
+Shows contain seasons, seasons contain episodes (`parent_id`), and every season and episode carries the show in `root_id` / `root_title`. For shows and seasons `unplayed` counts unwatched episodes. Albums contain photos and videos.
+
+## Images
+
+Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1280, 1920 or 3840 and caches the result.
+
+- `/images/{id}` — an artwork file (poster, backdrop, logo…).
+- `/items/{id}/thumb` — always works: explicit thumbnail, the photo itself, a frame from the video, or a cover for albums, seasons and shows.
+- `/items/{id}/photo?w=0` — a photo at full size in a format any client can show (HEIC is converted).
+- `/files/{id}/frame` — a frame from one particular file (used for extras).
+- `/people/{id}/image`.
+
+## Playing
+
+1. Tell the server what the device can decode and ask how to play a file (the file ids are in the item detail under `files` and `extras`):
+
+   ```http
+   POST /api/v1/files/12/playback
+   {"caps": {"containers": ["mp4", "mkv"], "video": ["h264", "hevc"], "audio": ["aac", "ac3", "eac3"],
+             "ten_bit": true, "hdr": false, "max_height": 2160},
+    "audio": 1, "quality": "auto", "start": 754.7}
+   ```
+
+   `audio` is the track position from the file's `audio` list, `quality` is `auto` or a height such as `720`, `start` is where playback will begin (so the encoder starts there).
+
+2. The answer says which way to go:
+
+   ```json
+   {"method": "direct", "url": "/api/v1/files/12/stream", "duration": 8160.0, "audio": […], "subtitles": […], "chapters": […],
+    "qualities": [1080, 720, 480, 360], "reasons": []}
+   ```
+
+   or
+
+   ```json
+   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…",
+    "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": false, "tonemap": true, "segment_seconds": 4.004},
+    "reasons": ["container mkv is not supported by this device", "audio codec dts is not supported by this device"], …}
+   ```
+
+   - **direct**: `GET` the URL with range requests.
+   - **hls**: hand the URL to the platform player (AVPlayer, ExoPlayer/Media3, hls.js). It is a normal VOD playlist of MPEG-TS segments with H.264 + AAC; seeking anywhere is fine. Changing audio track or quality means asking for a new playback and continuing at the same position.
+
+3. Subtitles are WebVTT: each entry in `subtitles` has a `url` (`supported: false` marks image-based tracks that cannot be converted).
+
+4. Report progress so "continue watching" and watched marks work, and so plugins hear about playback:
+
+   ```http
+   POST /api/v1/items/3/progress
+   {"position": 812.4, "duration": 8160.0, "event": "progress"}
+   ```
+
+   `event` is `start`, `progress` (every ~10 s), `pause`, `resume`, `stop` or `ended`. An item becomes "played" near its end.
+
+5. When an HLS session is over: `DELETE /api/v1/hls/{session}`. Forgotten sessions stop by themselves after two idle minutes.
+
+`POST /items/{id}/played` and `DELETE /items/{id}/played` mark a title (or a whole show or season) watched or unwatched.
+
+## Changing things
+
+| Request | Effect |
+|---|---|
+| `POST /libraries` `{name, kind, paths}` | Add a library (`kind`: `movies`, `shows`, `photos`, `homevideos`) and scan it |
+| `PUT /libraries/{id}`, `DELETE /libraries/{id}` | Rename / change folders / remove |
+| `POST /libraries/{id}/scan`, `POST /scan` | Scan one library / all of them; `GET /scan/status` reports progress |
+| `GET /fs/browse?path=` | Folder names on the server, for a folder picker, with a guess (`kind`) at what the folder holds |
+| `PUT /items/{id}` | Edit `title`, `original_title`, `year`, `overview`, `tagline`, `rating`, `content_rating`, `studio`, `release_date`, `genres`. Edited fields are locked against scans; `{"unlock": ["title"]}` releases them |
+| `POST /items/{id}/images/{kind}` | Upload artwork (multipart field `file`; `kind`: `poster`, `backdrop`, `logo`, `banner`, `thumb`) |
+| `PUT /images/{id}/select`, `DELETE /images/{id}` | Choose which artwork is shown / remove uploaded or fetched artwork |
+| `POST /collections` `{name, overview}`, `PUT`/`DELETE /collections/{id}` | Manage collections |
+| `POST /collections/{id}/items` `{item_id}`, `DELETE /collections/{id}/items/{item}` | Add / remove a title |
+| `GET /items/{id}/fetch/search?q=&year=`, `POST /items/{id}/fetch` `{tmdb_id}` | The opt-in TMDB fetch |
+| `GET /items/{id}/pull` (`?refresh=1`) | What can be pulled for a movie or show: `videos` (`key`, `name`, `kind`, `extra_type`, `official`, `height`, `language`, `published`, `have`, `suggested`), `theme` (`key`, `have`) or `null`, `notes`, `downloader` (yt-dlp's version, or `null` when it is not installed) and this title's `jobs` |
+| `POST /items/{id}/pull` `{videos: [key…], theme: bool}` | Queue downloads of listed videos and/or the theme; answers `{queued: [job…]}` |
+| `GET /pulls` (`?item=`) | Download jobs: `id`, `item_id`, `what` (`video`, `theme`), `key`, `name`, `state` (`queued`, `running`, `done`, `failed`), `percent`, `error` |
+| `DELETE /files/{id}` | Remove an extra or theme that was pulled. Files from a library folder cannot be removed |
+| `POST /items/{id}/actions/{plugin}` | Run a plugin's action on an item |
+
+## First-run setup
+
+Admin only. A wizard is three ordinary steps over the rest of the API (`POST /libraries`, `PUT /settings`, `POST /users` + `PUT /access`); these two requests frame them.
+
+`GET /setup` says what a wizard needs before it asks anything:
+
+```json
+{"needed": true, "server_name": "Kinoteka", "address": "http://192.168.2.10:8321",
+ "libraries": [],
+ "suggestions": [{"path": "/srv/media/Movies", "kind": "movies", "entries": 19}],
+ "kinds": [{"kind": "movies", "label": "Movies"}, {"kind": "shows", "label": "TV shows"}, {"kind": "photos", "label": "Photos"}, {"kind": "homevideos", "label": "Home videos"}],
+ "tmdb": {"own_key": false, "builtin_key": true, "language": "en-US", "offline": false},
+ "access": {"outside": "off", "home": "open", "accounts": 0, "min_password": 10},
+ "runs_as": "kinoteka", "container": false}
+```
+
+`suggestions` are media folders found in the usual places that are not in a library yet; `kind` is a guess from the folder's name (in a container, from its contents too) and `entries` is how many things are directly inside. `address` is where other devices at home reach the server. `tmdb.builtin_key` says a key came with this copy; no key is ever part of an answer. `runs_as` and `container` help explain a folder the server cannot see.
+
+`POST /setup/finish` records that setup was finished or skipped, so `setup_needed` stays false even with no library. A wizard that tightens the access switches should create the admin account, sign in, call this, and only then `PUT /access`: once sign-in is required, an anonymous client can no longer change anything.
+
+## Server
+
+| Request | Returns |
+|---|---|
+| `GET /system/info` | Version, ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
+| `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `signin`; `home`: `open`, `watch`, `signin`), the caller's address and zone, and the ranges, gateway and trusted proxies in effect |
+| `GET /users`, `POST /users` `{name, password, role}` | Accounts (`role`: `admin`, `viewer`; the first account is always an admin) |
+| `PUT /users/{id}` `{name?, password?, role?}`, `DELETE /users/{id}` | Change or remove an account. A new password signs it out everywhere |
+| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy) |
+| `GET /plugins`, `PUT /plugins/{id}/enabled` | Installed plugins, recent runs; switch one on or off |
+| `GET /sessions` | Running conversions |
+| `GET /update`, `POST /update/check`, `POST /update/apply`, `POST /update/upload` | Update status, check GitHub, install the latest, install an uploaded bundle |
+
+The API is versioned in the path. Fields may be added within `v1`; existing ones keep their meaning.

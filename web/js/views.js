@@ -1,0 +1,444 @@
+// Pages: home, libraries, item pages, collections, people and search.
+
+import { api } from './api.js';
+import { h, icon, fmt, img, posterCard, wideCard, cardFor, toast, run, infinite } from './ui.js';
+import { playItem, playError } from './player.js';
+import { who } from './auth.js';
+import { musicSection, playThemeQuietly, stopMusic } from './music.js';
+import { contactSheet, shot, groupByDay } from './photos.js';
+import { moreActions, editCollection } from './editor.js';
+
+// A film starting silences whatever music was playing.
+const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
+const row = (title, cards, href, allLabel) =>
+  h('section', { class: 'row' },
+    h('div', { class: 'row-head' }, h('h2', {}, href ? h('a', { href, 'data-nav': 'skip' }, title) : title), href && allLabel ? h('a', { class: 'all', href, 'data-nav': 'skip' }, allLabel) : null),
+    h('div', { class: 'scroller' }, cards));
+
+function scanBanner(libraries) {
+  const busy = libraries.filter((l) => l.scan && (l.scan.running || l.scan.queued));
+  if (!busy.length) return null;
+  const l = busy[0];
+  const text = l.scan.running
+    ? `Scanning ${l.name}: ${l.scan.phase.toLowerCase()}${l.scan.total ? ` (${l.scan.done} of ${l.scan.total})` : ''}`
+    : `${l.name} is waiting to be scanned`;
+  return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
+}
+
+export async function homeView(ctx) {
+  const data = await api.get('/home');
+  if (!data.libraries.length) {
+    return h('div', { class: 'empty' },
+      h('h1', {}, 'Nothing on the shelves yet'),
+      h('p', {}, 'Point Kinoteka at a folder of movies, shows, photos or home videos. It reads what is already there — files, artwork, subtitles, extras — and never moves or changes them.'),
+      h('a', { class: 'btn primary', href: '#/settings' }, 'Add a library'));
+  }
+  const page = h('div', {});
+  const banner = scanBanner(data.libraries);
+  if (banner) {
+    page.append(banner);
+    ctx.later(() => ctx.refresh(), 3000);
+  }
+  const playCard = (it) => wideCard(it, { play: true, onclick: () => play(it, { onClose: ctx.refresh }) });
+  if (data.resume.length) page.append(row('Continue watching', data.resume.map(playCard)));
+  if (data.next_up.length) page.append(row('Next up', data.next_up.map(playCard)));
+  for (const r of data.rows) {
+    const lib = r.library;
+    const n = lib.item_count;
+    page.append(row(lib.name, r.items.map((it) => cardFor(it)), `#/library/${lib.id}`, `See all ${n}`));
+  }
+  if (data.collections.length) page.append(row('Collections', data.collections.map(collectionCard), '#/collections', 'See all'));
+  if (!data.rows.length && !banner) {
+    page.append(h('div', { class: 'empty' }, h('h1', {}, 'The libraries are empty'),
+      h('p', {}, 'No media was found in the folders you added. Check the folders in settings, then scan again.'),
+      h('a', { class: 'btn primary', href: '#/settings' }, 'Open settings')));
+  }
+  return page;
+}
+
+function collectionCard(c) {
+  const covers = c.covers.filter(Boolean).slice(0, 4);
+  const art = h('div', { class: 'art' }, covers.length
+    ? h('div', { class: `mosaic ${covers.length < 4 ? 'one' : ''}` }, (covers.length < 4 ? covers.slice(0, 1) : covers).map((u) => img(u, { widths: [240, 480], sizes: '13vw' })))
+    : h('div', { class: 'blank' }, c.name));
+  return h('a', { class: 'card', href: `#/collection/${c.id}`, title: c.name }, art, h('div', { class: 'title' }, c.name),
+    h('div', { class: 'sub' }, `${c.count} title${c.count === 1 ? '' : 's'}`));
+}
+
+// ───────────────────────────── libraries ─────────────────────────────
+
+const SORTS = { title: 'Title', added: 'Recently added', year: 'Year', rating: 'Score' };
+
+export async function libraryView(ctx, id) {
+  const lib = ctx.libraries.find((l) => String(l.id) === String(id));
+  if (!lib) return notFound('This library no longer exists.');
+  const q = ctx.query;
+  const page = h('div', { class: 'page' });
+  const setQuery = (changes) => ctx.go(`#/library/${id}${api.query({ ...Object.fromEntries(q), ...changes })}`);
+
+  if (lib.kind === 'movies' || lib.kind === 'shows') {
+    const kind = lib.kind === 'movies' ? 'movie' : 'show';
+    const sort = q.get('sort') || 'title';
+    const genres = (await api.get(`/genres?library=${id}`)).genres;
+    const head = h('div', { class: 'page-head' }, h('h1', {}, lib.name, h('span', { class: 'count' })),
+      h('div', { class: 'toolbar' },
+        genres.length ? h('select', { 'aria-label': 'Genre', onchange: (e) => setQuery({ genre: e.target.value }) },
+          h('option', { value: '' }, 'All genres'), genres.map((g) => h('option', { value: g.name, selected: q.get('genre') === g.name }, g.name))) : null,
+        h('select', { 'aria-label': 'Sort by', onchange: (e) => setQuery({ sort: e.target.value }) },
+          Object.entries(SORTS).map(([k, label]) => h('option', { value: k, selected: sort === k }, label))),
+        h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: q.get('unwatched') === '1', onchange: (e) => setQuery({ unwatched: e.target.checked ? '1' : '' }) }), 'Unwatched')));
+    const grid = h('div', { class: 'grid' });
+    page.append(head, grid);
+    let offset = 0;
+    const load = async () => {
+      const res = await api.get(`/items${api.query({
+        library: id, kind, sort, order: sort === 'title' ? 'asc' : 'desc', genre: q.get('genre'), unplayed: q.get('unwatched') === '1' ? 'true' : '', limit: 60, offset,
+      })}`);
+      head.querySelector('.count').textContent = String(res.total);
+      grid.append(...res.items.map((it) => posterCard(it)));
+      offset += res.items.length;
+      if (!res.total) grid.replaceWith(h('p', { class: 'lede' }, q.get('genre') || q.get('unwatched') ? 'Nothing matches these filters.' : 'Nothing was found in this library’s folders yet.'));
+      return offset < res.total;
+    };
+    if (await load()) ctx.cleanup(infinite(grid, load));
+    return page;
+  }
+
+  // Photos and home videos: a timeline by day, or albums by folder.
+  const view = q.get('view') || (lib.kind === 'photos' ? 'timeline' : 'albums');
+  const kinds = lib.kind === 'photos' ? 'photo,video' : 'video';
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, lib.name, h('span', { class: 'count' })),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'View' },
+      h('button', { type: 'button', 'aria-pressed': String(view === 'timeline'), onclick: () => setQuery({ view: 'timeline' }) }, 'By date'),
+      h('button', { type: 'button', 'aria-pressed': String(view === 'albums'), onclick: () => setQuery({ view: 'albums' }) }, 'Albums'))));
+  if (view === 'albums') {
+    const res = await api.get(`/items${api.query({ library: id, kind: 'album', sort: 'title', limit: 500 })}`);
+    page.querySelector('.count').textContent = String(res.total);
+    page.append(res.total ? h('div', { class: 'grid wide' }, res.items.map((a) => wideCard(a, { sub: `${a.original_title && a.original_title !== a.title ? `${a.original_title}   ` : ''}${a.children} item${a.children === 1 ? '' : 's'}` })))
+      : h('p', { class: 'lede' }, 'Nothing was found in this library’s folders yet.'));
+    return page;
+  }
+  const all = [];
+  const days = h('div', {});
+  page.append(days);
+  let offset = 0;
+  let lastDay = null;
+  const load = async () => {
+    const res = await api.get(`/items${api.query({ library: id, kind: kinds, sort: 'taken', order: 'desc', limit: 240, offset })}`);
+    page.querySelector('.count').textContent = String(res.total);
+    for (const group of groupByDay(res.items)) {
+      all.push(...group.items);
+      // A day may continue across pages: keep filling the same sheet.
+      if (lastDay && lastDay.key === group.key) {
+        lastDay.sheet.append(...group.items.map((it) => shot(it, all)));
+        lastDay.count += group.items.length;
+      } else {
+        const sheet = contactSheet(group.items, all);
+        lastDay = { key: group.key, sheet, count: group.items.length };
+        days.append(h('section', { class: 'day' }, h('h2', {}, group.items[0].taken_at ? fmt.day(group.items[0].taken_at) : 'Undated'), sheet));
+      }
+    }
+    offset += res.items.length;
+    if (!res.total) days.append(h('p', { class: 'lede' }, 'Nothing was found in this library’s folders yet.'));
+    return offset < res.total;
+  };
+  if (await load()) ctx.cleanup(infinite(days, load));
+  return page;
+}
+
+// ───────────────────────────── item pages ─────────────────────────────
+
+function notFound(text) {
+  return h('div', { class: 'empty' }, h('h1', {}, 'Not here'), h('p', {}, text), h('a', { class: 'btn', href: '#/' }, 'Go to the start page'));
+}
+
+function facts(pairs) {
+  const shown = pairs.filter(([, v]) => v !== null && v !== undefined && v !== '');
+  return shown.length ? h('dl', { class: 'facts' }, shown.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))) : null;
+}
+
+function playButtons(item, ctx, target) {
+  const t = target || item;
+  const s = t.state;
+  const inProgress = s && !s.played && s.position > 20;
+  const done = () => ctx.refresh();
+  const out = [];
+  if (inProgress) {
+    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(t, { onClose: done }) }, icon('play'), `Resume from ${fmt.clock(s.position)}`),
+      h('button', { class: 'btn', type: 'button', onclick: () => play(t, { start: 0, onClose: done }) }, 'Start over'));
+  } else {
+    const label = t !== item ? `Play ${fmt.episode(t)}` : 'Play';
+    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(t, { start: 0, onClose: done }) }, icon('play'), label));
+  }
+  return out;
+}
+
+function watchedButton(item, ctx) {
+  const all = item.kind === 'show' || item.kind === 'season';
+  const watched = all ? item.unplayed === 0 && item.children > 0 : !!(item.state && item.state.played);
+  return h('button', {
+    class: 'btn', type: 'button', 'aria-pressed': String(watched),
+    onclick: (e) => run(e.currentTarget, async () => {
+      if (watched) await api.del(`/items/${item.id}/played`);
+      else await api.post(`/items/${item.id}/played`);
+      ctx.refresh();
+    }),
+  }, watched ? icon('check') : null, watched ? 'Watched' : 'Mark as watched');
+}
+
+function hero(item, { kicker, body, wide }) {
+  const backdrop = item.images.backdrop;
+  const posterUrl = wide ? item.images.thumb : item.images.poster;
+  // A title logo replaces the text title, but only once it has really loaded.
+  const title = h('h1', {}, item.title);
+  const logo = item.images.logo ? h('img', {
+    class: 'logo', src: `${item.images.logo}?w=780`, alt: '', hidden: true,
+    onload: (e) => { if (e.target.naturalWidth > 40) { e.target.hidden = false; title.classList.add('sr-only'); } },
+  }) : null;
+  return h('div', { class: 'hero' },
+    backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
+    h('div', { class: 'hero-body' },
+      posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
+        : h('div', { class: 'poster' }, h('div', { class: 'blank' }, item.title)),
+      h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
+}
+
+function peopleSection(item) {
+  if (!item.credits.length) return null;
+  const roleName = { director: 'Director', writer: 'Writer', creator: 'Creator' };
+  return h('section', { class: 'section flush' }, h('h2', {}, 'Cast and crew'),
+    h('div', { class: 'scroller' }, item.credits.map((c) => h('a', { class: 'person', href: `#/person/${c.person_id}` },
+      h('div', { class: 'face' }, c.image ? h('img', { src: `${c.image}?w=160`, alt: '', loading: 'lazy' }) : c.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('')),
+      h('div', { class: 'name' }, c.name), h('div', { class: 'role' }, c.role === 'actor' ? (c.character || '') : roleName[c.role] || c.role)))));
+}
+
+function extrasSection(item, ctx) {
+  if (!item.extras.length) return null;
+  return h('section', { class: 'section flush' }, h('h2', {}, 'Extras'),
+    h('div', { class: 'scroller' }, item.extras.map((f) => wideCard({ ...item, kind: 'video', duration: f.duration, state: null, unplayed: null }, {
+      title: f.label || f.extra_label, sub: f.extra_label, image: f.thumb, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
+    }))));
+}
+
+function fileSection(item) {
+  if (!item.files.length) return null;
+  const rows = [];
+  for (const f of item.files) {
+    const v = f.video;
+    if (f.path) rows.push(['File', h('span', { class: 'path' }, f.path)]);
+    if (v) rows.push(['Video', `${v.codec.toUpperCase()} ${v.width}×${v.height}${v.hdr ? ' HDR' : ''}${v.bit_depth > 8 ? ` ${v.bit_depth}-bit` : ''}, ${Math.round(v.fps * 100) / 100} fps`]);
+    if (f.audio.length) rows.push(['Audio', f.audio.map((a) => a.label).join('; ')]);
+    if (f.subtitles.length) rows.push(['Subtitles', f.subtitles.map((s) => s.label).join('; ')]);
+    rows.push(['Size', `${fmt.bytes(f.size)}${f.container ? `, ${f.container.toUpperCase()}` : ''}${f.duration ? `, ${fmt.duration(f.duration)}` : ''}`]);
+  }
+  return h('section', { class: 'section' }, h('h2', {}, item.files.length > 1 ? 'Files' : 'File'),
+    h('table', { class: 'spec' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))));
+}
+
+function versionsSection(item, ctx) {
+  if (item.files.length < 2) return null;
+  return h('section', { class: 'section' }, h('h2', {}, 'Versions'),
+    h('div', { class: 'btn-row' }, item.files.map((f) => h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
+      icon('play'), f.label || (f.video ? `${f.video.height}p` : 'Play')))));
+}
+
+/** Music of a title, and its theme played softly when this device wants that. */
+function music(item, ctx) {
+  const [section, cleanup] = musicSection(item.music || []);
+  ctx.cleanup(cleanup);
+  ctx.cleanup(stopMusic);
+  if (section) playThemeQuietly(item.music);
+  return section;
+}
+
+function moreButton(item, ctx) {
+  if (!who.can_manage) return null; // editing, artwork and fetching are for admins
+  return h('button', { class: 'btn', type: 'button', 'aria-label': 'More actions', onclick: () => moreActions(item, ctx.refresh) }, icon('more'), 'More');
+}
+
+export async function itemView(ctx, id) {
+  let item;
+  try {
+    item = await api.get(`/items/${id}`);
+  } catch (e) {
+    return notFound(e.message);
+  }
+  ctx.tab(`library/${item.library_id}`);
+  switch (item.kind) {
+    case 'season': return showPage(ctx, await api.get(`/items/${item.root_id || item.parent_id}`), item.index);
+    case 'show': return showPage(ctx, item, ctx.query.get('season'));
+    case 'album': return albumPage(ctx, item);
+    case 'photo': ctx.go(`#/item/${item.parent_id}`); return h('div', {});
+    default: return titlePage(ctx, item);
+  }
+}
+
+/** Movies, episodes and single home videos. */
+function titlePage(ctx, item) {
+  const episode = item.kind === 'episode';
+  const trailer = item.extras.find((f) => f.extra_type === 'trailer');
+  const kicker = episode ? [h('a', { href: `#/item/${item.root_id}` }, item.root_title), `   ${fmt.episode(item)}`]
+    : item.kind === 'video' && item.taken_at ? fmt.day(item.taken_at) : null;
+  const page = h('div', {},
+    hero(item, {
+      wide: item.kind !== 'movie',
+      kicker,
+      body: [
+        item.tagline ? h('p', { class: 'tagline' }, item.tagline) : null,
+        facts([['Year', item.kind === 'video' ? null : item.year], ['Length', fmt.duration(item.duration)], ['Rated', item.content_rating],
+          ['Score', item.rating ? item.rating.toFixed(1) : null], ['Edition', item.edition]]),
+        h('div', { class: 'btn-row' }, playButtons(item, ctx),
+          trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, 'Trailer') : null,
+          watchedButton(item, ctx), moreButton(item, ctx)),
+        item.overview ? h('p', { class: 'overview' }, item.overview) : null,
+        item.genres.length || item.collections.length ? h('div', { class: 'chips' },
+          item.genres.map((g) => h('a', { class: 'chip', href: `#/library/${item.library_id}${api.query({ genre: g })}` }, g)),
+          item.collections.map((c) => h('a', { class: 'chip', href: `#/collection/${c.id}` }, c.name))) : null,
+      ],
+    }),
+    versionsSection(item, ctx), extrasSection(item, ctx), music(item, ctx), peopleSection(item));
+  if (episode && item.next) {
+    page.append(h('section', { class: 'section flush' }, h('h2', {}, 'Next episode'), h('div', { class: 'scroller' }, wideCard(item.next))));
+  }
+  page.append(fileSection(item) || '');
+  return page;
+}
+
+function showPage(ctx, show, wantedSeason) {
+  const seasons = show.children_items || [];
+  const next = show.play_next;
+  let current = seasons.find((s) => String(s.index) === String(wantedSeason))
+    || (next && seasons.find((s) => s.index === next.season)) || seasons.find((s) => s.index > 0) || seasons[0];
+  const list = h('div', { class: 'episodes' });
+  const tabs = h('div', { class: 'seg', role: 'group', 'aria-label': 'Season' });
+
+  async function showSeason(season) {
+    current = season;
+    tabs.replaceChildren(...seasons.map((s) => h('button', { type: 'button', 'aria-pressed': String(s.id === season.id), onclick: () => showSeason(s) }, s.title)));
+    const d = await api.get(`/items/${season.id}`);
+    list.replaceChildren(...(d.children_items || []).map((e) => h('a', { class: 'episode', href: `#/item/${e.id}`, onclick: (ev) => { ev.preventDefault(); play(e, { onClose: ctx.refresh }); } },
+      h('div', { class: 'art' }, img(e.images.thumb, { widths: [320, 480], sizes: '24vw' }),
+        e.state && !e.state.played && e.state.duration && e.state.position > 20 ? h('span', { class: 'progress' }, h('i', { style: { width: `${(e.state.position / e.state.duration) * 100}%` } })) : null,
+        e.state && e.state.played ? h('span', { class: 'mark done', title: 'Watched' }, icon('check')) : null),
+      h('div', {}, h('h3', {}, h('span', { class: 'n' }, e.index_end ? `${e.index}–${e.index_end}` : String(e.index)), e.title), e.overview ? h('p', {}, e.overview) : null),
+      h('div', { class: 'meta' }, fmt.duration(e.duration)))));
+    if (season.overview) list.prepend(h('p', { class: 'lede', style: { marginBottom: '.8rem' } }, season.overview));
+  }
+
+  const page = h('div', {},
+    hero(show, {
+      body: [
+        show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
+        facts([['Year', show.year], ['Seasons', seasons.filter((s) => s.index > 0).length || null], ['Rated', show.content_rating],
+          ['Score', show.rating ? show.rating.toFixed(1) : null], ['Network', show.studio]]),
+        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, watchedButton(show, ctx), moreButton(show, ctx)),
+        show.overview ? h('p', { class: 'overview' }, show.overview) : null,
+        show.genres.length ? h('div', { class: 'chips' }, show.genres.map((g) => h('a', { class: 'chip', href: `#/library/${show.library_id}${api.query({ genre: g })}` }, g))) : null,
+      ],
+    }),
+    h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, 'Episodes'), list),
+    extrasSection(show, ctx), music(show, ctx), peopleSection(show));
+  if (current) showSeason(current).catch((e) => toast(e.message, 'error'));
+  return page;
+}
+
+async function albumPage(ctx, album) {
+  const page = h('div', { class: 'page' }, h('div', { class: 'page-head' },
+    h('h1', {}, album.title, h('span', { class: 'count' }, String(album.children))),
+    album.original_title && album.original_title !== album.title ? h('span', { style: { color: 'var(--ink-3)' } }, album.original_title) : null));
+  const all = [];
+  const sheet = h('div', { class: 'sheet' });
+  page.append(sheet);
+  let offset = 0;
+  const load = async () => {
+    const res = await api.get(`/items${api.query({ parent: album.id, sort: 'taken', order: 'asc', limit: 240, offset })}`);
+    all.push(...res.items);
+    sheet.append(...res.items.map((it) => shot(it, all)));
+    offset += res.items.length;
+    return offset < res.total;
+  };
+  if (await load()) ctx.cleanup(infinite(sheet, load));
+  return page;
+}
+
+export async function personView(ctx, id) {
+  const p = await api.get(`/people/${id}`);
+  return h('div', { class: 'page' },
+    h('div', { class: 'page-head' },
+      p.image ? h('div', { class: 'person', style: { width: '6rem' } }, h('div', { class: 'face' }, h('img', { src: `${p.image}?w=320`, alt: '' }))) : null,
+      h('h1', {}, p.name, h('span', { class: 'count' }, String(p.items.length)))),
+    h('div', { class: 'grid' }, p.items.map((it) => posterCard(it))));
+}
+
+// ───────────────────────────── collections ─────────────────────────────
+
+export async function collectionsView(ctx) {
+  const { collections } = await api.get('/collections');
+  const name = h('input', { type: 'text', placeholder: 'New collection name', 'aria-label': 'New collection name', style: { width: 'min(60vw, 16rem)' } });
+  const page = h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', {}, 'Collections', h('span', { class: 'count' }, String(collections.length))),
+      !who.can_manage ? null : h('form', {
+        class: 'toolbar',
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (!name.value.trim()) return;
+          run(null, async () => {
+            const c = await api.post('/collections', { name: name.value.trim() });
+            ctx.go(`#/collection/${c.id}`);
+          });
+        },
+      }, name, h('button', { class: 'btn', type: 'submit' }, 'Create'))));
+  page.append(collections.length ? h('div', { class: 'grid' }, collections.map(collectionCard))
+    : h('p', { class: 'lede' }, who.can_manage
+      ? 'Collections group titles that belong together. Films that share a set in their NFO files are grouped automatically; you can also make your own and add titles from their pages.'
+      : 'Collections group titles that belong together. There are none yet.'));
+  return page;
+}
+
+export async function collectionView(ctx, id) {
+  let c;
+  try {
+    c = await api.get(`/collections/${id}`);
+  } catch (e) {
+    return notFound(e.message);
+  }
+  return h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', {}, c.name, h('span', { class: 'count' }, String(c.items.length))),
+      who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const result = await editCollection(c);
+        if (result === 'deleted') ctx.go('#/collections');
+        else if (result) ctx.refresh();
+      } }, 'Edit') : null),
+    c.overview ? h('p', { class: 'lede', style: { marginBottom: '1.4rem' } }, c.overview) : null,
+    c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it),
+      who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', style: { marginTop: '.3rem', paddingLeft: 0 }, onclick: (e) => run(e.currentTarget, async () => {
+        await api.del(`/collections/${c.id}/items/${it.id}`);
+        ctx.refresh();
+      }) }, 'Remove') : null)))
+      : h('p', { class: 'lede' }, who.can_manage ? 'This collection is empty. Open a movie or show, choose More, then “Add to a collection”.' : 'This collection is empty.'));
+}
+
+// ───────────────────────────── search ─────────────────────────────
+
+export async function searchView(ctx) {
+  const q = (ctx.query.get('q') || '').trim();
+  const page = h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, q ? `Results for “${q}”` : 'Search')));
+  if (!q) {
+    page.append(h('p', { class: 'lede' }, 'Type a title in the box at the top.'));
+    return page;
+  }
+  const res = await api.get(`/items${api.query({ q, limit: 200, kind: 'movie,show,episode,video,album,photo' })}`);
+  if (!res.total) {
+    page.append(h('p', { class: 'lede' }, 'Nothing matched. Search looks at titles and original titles.'));
+    return page;
+  }
+  const groups = [['Movies', 'movie'], ['Shows', 'show'], ['Episodes', 'episode'], ['Albums', 'album'], ['Videos', 'video'], ['Photos', 'photo']];
+  for (const [label, kind] of groups) {
+    const items = res.items.filter((i) => i.kind === kind);
+    if (!items.length) continue;
+    const poster = kind === 'movie' || kind === 'show';
+    page.append(h('section', { style: { marginBottom: '2rem' } }, h('h2', { style: { fontSize: '1.3125rem', fontWeight: '500', marginBottom: '.8rem' } }, label),
+      kind === 'photo' ? contactSheet(items) : h('div', { class: `grid ${poster ? '' : 'wide'}` }, items.map((it) => cardFor(it)))));
+  }
+  return page;
+}

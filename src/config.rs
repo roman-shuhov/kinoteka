@@ -1,0 +1,77 @@
+//! Runtime configuration, resolved once at start-up from flags and environment.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+pub const APP_NAME: &str = "Kinoteka";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// GitHub repository (`owner/name`) that releases are pulled from. Baked in at
+/// build time with `KINOTEKA_UPDATE_REPO=owner/name cargo build`; can also be
+/// set at runtime in Settings. Empty means "update checks are not configured".
+/// A TMDB key put into official builds through the `KINOTEKA_BUILD_TMDB_KEY`
+/// build variable. It is never part of the source tree. The name differs from
+/// the run-time variable (`KINOTEKA_TMDB_KEY`) on purpose, so that a key set
+/// for a running server cannot slip into a binary by accident.
+pub const BUILTIN_TMDB_KEY: Option<&str> = option_env!("KINOTEKA_BUILD_TMDB_KEY");
+
+pub const DEFAULT_UPDATE_REPO: &str = match option_env!("KINOTEKA_UPDATE_REPO") {
+    Some(r) => r,
+    None => "",
+};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub bind: SocketAddr,
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    /// The downloader used to pull trailers and theme music (optional).
+    pub ytdlp: PathBuf,
+    /// A TMDB key that came with this copy; the key saved in Settings wins over it.
+    pub tmdb_key: Option<String>,
+    /// Extra options for the downloader, e.g. `--js-runtimes node` or a proxy.
+    pub ytdlp_args: Vec<String>,
+    /// Hard kill-switch: when set, the server refuses every outbound internet
+    /// request (metadata fetch and update checks) regardless of settings.
+    pub offline: bool,
+    /// Whether the binary may replace itself when an update is applied.
+    pub self_update: bool,
+    /// Extra host names accepted in the `Host` header (DNS-rebinding guard).
+    pub allowed_hosts: Vec<String>,
+    pub tmdb_api: String,
+    pub tmdb_img: String,
+    pub github_api: String,
+    /// Where the open theme-song database (ThemerrDB) is read from, in order of preference.
+    pub themes_api: Vec<String>,
+}
+
+impl Config {
+    pub fn db_path(&self) -> PathBuf {
+        self.data_dir.join("kinoteka.db")
+    }
+    pub fn cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache")
+    }
+    /// Artwork the server owns: uploads and fetched images.
+    pub fn meta_dir(&self) -> PathBuf {
+        self.data_dir.join("metadata")
+    }
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+    pub fn transcode_dir(&self) -> PathBuf {
+        self.cache_dir().join("transcode")
+    }
+    /// Base URL plugins can use to call back into the local API.
+    pub fn local_url(&self) -> String {
+        let host = if self.bind.ip().is_unspecified() {
+            "127.0.0.1".to_string()
+        } else if self.bind.is_ipv6() {
+            format!("[{}]", self.bind.ip())
+        } else {
+            self.bind.ip().to_string()
+        };
+        format!("http://{host}:{}", self.bind.port())
+    }
+}

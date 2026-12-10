@@ -1,0 +1,422 @@
+//! HTTP layer: the versioned JSON API under `/api/v1` plus the embedded web
+//! client. Native apps use exactly the same API as the web client.
+
+pub mod auth;
+pub mod fetch;
+pub mod items;
+pub mod library;
+pub mod play;
+pub mod system;
+
+use crate::access::{has_proxy_headers, Access, Reason, Seen};
+use crate::auth::{Auth, Home, Outside, Role, Who, COOKIE};
+use crate::config::Config;
+use crate::db::Db;
+use crate::images::Images;
+use crate::media::hls::HlsManager;
+use crate::media::tools::Tools;
+use crate::plugins::{Events, PluginHost};
+use crate::scan::Scanner;
+use crate::update::Updater;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
+
+pub struct App {
+    pub cfg: Config,
+    pub db: Arc<Db>,
+    pub scanner: Arc<Scanner>,
+    pub events: Events,
+    pub plugins: Arc<PluginHost>,
+    pub images: Images,
+    pub hls: Arc<HlsManager>,
+    pub tools: RwLock<Tools>,
+    pub updater: Updater,
+    /// Downloads of extras and theme music.
+    pub pull: Arc<crate::pull::PullManager>,
+    /// Decides whether a connection comes from the home network.
+    pub access: Access,
+    /// Accounts, sessions and the access switches.
+    pub auth: Auth,
+    /// Signalled when the process should restart itself (after an update).
+    pub restart: tokio::sync::Notify,
+    pub started_at: i64,
+}
+
+pub type AppState = Arc<App>;
+
+/// Runs synchronous work (SQLite, file system) without stalling the runtime.
+pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    tokio::task::block_in_place(f)
+}
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "web/"]
+struct WebAssets;
+
+/// The web client never loads anything from another origin.
+const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
+                   script-src 'self'; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
+
+async fn static_handler(uri: Uri, req_headers: axum::http::HeaderMap) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let Some(file) = WebAssets::get(path) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let etag = format!("\"{}\"", &crate::util::hex(&file.metadata.sha256_hash())[..24]);
+    if req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let mut res = Response::new(Body::from(file.data.into_owned()));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(file.metadata.mimetype()).unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    h.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if path.ends_with(".html") {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    }
+    res
+}
+
+async fn api_not_found() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({ "error": "no such endpoint" }))).into_response()
+}
+
+fn host_only(authority: &str) -> String {
+    let a = authority.trim().to_ascii_lowercase();
+    if let Some(rest) = a.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").to_string(); // [::1]:8321
+    }
+    a.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h.to_string()).unwrap_or(a)
+}
+
+/// Names a browser may legitimately use for a server on the home network.
+/// Anything else is treated as a DNS-rebinding attempt and refused.
+pub fn host_allowed(host: &str, extra: &[String]) -> bool {
+    let h = host_only(host);
+    if h.is_empty() || h == "localhost" || h.parse::<std::net::IpAddr>().is_ok() || !h.contains('.') {
+        return true;
+    }
+    const LOCAL_SUFFIXES: &[&str] = &[".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".ts.net"];
+    LOCAL_SUFFIXES.iter().any(|s| h.ends_with(s)) || extra.iter().any(|e| e == "*" || e.eq_ignore_ascii_case(&h))
+}
+
+/// What a request needs before it is let through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// Everyone the server talks to at all: the web client's own files and
+    /// the few calls needed to sign in.
+    Anyone,
+    /// Somebody who may watch.
+    Viewer,
+    /// Somebody who may manage the server.
+    Admin,
+}
+
+/// The access table. Anything that is not listed needs an admin, so a new
+/// endpoint stays closed until someone decides otherwise.
+pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
+    let Some(pattern) = pattern else {
+        // No route matched: the web client's files are public, unknown API paths are not.
+        return if path == "/api" || path.starts_with("/api/") { Need::Admin } else { Need::Anyone };
+    };
+    let Some(p) = pattern.strip_prefix("/api/v1") else { return Need::Admin };
+    let read = matches!(*method, Method::GET | Method::HEAD);
+    match p {
+        "/ping" | "/auth/me" if read => Need::Anyone,
+        "/auth/login" | "/auth/logout" if *method == Method::POST => Need::Anyone,
+        "/libraries"
+        | "/home"
+        | "/items"
+        | "/items/{id}"
+        | "/items/{id}/thumb"
+        | "/items/{id}/photo"
+        | "/images/{id}"
+        | "/genres"
+        | "/people/{id}"
+        | "/people/{id}/image"
+        | "/collections"
+        | "/collections/{id}"
+        | "/files/{id}/stream"
+        | "/files/{id}/frame"
+        | "/files/{id}/subtitles/{track}"
+        | "/hls/{sid}/{file}"
+        | "/auth/sessions"
+            if read =>
+        {
+            Need::Viewer
+        }
+        "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" if *method == Method::POST => Need::Viewer,
+        "/items/{id}/played" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
+        "/hls/{sid}" | "/auth/sessions/{id}" if *method == Method::DELETE => Need::Viewer,
+        _ => Need::Admin,
+    }
+}
+
+/// The session token of a request: a native app's bearer token, or the web client's cookie.
+fn session_token(h: &HeaderMap) -> Option<String> {
+    if let Some(t) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
+        return Some(t.trim().to_string());
+    }
+    for value in h.get_all(header::COOKIE) {
+        for part in value.to_str().unwrap_or("").split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k == COOKIE && !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The answer to a connection from outside while outside access is off.
+fn refusal(seen: &Seen, is_api: bool) -> Response {
+    let why = seen.reason.explain();
+    if is_api {
+        let body =
+            json!({ "error": "this server only answers on its home network", "refused": true, "address": seen.ip.to_string(), "why": why });
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+    }
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Not available from here</title>\
+         <body style=\"margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1d18;color:#f1e9d6;font:17px/1.5 system-ui,sans-serif\">\
+         <main style=\"max-width:32rem;padding:2rem\"><h1 style=\"font-size:1.6rem;font-weight:500;margin:0 0 1rem\">This library only opens at home</h1>\
+         <p>The server answers connections from its home network and refuses all others. Yours comes from <strong>{}</strong>.</p>\
+         <p>{}</p><p style=\"opacity:.7\">The owner can allow outside connections, with sign-in, under Settings → Access.</p></main></body></html>",
+        html_escape(&seen.ip.to_string()),
+        html_escape(why)
+    );
+    let mut res = (StatusCode::FORBIDDEN, page).into_response();
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn harden(res: &mut Response) {
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // Other sites cannot embed our images or video, even without reading them.
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+}
+
+/// Every request passes here first. In order: where does it come from, is
+/// that allowed at all, was it forged by another site, who is signed in, and
+/// may they do this.
+async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let path = req.uri().path().to_string();
+    let is_api = path == "/api" || path.starts_with("/api/");
+
+    let mut seen = app.access.classify(peer.ip(), req.headers());
+    if seen.home && !seen.via_proxy && req.version() < Version::HTTP_11 {
+        // No browser or player speaks HTTP/1.0 any more, but nginx does to
+        // the server behind it unless told otherwise, and it adds no headers
+        // of its own. Without this, everyone it forwards would look local.
+        seen.home = false;
+        seen.reason = Reason::UnknownProxy;
+    }
+    if seen.home && !host_allowed(&host, &app.cfg.allowed_hosts) {
+        // A browser at home that was steered here under a foreign name
+        // (DNS rebinding) gets none of the home network's privileges.
+        seen.home = false;
+        seen.reason = Reason::ForeignHost;
+    }
+    // The server's own plugins call back with the token they were handed:
+    // straight from this machine, not through anything that forwards.
+    let token = session_token(req.headers());
+    let plugin = peer.ip().to_canonical().is_loopback()
+        && !has_proxy_headers(req.headers())
+        && token.as_deref().is_some_and(|t| app.auth.is_plugin_token(t));
+    if plugin {
+        seen.home = true;
+        seen.reason = Reason::HomeRange;
+    }
+    let modes = app.auth.modes();
+    if !seen.home && modes.outside == Outside::Off {
+        if app.access.note_refusal(seen.ip) {
+            tracing::info!("refused a connection from {} — outside access is off ({:?})", seen.ip, seen.reason);
+        }
+        let mut res = refusal(&seen, is_api);
+        harden(&mut res);
+        return res;
+    }
+
+    // Requests that change state must come from our own pages (or from a
+    // non-browser client, which sends neither header).
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        let cross = match req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            Some(origin) => !origin.split("://").nth(1).unwrap_or(origin).eq_ignore_ascii_case(host.trim()),
+            None => req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site"),
+        };
+        if cross {
+            let mut res = (StatusCode::FORBIDDEN, Json(json!({ "error": "cross-site request refused" }))).into_response();
+            harden(&mut res);
+            return res;
+        }
+    }
+
+    let (user, session) = match token.filter(|_| !plugin).and_then(|t| app.auth.session(&t, &seen)) {
+        Some((user, session)) => (Some(user), Some(session)),
+        None => (None, None),
+    };
+    let role = match (&user, seen.home, modes.home) {
+        _ if plugin => Some(Role::Admin),
+        (Some(u), _, _) => Some(u.role),
+        (None, true, Home::Open) => Some(Role::Admin),
+        (None, true, Home::Watch) => Some(Role::Viewer),
+        _ => None,
+    };
+    let pattern = req.extensions().get::<MatchedPath>().map(|m| m.as_str().to_string());
+    let denied = match (need(req.method(), pattern.as_deref(), &path), role) {
+        (Need::Anyone, _) => None,
+        (_, None) => Some((StatusCode::UNAUTHORIZED, json!({ "error": "sign in to continue", "sign_in": true }))),
+        (Need::Admin, Some(Role::Viewer)) => {
+            Some((StatusCode::FORBIDDEN, json!({ "error": "this needs an admin account", "admin": true })))
+        }
+        _ => None,
+    };
+    if let Some((status, body)) = denied {
+        let mut res = (status, Json(body)).into_response();
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        harden(&mut res);
+        return res;
+    }
+    let admin = role == Some(Role::Admin);
+    req.extensions_mut().insert(Who { seen, user, session, role });
+    let mut res = next.run(req).await;
+    if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin {
+        // What went wrong inside the server (paths, SQL) is for admins and the log.
+        res = (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the server ran into a problem; its log has the details" })))
+            .into_response();
+    }
+    harden(&mut res);
+    res
+}
+
+/// Removes server file paths from a response meant for someone who only watches.
+pub fn redact(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.remove("path");
+            map.remove("paths");
+            map.values_mut().for_each(redact);
+        }
+        Value::Array(list) => list.iter_mut().for_each(redact),
+        _ => {}
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    const MB: usize = 1024 * 1024;
+    let api = Router::new()
+        .route("/ping", get(system::ping))
+        .route("/auth/me", get(auth::me))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/password", post(auth::change_password))
+        .route("/auth/sessions", get(auth::sessions))
+        .route("/auth/sessions/{id}", delete(auth::session_revoke))
+        .route("/access", get(auth::access_get).put(auth::access_put))
+        .route("/setup", get(system::setup_state))
+        .route("/setup/finish", post(system::setup_finish))
+        .route("/users", get(auth::users).post(auth::user_create))
+        .route("/users/{id}", put(auth::user_update).delete(auth::user_delete))
+        .route("/system/info", get(system::info))
+        .route("/settings", get(system::get_settings).put(system::put_settings))
+        .route("/libraries", get(library::list).post(library::create))
+        .route("/libraries/{id}", put(library::update).delete(library::remove))
+        .route("/libraries/{id}/scan", post(library::scan))
+        .route("/scan", post(library::scan_all))
+        .route("/scan/status", get(library::scan_status))
+        .route("/fs/browse", get(library::browse))
+        .route("/home", get(library::home))
+        .route("/items", get(items::list))
+        .route("/items/{id}", get(items::detail).put(items::update))
+        .route("/items/{id}/progress", post(items::progress))
+        .route("/items/{id}/played", post(items::mark_played).delete(items::mark_unplayed))
+        .route("/items/{id}/images/{kind}", post(items::upload_image).layer(DefaultBodyLimit::max(40 * MB)))
+        .route("/items/{id}/thumb", get(play::item_thumb))
+        .route("/items/{id}/photo", get(play::item_photo))
+        .route("/items/{id}/fetch/search", get(fetch::search))
+        .route("/items/{id}/fetch", post(fetch::apply))
+        .route("/items/{id}/pull", get(fetch::pull_list).post(fetch::pull_start))
+        .route("/pulls", get(fetch::pull_jobs))
+        .route("/files/{id}", delete(fetch::pull_remove))
+        .route("/items/{id}/actions/{plugin}", post(system::run_action))
+        .route("/images/{id}", get(play::image).delete(items::delete_image))
+        .route("/images/{id}/select", put(items::select_image))
+        .route("/genres", get(items::genres))
+        .route("/people/{id}", get(items::person))
+        .route("/people/{id}/image", get(play::person_image))
+        .route("/collections", get(items::collections).post(items::create_collection))
+        .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))
+        .route("/collections/{id}/items", post(items::collection_add))
+        .route("/collections/{id}/items/{item}", delete(items::collection_remove))
+        .route("/files/{id}/stream", get(play::stream))
+        .route("/files/{id}/frame", get(play::file_frame))
+        .route("/files/{id}/playback", post(play::playback))
+        .route("/files/{id}/subtitles/{track}", get(play::subtitle))
+        .route("/hls/{sid}/{file}", get(play::hls_file))
+        .route("/hls/{sid}", delete(play::hls_close))
+        .route("/sessions", get(play::sessions))
+        .route("/plugins", get(system::plugins))
+        .route("/plugins/{id}/enabled", put(system::plugin_enable))
+        .route("/tmdb/image", get(fetch::proxy_image))
+        .route("/update", get(system::update_status))
+        .route("/update/check", post(system::update_check))
+        .route("/update/apply", post(system::update_apply))
+        .route("/update/upload", post(system::update_upload).layer(DefaultBodyLimit::max(512 * MB)))
+        .fallback(api_not_found);
+
+    Router::new()
+        .nest("/api/v1", api)
+        .fallback(static_handler)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_guard() {
+        let none: Vec<String> = vec![];
+        for ok in [
+            "192.168.2.10:8321",
+            "localhost:8321",
+            "nuc",
+            "nuc:8321",
+            "[::1]:8321",
+            "media.local",
+            "tv.home.arpa:80",
+            "box.tail1234.ts.net",
+            "",
+        ] {
+            assert!(host_allowed(ok, &none), "{ok} should be allowed");
+        }
+        for bad in ["evil.example.com", "192.168.2.10.evil.com:8321", "kinoteka.example.org"] {
+            assert!(!host_allowed(bad, &none), "{bad} should be refused");
+        }
+        assert!(host_allowed("kinoteka.example.org", &["kinoteka.example.org".to_string()]));
+        assert!(host_allowed("anything.example.org", &["*".to_string()]));
+    }
+}

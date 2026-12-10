@@ -1,0 +1,54 @@
+[package]
+name = "kinoteka"
+version = "0.3.0"
+edition = "2021"
+description = "Offline-first home media server for movies, shows, photos and home videos. No cloud."
+license = "MIT"
+repository = "https://github.com/roman-shuhov/kinoteka"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+chardetng = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+ed25519-dalek = "2"
+encoding_rs = "0.8"
+flate2 = "1"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+kamadak-exif = "0.6"
+libc = "0.2"
+notify = "8"
+quick-xml = "0.37"
+rayon = "1"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "signal", "sync", "time", "io-util", "net"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+ureq = { version = "2", features = ["json"] }
+walkdir = "2"
+mime = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Dependencies are optimised even in dev builds: image decoding and SQLite are
+# unusably slow otherwise. The crate itself stays unoptimised for fast rebuilds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

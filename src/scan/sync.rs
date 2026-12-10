@@ -1,0 +1,508 @@
+//! Applies what the walker found to the database: inserts new items, refreshes
+//! changed ones, and removes what disappeared from disk.
+
+use super::nfo::parse_nfo;
+use super::walk::{FoundImage, FoundItem};
+use crate::util::{now, path_str, search_key, sha256_hex, sort_key};
+use anyhow::Result;
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryRow {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub paths: Vec<String>,
+    pub scanned_at: Option<i64>,
+}
+
+pub fn load_library(conn: &Connection, id: i64) -> Result<Option<LibraryRow>> {
+    Ok(conn
+        .query_row("SELECT id, name, kind, paths, scanned_at FROM libraries WHERE id=?1", [id], |r| {
+            Ok(LibraryRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                paths: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                scanned_at: r.get(4)?,
+            })
+        })
+        .optional()?)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemRef {
+    pub id: i64,
+    pub kind: String,
+    pub title: String,
+    pub year: Option<i32>,
+    pub path: String,
+}
+
+#[derive(Debug)]
+pub struct ProbeJob {
+    pub file_id: i64,
+    pub item_id: i64,
+    pub path: PathBuf,
+    pub item_kind: &'static str,
+    pub main: bool,
+    pub mtime: i64,
+}
+
+#[derive(Default)]
+pub struct SyncResult {
+    pub added: Vec<ItemRef>,
+    pub removed: Vec<ItemRef>,
+    pub removed_ids: Vec<i64>,
+    pub updated: usize,
+    pub seen: usize,
+    pub probe: Vec<ProbeJob>,
+}
+
+#[derive(Default)]
+struct Meta {
+    title: String,
+    sort_title: Option<String>,
+    original_title: Option<String>,
+    year: Option<i32>,
+    overview: Option<String>,
+    tagline: Option<String>,
+    rating: Option<f64>,
+    content_rating: Option<String>,
+    studio: Option<String>,
+    release_date: Option<String>,
+    edition: Option<String>,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<String>,
+    genres: Vec<String>,
+    directors: Vec<String>,
+    writers: Vec<String>,
+    actors: Vec<(String, Option<String>)>,
+    set: Option<String>,
+}
+
+fn default_title(f: &FoundItem) -> String {
+    match f.kind {
+        "season" => match f.index {
+            Some(0) => "Specials".to_string(),
+            Some(n) => format!("Season {n}"),
+            None => "Season".to_string(),
+        },
+        "episode" if f.name.title.is_empty() => format!("Episode {}", f.index.unwrap_or(0)),
+        _ if f.name.title.is_empty() => f.key.rsplit('/').next().unwrap_or("Untitled").to_string(),
+        _ => f.name.title.clone(),
+    }
+}
+
+fn meta_sig(f: &FoundItem) -> String {
+    let raw = format!(
+        "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        f.name.title, f.name.year, f.name.edition, f.name.tmdb_id, f.name.imdb_id, f.alt_title, f.index, f.index_end, f.season, f.nfo
+    );
+    sha256_hex(raw.as_bytes())[..20].to_string()
+}
+
+fn build_meta(f: &FoundItem) -> Meta {
+    let mut m = Meta {
+        title: default_title(f),
+        original_title: f.alt_title.clone(),
+        year: f.name.year,
+        edition: f.name.edition.clone(),
+        tmdb_id: f.name.tmdb_id,
+        imdb_id: f.name.imdb_id.clone(),
+        ..Default::default()
+    };
+    let Some((path, _)) = &f.nfo else { return m };
+    let Ok(meta) = std::fs::metadata(path) else { return m };
+    if meta.len() > 4 * 1024 * 1024 {
+        return m;
+    }
+    let Ok(bytes) = std::fs::read(path) else { return m };
+    let n = parse_nfo(&String::from_utf8_lossy(&bytes));
+    if let Some(t) = n.title {
+        m.title = t;
+    }
+    m.sort_title = n.sort_title;
+    m.original_title = n.original_title.or(m.original_title);
+    m.year = n.year.or(m.year);
+    m.overview = n.plot;
+    m.tagline = n.tagline;
+    m.rating = n.rating;
+    m.content_rating = n.mpaa;
+    m.studio = n.studio;
+    m.release_date = n.premiered;
+    m.tmdb_id = n.tmdb_id.or(m.tmdb_id);
+    m.imdb_id = n.imdb_id.or(m.imdb_id);
+    m.genres = n.genres;
+    m.directors = n.directors;
+    m.writers = n.writers;
+    m.actors = n.actors;
+    m.set = n.set;
+    m
+}
+
+fn under_roots(path: &str, roots: &[String]) -> bool {
+    roots.iter().any(|r| {
+        let r = r.trim_end_matches('/');
+        path == r || path.strip_prefix(r).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
+    })
+}
+
+struct ExistingFile {
+    id: i64,
+    size: i64,
+    mtime: i64,
+    probed: bool,
+}
+
+struct Ctx<'a> {
+    tx: &'a Transaction<'a>,
+    lib_id: i64,
+    gen: i64,
+    now: i64,
+    existing: HashMap<String, ExistingFile>,
+    res: SyncResult,
+}
+
+pub fn person_id(tx: &Connection, name: &str) -> rusqlite::Result<i64> {
+    tx.execute("INSERT INTO people(name) VALUES(?1) ON CONFLICT(name) DO NOTHING", [name])?;
+    tx.query_row("SELECT id FROM people WHERE name=?1", [name], |r| r.get(0))
+}
+
+/// Replaces the collection memberships of `item` that came from `source`.
+pub fn set_collection(tx: &Connection, item: i64, source: &str, name: Option<&str>) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM collection_items WHERE item_id=?1 AND source=?2", params![item, source])?;
+    if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        tx.execute("INSERT INTO collections(name, auto, created_at) VALUES(?1, 1, ?2) ON CONFLICT(name) DO NOTHING", params![name, now()])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_items(collection_id, item_id, source) SELECT id, ?2, ?3 FROM collections WHERE name=?1",
+            params![name, item, source],
+        )?;
+    }
+    Ok(())
+}
+
+/// Drops automatically created collections that no longer have members.
+pub fn prune_collections(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM collections WHERE auto=1 AND id NOT IN (SELECT collection_id FROM collection_items)", [])?;
+    Ok(())
+}
+
+pub fn set_genres(tx: &Connection, item: i64, genres: &[String]) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM genres WHERE item_id=?1", [item])?;
+    for g in genres {
+        tx.execute("INSERT OR IGNORE INTO genres(item_id, name) VALUES(?1, ?2)", params![item, g.trim()])?;
+    }
+    Ok(())
+}
+
+impl Ctx<'_> {
+    fn set_credits(&self, item: i64, m: &Meta) -> rusqlite::Result<()> {
+        self.tx.execute("DELETE FROM credits WHERE item_id=?1", [item])?;
+        let mut ord = 0;
+        let mut add = |role: &str, name: &str, character: Option<&str>| -> rusqlite::Result<()> {
+            if name.trim().is_empty() {
+                return Ok(());
+            }
+            let pid = person_id(self.tx, name.trim())?;
+            self.tx.execute(
+                "INSERT INTO credits(item_id, person_id, role, character, ord) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![item, pid, role, character, ord],
+            )?;
+            ord += 1;
+            Ok(())
+        };
+        for (name, role) in &m.actors {
+            add("actor", name, role.as_deref())?;
+        }
+        for d in &m.directors {
+            add("director", d, None)?;
+        }
+        for w in &m.writers {
+            add("writer", w, None)?;
+        }
+        Ok(())
+    }
+
+    fn upsert(&mut self, f: &FoundItem, parent: Option<i64>, root: Option<i64>) -> Result<i64> {
+        self.res.seen += 1;
+        let sig = meta_sig(f);
+        let row: Option<(i64, Option<String>, String)> = self
+            .tx
+            .query_row("SELECT id, meta_sig, locks FROM items WHERE library_id=?1 AND path=?2", params![self.lib_id, f.key], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+
+        let id = match row {
+            None => {
+                let m = build_meta(f);
+                let sort = sort_key(m.sort_title.as_deref().unwrap_or(&m.title));
+                let search = search_key(&[Some(&m.title), m.original_title.as_deref()]);
+                self.tx.execute(
+                    "INSERT INTO items(library_id, parent_id, root_id, kind, path, title, sort_title, search, original_title, year,
+                        overview, tagline, rating, content_rating, studio, release_date, edition, index_number, index_end,
+                        season_number, tmdb_id, imdb_id, meta_sig, added_at, updated_at, scan_gen)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?24,?25)",
+                    params![
+                        self.lib_id,
+                        parent,
+                        root,
+                        f.kind,
+                        f.key,
+                        m.title,
+                        sort,
+                        search,
+                        m.original_title,
+                        m.year,
+                        m.overview,
+                        m.tagline,
+                        m.rating,
+                        m.content_rating,
+                        m.studio,
+                        m.release_date,
+                        m.edition,
+                        f.index,
+                        f.index_end,
+                        f.season,
+                        m.tmdb_id,
+                        m.imdb_id,
+                        sig,
+                        self.now,
+                        self.gen
+                    ],
+                )?;
+                let id = self.tx.last_insert_rowid();
+                set_genres(self.tx, id, &m.genres)?;
+                self.set_credits(id, &m)?;
+                set_collection(self.tx, id, "nfo", m.set.as_deref())?;
+                if matches!(f.kind, "movie" | "show" | "episode" | "photo" | "video") {
+                    self.res.added.push(ItemRef {
+                        id,
+                        kind: f.kind.to_string(),
+                        title: m.title.clone(),
+                        year: m.year,
+                        path: f.key.clone(),
+                    });
+                }
+                id
+            }
+            Some((id, old_sig, locks)) => {
+                self.tx
+                    .execute("UPDATE items SET scan_gen=?1, parent_id=?2, root_id=?3 WHERE id=?4", params![self.gen, parent, root, id])?;
+                if old_sig.as_deref() != Some(sig.as_str()) {
+                    self.refresh(id, f, &sig, &locks)?;
+                    self.res.updated += 1;
+                }
+                id
+            }
+        };
+
+        self.sync_images(id, &f.images)?;
+        self.sync_files(id, f)?;
+        for c in &f.children {
+            self.upsert(c, Some(id), Some(root.unwrap_or(id)))?;
+        }
+        Ok(id)
+    }
+
+    /// Re-applies name- and NFO-derived metadata, leaving locked fields alone.
+    fn refresh(&self, id: i64, f: &FoundItem, sig: &str, locks: &str) -> Result<()> {
+        let locks: HashMap<String, String> = serde_json::from_str(locks).unwrap_or_default();
+        let m = build_meta(f);
+        let mut sets: Vec<(&str, Value)> = vec![
+            ("meta_sig", sig.to_string().into()),
+            ("index_number", f.index.into()),
+            ("index_end", f.index_end.into()),
+            ("season_number", f.season.into()),
+            ("updated_at", self.now.into()),
+        ];
+        let mut put = |field: &'static str, v: Value| {
+            if !locks.contains_key(field) {
+                sets.push((field, v));
+            }
+        };
+        put("original_title", m.original_title.clone().into());
+        put("year", m.year.into());
+        put("overview", m.overview.clone().into());
+        put("tagline", m.tagline.clone().into());
+        put("rating", m.rating.into());
+        put("content_rating", m.content_rating.clone().into());
+        put("studio", m.studio.clone().into());
+        put("release_date", m.release_date.clone().into());
+        put("edition", m.edition.clone().into());
+        put("tmdb_id", m.tmdb_id.into());
+        put("imdb_id", m.imdb_id.clone().into());
+        if !locks.contains_key("title") {
+            sets.push(("title", m.title.clone().into()));
+            sets.push(("sort_title", sort_key(m.sort_title.as_deref().unwrap_or(&m.title)).into()));
+            sets.push(("search", search_key(&[Some(&m.title), m.original_title.as_deref()]).into()));
+        }
+        let sql = format!("UPDATE items SET {} WHERE id=?", sets.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", "));
+        let mut values: Vec<Value> = sets.into_iter().map(|(_, v)| v).collect();
+        values.push(id.into());
+        self.tx.execute(&sql, params_from_iter(values))?;
+        if !locks.contains_key("genres") {
+            set_genres(self.tx, id, &m.genres)?;
+        }
+        if !locks.contains_key("credits") {
+            self.set_credits(id, &m)?;
+        }
+        set_collection(self.tx, id, "nfo", m.set.as_deref())?;
+        Ok(())
+    }
+
+    fn sync_images(&self, item: i64, found: &[FoundImage]) -> Result<()> {
+        let mut stmt = self.tx.prepare_cached("SELECT id, kind, path, mtime FROM images WHERE item_id=?1 AND source='local'")?;
+        let existing: Vec<(i64, String, String, i64)> =
+            stmt.query_map([item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+        if existing.is_empty() && found.is_empty() {
+            return Ok(());
+        }
+        for (id, kind, path, mtime) in &existing {
+            match found.iter().find(|f| f.kind == kind && path_str(&f.path) == *path) {
+                None => {
+                    self.tx.execute("DELETE FROM images WHERE id=?1", [id])?;
+                }
+                Some(f) if f.mtime != *mtime => {
+                    self.tx.execute("UPDATE images SET mtime=?1 WHERE id=?2", params![f.mtime, id])?;
+                }
+                _ => {}
+            }
+        }
+        for (ord, f) in found.iter().enumerate() {
+            let path = path_str(&f.path);
+            if !existing.iter().any(|(_, k, p, _)| k == f.kind && *p == path) {
+                self.tx.execute(
+                    "INSERT OR IGNORE INTO images(item_id, kind, source, prio, path, mtime, ord) VALUES(?1, ?2, 'local', 1, ?3, ?4, ?5)",
+                    params![item, f.kind, path, f.mtime, ord as i64],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_files(&mut self, item: i64, f: &FoundItem) -> Result<()> {
+        for ff in &f.files {
+            let path = path_str(&ff.path);
+            let role = match ff.extra_type {
+                None => "main",
+                Some(kind) if super::names::is_music_type(kind) => "music",
+                Some(_) => "extra",
+            };
+            let sidecars = serde_json::to_string(&ff.sidecars)?;
+            let (size, mtime) = (ff.size as i64, ff.mtime);
+            let (file_id, needs_probe) = match self.existing.remove(&path) {
+                Some(e) if e.size == size && e.mtime == mtime => {
+                    self.tx.execute(
+                        "UPDATE files SET item_id=?1, role=?2, extra_type=?3, label=?4, sidecars=?5, scan_gen=?6 WHERE id=?7",
+                        params![item, role, ff.extra_type, ff.label, sidecars, self.gen, e.id],
+                    )?;
+                    (e.id, !e.probed)
+                }
+                _ => {
+                    // New or changed on disk (or claimed from another library that overlaps this folder).
+                    let id: i64 = self.tx.query_row(
+                        "INSERT INTO files(item_id, path, size, mtime, role, extra_type, label, sidecars, scan_gen)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT(path) DO UPDATE SET item_id=excluded.item_id, size=excluded.size, mtime=excluded.mtime,
+                           role=excluded.role, extra_type=excluded.extra_type, label=excluded.label, sidecars=excluded.sidecars,
+                           scan_gen=excluded.scan_gen, probed=0, probe=NULL
+                         RETURNING id",
+                        params![item, path, size, mtime, role, ff.extra_type, ff.label, sidecars, self.gen],
+                        |r| r.get(0),
+                    )?;
+                    (id, true)
+                }
+            };
+            if needs_probe {
+                self.res.probe.push(ProbeJob {
+                    file_id,
+                    item_id: item,
+                    path: ff.path.clone(),
+                    item_kind: f.kind,
+                    main: ff.extra_type.is_none(),
+                    mtime,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Synchronises one library. `roots_ok` lists the folders that were reachable:
+/// content under an unreachable folder (unplugged disk) is left untouched.
+pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found: &[FoundItem]) -> Result<SyncResult> {
+    let tx = conn.transaction()?;
+    let gen: i64 = tx.query_row("UPDATE libraries SET scan_gen = scan_gen + 1 WHERE id=?1 RETURNING scan_gen", [lib.id], |r| r.get(0))?;
+
+    let mut existing = HashMap::new();
+    {
+        let mut stmt =
+            tx.prepare("SELECT f.path, f.id, f.size, f.mtime, f.probed FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1")?;
+        let rows = stmt.query_map([lib.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ExistingFile { id: r.get(1)?, size: r.get(2)?, mtime: r.get(3)?, probed: r.get::<_, i64>(4)? != 0 },
+            ))
+        })?;
+        for row in rows {
+            let (path, file) = row?;
+            existing.insert(path, file);
+        }
+    }
+
+    let mut ctx = Ctx { tx: &tx, lib_id: lib.id, gen, now: now(), existing, res: SyncResult::default() };
+    for f in found {
+        ctx.upsert(f, None, None)?;
+    }
+    let Ctx { existing, mut res, .. } = ctx;
+
+    // Files that were not seen again.
+    for (path, file) in &existing {
+        if under_roots(path, roots_ok) {
+            tx.execute("DELETE FROM files WHERE id=?1", [file.id])?;
+        }
+    }
+    // Items that were not seen again.
+    let stale: Vec<ItemRef> = {
+        let mut stmt = tx.prepare("SELECT id, kind, title, year, path FROM items WHERE library_id=?1 AND scan_gen<?2")?;
+        let rows = stmt.query_map(params![lib.id, gen], |r| {
+            Ok(ItemRef { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, year: r.get(3)?, path: r.get(4)? })
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for item in stale {
+        if !under_roots(&item.path, roots_ok) {
+            continue;
+        }
+        tx.execute("DELETE FROM items WHERE id=?1", [item.id])?;
+        res.removed_ids.push(item.id);
+        if matches!(item.kind.as_str(), "movie" | "show" | "episode" | "photo" | "video") {
+            res.removed.push(item);
+        }
+    }
+    tx.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM credits)", [])?;
+    prune_collections(&tx)?;
+    tx.commit()?;
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_prefixes() {
+        let roots = vec!["/media/movies".to_string(), "/mnt/tv/".to_string()];
+        assert!(under_roots("/media/movies/Heat (1995)", &roots));
+        assert!(under_roots("/mnt/tv/Show#S1E2", &roots));
+        assert!(under_roots("/media/movies", &roots));
+        assert!(!under_roots("/media/movies2/Heat", &roots));
+        assert!(!under_roots("/other", &roots));
+    }
+}

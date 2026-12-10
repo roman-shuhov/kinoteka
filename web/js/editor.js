@@ -1,0 +1,337 @@
+// Dialogs that change an item: details, artwork, the opt-in fetch, collections.
+
+import { api } from './api.js';
+import { h, toast, run, dialog, confirmDialog } from './ui.js';
+
+const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
+
+/** The "More" sheet of an item page. `refresh` re-renders the page. */
+export function moreActions(item, refresh) {
+  return dialog(item.title, (close) => {
+    const act = (label, fn) => h('button', { class: 'btn', type: 'button', style: { justifyContent: 'flex-start' }, onclick: async () => { close(); await fn(); } }, label);
+    const fetchable = item.kind === 'movie' || item.kind === 'show';
+    return {
+      body: h('div', { style: { display: 'grid', gap: '.5rem' } },
+        act('Edit details', () => editDetails(item).then((ok) => ok && refresh())),
+        ['movie', 'show', 'season', 'episode', 'video'].includes(item.kind) ? act('Choose artwork', () => artwork(item).then(refresh)) : null,
+        // After the details are in, the same flow offers the trailer and the theme.
+        fetchable ? act('Fetch details from TMDB', async () => {
+          if (!await fetchDetails(item)) return;
+          refresh();
+          await pullExtras(item);
+          refresh();
+        }) : null,
+        fetchable ? act('Pull extras and music', () => pullExtras(item).then(refresh)) : null,
+        ['movie', 'show'].includes(item.kind) ? act('Add to a collection', () => addToCollection(item).then((ok) => ok && refresh())) : null,
+        (item.actions || []).map((a) => act(a.label, async () => {
+          toast(`Running “${a.label}”`);
+          try {
+            const out = await api.post(`/items/${item.id}/actions/${encodeURIComponent(a.plugin)}`);
+            toast(out.message || (out.ok ? 'Done' : 'The plugin reported a problem'), out.ok ? '' : 'error');
+            if (out.rescan) setTimeout(refresh, 2500);
+          } catch (e) { toast(e.message, 'error'); }
+        }))),
+    };
+  });
+}
+
+export function editDetails(item) {
+  return dialog('Edit details', (close) => {
+    const v = (x) => (x === null || x === undefined ? '' : String(x));
+    const f = {
+      title: h('input', { type: 'text', value: v(item.title), required: true }),
+      original_title: h('input', { type: 'text', value: v(item.original_title) }),
+      year: h('input', { type: 'number', value: v(item.year), min: '1880', max: '2100' }),
+      rating: h('input', { type: 'number', value: v(item.rating), min: '0', max: '10', step: '0.1' }),
+      content_rating: h('input', { type: 'text', value: v(item.content_rating) }),
+      tagline: h('input', { type: 'text', value: v(item.tagline) }),
+      overview: h('textarea', {}, v(item.overview)),
+      genres: h('input', { type: 'text', value: (item.genres || []).join(', ') }),
+      studio: h('input', { type: 'text', value: v(item.studio) }),
+      release_date: h('input', { type: 'text', value: v(item.release_date), placeholder: 'YYYY-MM-DD' }),
+    };
+    const locked = Object.keys(item.locks || {});
+    const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save changes');
+    const form = h('form', {
+      onsubmit: (e) => {
+        e.preventDefault();
+        run(save, async () => {
+          // Send only what changed, so untouched fields keep following the files on disk.
+          const body = {};
+          const before = { ...item, genres: (item.genres || []).join(', ') };
+          for (const [k, input] of Object.entries(f)) {
+            const now = input.value.trim();
+            if (now === v(before[k]).trim()) continue;
+            if (k === 'genres') body.genres = now.split(',').map((g) => g.trim()).filter(Boolean);
+            else if (k === 'year') body.year = now ? Number(now) : null;
+            else if (k === 'rating') body.rating = now ? Number(now) : null;
+            else body[k] = now;
+          }
+          if (Object.keys(body).length) {
+            await api.put(`/items/${item.id}`, body);
+            toast('Saved changes');
+          }
+          close(true);
+        });
+      },
+    },
+      field('Title', f.title),
+      h('div', { class: 'cols' }, field('Original title', f.original_title), field('Year', f.year)),
+      field('Tagline', f.tagline),
+      field('Overview', f.overview),
+      field('Genres', f.genres, 'Separate with commas'),
+      h('div', { class: 'cols' }, field('Score (0–10)', f.rating), field('Rated', f.content_rating)),
+      h('div', { class: 'cols' }, field('Studio', f.studio), field('Release date', f.release_date)),
+      locked.length ? h('p', { class: 'note' }, `Edited or fetched fields (${locked.join(', ')}) are kept as they are when the library is scanned. `,
+        h('button', {
+          class: 'btn small quiet', type: 'button',
+          onclick: (e) => run(e.target, async () => {
+            await api.put(`/items/${item.id}`, { unlock: locked });
+            toast('Details will follow the files again after the next scan');
+            close(true);
+          }),
+        }, 'Reset to what the files say')) : null,
+      h('button', { type: 'submit', hidden: true }));
+    save.addEventListener('click', () => form.requestSubmit());
+    return { body: form, footer: [h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, 'Cancel'), save] };
+  });
+}
+
+const SOURCE = { local: 'Next to the file', upload: 'Uploaded', tmdb: 'Fetched', plugin: 'Plugin' };
+
+export function artwork(item) {
+  return dialog('Artwork', (close) => {
+    const body = h('div', {});
+    async function render() {
+      const d = await api.get(`/items/${item.id}`);
+      const group = (kind, title, cls) => {
+        const list = d.all_images.filter((i) => i.kind === kind);
+        const chosen = (list.find((i) => i.selected) || list[0] || {}).id;
+        const file = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true });
+        file.addEventListener('change', () => file.files[0] && run(null, async () => {
+          await api.upload(`/items/${item.id}/images/${kind}`, file.files[0]);
+          toast('Uploaded');
+          render();
+        }));
+        return h('section', { style: { marginBottom: '1.4rem' } },
+          h('div', { class: 'btn-row', style: { justifyContent: 'space-between', marginBottom: '.6rem' } },
+            h('h3', { style: { fontWeight: '500', fontSize: '1.0625rem' } }, title),
+            h('button', { class: 'btn small', type: 'button', onclick: () => file.click() }, `Upload ${title.toLowerCase().replace(/s$/, '')}`), file),
+          list.length ? h('div', { class: `art-pick ${cls || ''}` }, list.map((i) => h('figure', {},
+            h('button', {
+              class: 'thumb', type: 'button', 'aria-pressed': String(i.id === chosen), 'aria-label': `Use this ${kind}`,
+              onclick: () => run(null, async () => { await api.put(`/images/${i.id}/select`); render(); }),
+            }, h('img', { src: `${i.url}?w=320`, alt: '', loading: 'lazy' })),
+            h('figcaption', {}, SOURCE[i.source] || i.source,
+              i.source !== 'local' ? h('button', { type: 'button', onclick: () => run(null, async () => { await api.del(`/images/${i.id}`); render(); }) }, 'Remove') : null))))
+            : h('p', { class: 'hint', style: { color: 'var(--ink-3)' } }, kind === 'backdrop' ? 'None yet. A frame from the video is used until you add one.' : 'None yet.'));
+      };
+      body.replaceChildren(group('poster', 'Posters'), group('backdrop', 'Backgrounds', 'backdrops'), group('logo', 'Logos', 'backdrops'));
+    }
+    render().catch((e) => toast(e.message, 'error'));
+    return { body, footer: [h('button', { class: 'btn primary', type: 'button', onclick: () => close(true) }, 'Done')] };
+  }, { large: true });
+}
+
+export function fetchDetails(item) {
+  return dialog('Fetch details', (close) => {
+    const list = h('div', { class: 'pick-list' }, h('p', { class: 'hint' }, 'Searching…'));
+    const q = h('input', { type: 'search', value: item.title, 'aria-label': 'Title to search for' });
+    const year = h('input', { type: 'number', value: item.year || '', placeholder: 'Year', style: { maxWidth: '7rem' }, 'aria-label': 'Year' });
+    async function search(custom) {
+      list.replaceChildren(h('p', { class: 'hint' }, 'Searching…'));
+      try {
+        const res = await api.get(`/items/${item.id}/fetch/search${custom ? api.query({ q: q.value, year: year.value }) : ''}`);
+        if (!res.results.length) {
+          list.replaceChildren(h('p', { class: 'note' }, 'Nothing matched. Try a different title, or leave the year empty.'));
+          return;
+        }
+        list.replaceChildren(...res.results.map((c) => h('button', {
+          class: 'pick', type: 'button',
+          onclick: (e) => run(e.currentTarget, async () => {
+            list.replaceChildren(h('p', { class: 'hint' }, `Downloading details and artwork for “${c.title}”…`));
+            const out = await api.post(`/items/${item.id}/fetch`, { tmdb_id: c.tmdb_id });
+            toast(`Fetched “${out.title}”`);
+            close(true);
+          }),
+        },
+          c.poster ? h('img', { src: c.poster, alt: '' }) : h('div', { class: 'ph' }),
+          h('div', {}, h('b', {}, c.title), c.year ? h('span', { class: 'y' }, String(c.year)) : null,
+            c.exact ? h('div', { class: 'exact' }, 'Matches the id stored with this title') : null,
+            c.original_title && c.original_title !== c.title ? h('div', { class: 'y', style: { marginLeft: 0 } }, c.original_title) : null,
+            h('p', {}, c.overview || '')))));
+      } catch (e) {
+        list.replaceChildren(h('p', { class: 'note warn' }, e.message), /key|offline/i.test(e.message)
+          ? h('p', { style: { marginTop: '.8rem' } }, h('a', { class: 'btn', href: '#/settings', onclick: () => close(false) }, 'Open settings')) : null);
+      }
+    }
+    search(false);
+    return {
+      body: h('div', {},
+        h('p', { class: 'lede', style: { margin: '0 0 1rem' } }, 'This looks the title up on The Movie Database and saves the text, artwork and cast on this server. Nothing is sent unless you search here.'),
+        h('form', { class: 'btn-row', style: { marginBottom: '1rem', flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); search(true); } },
+          q, year, h('button', { class: 'btn', type: 'submit' }, 'Search')),
+        list),
+    };
+  }, { large: true });
+}
+
+export function addToCollection(item) {
+  return dialog('Add to a collection', (close) => {
+    const list = h('div', { class: 'pick-list' });
+    const name = h('input', { type: 'text', placeholder: 'New collection name', 'aria-label': 'New collection name' });
+    const add = (id, label) => run(null, async () => {
+      await api.post(`/collections/${id}/items`, { item_id: item.id });
+      toast(`Added to ${label}`);
+      close(true);
+    });
+    api.get('/collections').then((d) => {
+      const mine = new Set((item.collections || []).map((c) => c.id));
+      list.replaceChildren(...d.collections.filter((c) => !mine.has(c.id)).map((c) =>
+        h('button', { class: 'btn', type: 'button', style: { justifyContent: 'space-between' }, onclick: () => add(c.id, c.name) },
+          c.name, h('span', { style: { color: 'var(--ink-3)', fontWeight: '400' } }, `${c.count} title${c.count === 1 ? '' : 's'}`))));
+    }).catch((e) => toast(e.message, 'error'));
+    return {
+      body: h('div', {}, list,
+        h('form', {
+          class: 'btn-row', style: { marginTop: '1rem', flexWrap: 'nowrap' },
+          onsubmit: (e) => {
+            e.preventDefault();
+            if (!name.value.trim()) return;
+            run(null, async () => {
+              const c = await api.post('/collections', { name: name.value.trim() });
+              await add(c.id, name.value.trim());
+            });
+          },
+        }, name, h('button', { class: 'btn primary', type: 'submit' }, 'Create and add'))),
+    };
+  });
+}
+
+export function editCollection(c) {
+  return dialog('Edit collection', (close) => {
+    const name = h('input', { type: 'text', value: c.name, required: true });
+    const overview = h('textarea', {}, c.overview || '');
+    const save = h('button', { class: 'btn primary', type: 'button', onclick: () => run(save, async () => {
+      await api.put(`/collections/${c.id}`, { name: name.value.trim(), overview: overview.value.trim() });
+      toast('Saved changes');
+      close('saved');
+    }) }, 'Save changes');
+    return {
+      body: h('div', {}, field('Name', name), field('Description', overview)),
+      footer: [
+        h('button', { class: 'btn danger left', type: 'button', onclick: async () => {
+          if (await confirmDialog('Delete this collection?', `“${c.name}” is removed. The titles in it stay in your library.`, 'Delete collection', true)) {
+            await run(null, () => api.del(`/collections/${c.id}`));
+            close('deleted');
+          }
+        } }, 'Delete collection'),
+        h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), save],
+    };
+  });
+}
+
+/**
+ * Trailers, featurettes and theme music for one title. Lists what exists,
+ * downloads what is ticked, and shows the downloads as they run.
+ */
+export function pullExtras(item) {
+  return dialog('Extras and music', (close) => {
+    const body = h('div', {}, h('p', { class: 'hint' }, 'Looking up what exists for this title…'));
+    const fill = (...kids) => body.replaceChildren(h('div', {}, ...kids));
+    const pullBtn = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Pull selected');
+    let timer = 0;
+    let open = true;
+    const stop = () => { open = false; clearTimeout(timer); };
+
+    // What is running comes first, then what waits, then the most recent results.
+    const rank = { running: 0, queued: 1, failed: 2, done: 3 };
+    const recent = (jobs) => jobs.slice().sort((a, b) => rank[a.state] - rank[b.state] || (rank[a.state] < 2 ? a.id - b.id : b.id - a.id)).slice(0, 8);
+    const jobRow = (j) => h('li', {}, h('div', { class: 'main' }, h('b', {}, j.name),
+      j.state === 'failed' ? h('span', { class: 'bad' }, `Could not be downloaded: ${j.error}`)
+        : h('span', {}, j.state === 'done' ? 'Saved on this server' : j.state === 'running' ? `Downloading, ${Math.round(j.percent)}%` : 'Waiting its turn'),
+      j.state === 'running' || j.state === 'queued' ? h('span', { class: 'meter' }, h('i', { style: { width: `${j.percent}%` } })) : null));
+
+    async function watch(box) {
+      if (!open) return;
+      let jobs = [];
+      try { jobs = (await api.get(`/pulls${api.query({ item: item.id })}`)).jobs; } catch { /* try again on the next tick */ }
+      if (!open) return;
+      const busy = jobs.some((j) => j.state === 'queued' || j.state === 'running');
+      box.replaceChildren(h('ul', { class: 'list' }, recent(jobs).map(jobRow)));
+      if (busy) timer = setTimeout(() => watch(box), 1000);
+      else if (jobs.length) load(true);
+    }
+
+    async function load(afterRun) {
+      let d;
+      let fresh;
+      try {
+        [d, fresh] = await Promise.all([api.get(`/items/${item.id}/pull`), api.get(`/items/${item.id}`)]);
+      } catch (e) {
+        fill(h('p', { class: 'note warn' }, e.message),
+          /details/i.test(e.message) ? h('p', { class: 'hint', style: { marginTop: '.8rem' } }, 'Use “Fetch details from TMDB” on this title first.') : null);
+        return;
+      }
+      if (!open) return;
+      // Pulled files by where they came from, so they can be removed again.
+      const fileOf = new Map([...fresh.extras, ...fresh.music].filter((f) => f.origin).map((f) => [f.origin, f.id]));
+      const busy = d.jobs.some((j) => j.state === 'queued' || j.state === 'running');
+      const boxes = [];
+      const choice = (key, origin, label, sub, have, checked) => {
+        if (have) {
+          const file = fileOf.get(origin);
+          return h('li', {}, h('div', { class: 'main' }, h('b', {}, label), h('span', { class: 'good' }, 'Saved on this server')),
+            file && !busy ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => { await api.del(`/files/${file}`); await load(false); }) }, 'Remove') : null);
+        }
+        const box = h('input', { type: 'checkbox', checked, disabled: busy, value: key });
+        boxes.push(box);
+        return h('li', {}, h('label', { class: 'choice' }, box, h('span', { class: 'main' }, h('b', {}, label), h('span', {}, sub))));
+      };
+      const describe = (v) => [v.kind, v.height ? `${v.height}p` : null, v.language ? v.language.toUpperCase() : null, v.published ? v.published.slice(0, 4) : null, v.official ? null : 'unofficial']
+        .filter(Boolean).join(', ');
+      const rows = [];
+      if (d.theme) rows.push(choice('theme', d.theme.key, 'Theme music', 'From ThemerrDB, the open theme-song database', d.theme.have, true));
+      for (const v of d.videos) rows.push(choice(v.key, v.key, v.name, describe(v), v.have, v.suggested));
+      const progress = h('div', { style: { marginTop: '1rem' } });
+      const sync = () => { pullBtn.disabled = busy || !d.downloader || !boxes.some((b) => b.checked); };
+      boxes.forEach((b) => b.addEventListener('change', sync));
+      pullBtn.onclick = async () => {
+        const picked = boxes.filter((b) => b.checked).map((b) => b.value);
+        const queued = await run(pullBtn, async () => {
+          await api.post(`/items/${item.id}/pull`, { theme: picked.includes('theme'), videos: picked.filter((k) => k !== 'theme') });
+          return true;
+        });
+        if (!queued) return;
+        // Nothing more to choose until these are through; the list is rebuilt when they are.
+        boxes.forEach((b) => { b.disabled = true; });
+        pullBtn.disabled = true;
+        watch(progress);
+      };
+      fill(
+        h('p', { class: 'lede', style: { margin: '0 0 1rem' } },
+          'Trailers and other extras are listed by TMDB and downloaded from YouTube. Theme music is looked up in ThemerrDB on GitHub. What you pull is saved on this server and plays without internet afterwards.'),
+        !d.downloader ? h('p', { class: 'note warn', style: { marginBottom: '1rem' } },
+          'The downloader yt-dlp is not installed on the server, so nothing can be pulled yet. The Docker image includes it; elsewhere, install yt-dlp and reopen this window.') : null,
+        d.notes.map((n) => h('p', { class: 'note', style: { marginBottom: '.8rem' } }, n)),
+        rows.length ? h('ul', { class: 'list' }, rows)
+          : h('p', { class: 'note' }, 'Nothing was found for this title: no trailers or extras at TMDB, and no theme in the database.'),
+        progress);
+      sync();
+      if (d.jobs.length && (busy || afterRun)) {
+        progress.replaceChildren(h('ul', { class: 'list' }, recent(d.jobs).map(jobRow)));
+        if (busy) watch(progress);
+      }
+    }
+    load(false);
+    return {
+      body,
+      onClose: stop,
+      footer: [
+        h('span', { class: 'left hint' }, 'Downloads carry on if you close this.'),
+        h('button', { class: 'btn', type: 'button', onclick: () => close(true) }, 'Close'),
+        pullBtn,
+      ],
+    };
+  }, { large: true });
+}

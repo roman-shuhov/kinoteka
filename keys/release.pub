@@ -1,0 +1,5 @@
+# Ed25519 public keys that may sign Kinoteka updates, one per line (base64).
+#
+# Generate a key pair with `kinoteka keygen`, paste the PUBLIC key below and
+# keep the private key offline (or in the repository's Actions secrets as
+# KINOTEKA_SIGNING_KEY). Builds without a key here cannot self-update.

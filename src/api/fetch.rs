@@ -1,0 +1,504 @@
+//! The opt-in "Fetch" button: search TMDB for an item and store what it has.
+
+use super::items::{add_image, item_event};
+use super::AppState;
+use crate::error::{AppError, Result};
+use crate::scan::sync::{person_id, set_collection, set_genres};
+use crate::tmdb::{movie_certification, tv_certification, valid_image_path, Kind, Tmdb};
+use crate::util::{now, search_key, sort_key};
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue};
+use axum::response::Response;
+use axum::Json;
+use rusqlite::types::Value as Sql;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+struct ItemInfo {
+    kind: Kind,
+    title: String,
+    year: Option<i32>,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<String>,
+}
+
+fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
+    let (kind, title, year, tmdb_id, imdb_id): (String, String, Option<i32>, Option<i64>, Option<String>) = conn
+        .query_row("SELECT kind, title, year, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::not_found("item not found"))?;
+    let kind = match kind.as_str() {
+        "movie" => Kind::Movie,
+        "show" => Kind::Tv,
+        _ => return Err(AppError::bad("only movies and shows can be fetched")),
+    };
+    Ok(ItemInfo { kind, title, year, tmdb_id, imdb_id })
+}
+
+fn s(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+}
+
+fn candidate(kind: Kind, r: &Value, exact: bool) -> Value {
+    let (title, original, date) = match kind {
+        Kind::Movie => (&r["title"], &r["original_title"], &r["release_date"]),
+        Kind::Tv => (&r["name"], &r["original_name"], &r["first_air_date"]),
+    };
+    json!({
+        "tmdb_id": r["id"],
+        "title": title,
+        "original_title": original,
+        "year": date.as_str().and_then(|d| d.get(0..4)).and_then(|y| y.parse::<i32>().ok()),
+        "overview": r["overview"],
+        "rating": r["vote_average"],
+        "poster": s(&r["poster_path"]).map(|p| format!("/api/v1/tmdb/image?size=w185&path={p}")),
+        "exact": exact,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    q: Option<String>,
+    /// Kept as text so an empty `year=` from a form is simply "no year".
+    year: Option<String>,
+}
+
+pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
+    let out = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let info = item_info(&*app.db.get()?, id)?;
+        let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
+        let custom = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let query = custom.unwrap_or(&info.title);
+        let asked_year: Option<i32> = q.year.as_deref().and_then(|y| y.trim().parse().ok());
+        let year = if custom.is_some() { asked_year } else { asked_year.or(info.year) };
+        let mut list: Vec<Value> = tmdb.search(info.kind, query, year)?.iter().map(|r| candidate(info.kind, r, false)).collect();
+
+        // Ids from an NFO file or a `{tmdb-123}` folder tag beat any search.
+        if custom.is_none() {
+            let exact = match (info.tmdb_id, &info.imdb_id) {
+                (Some(t), _) => Some(t),
+                (None, Some(imdb)) => tmdb.find_by_imdb(info.kind, imdb).unwrap_or(None),
+                _ => None,
+            };
+            if let Some(exact_id) = exact {
+                list.retain(|c| c["tmdb_id"].as_i64() != Some(exact_id));
+                if let Ok(d) = tmdb.details(info.kind, exact_id) {
+                    list.insert(0, candidate(info.kind, &d, true));
+                }
+            }
+        }
+        list.truncate(12);
+        Ok(json!({ "query": query, "year": year, "language": tmdb.lang, "results": list }))
+    })
+    .await??;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct ImageProxy {
+    path: String,
+    size: Option<String>,
+}
+
+/// Search results show posters through the server, so the browser itself
+/// never talks to anyone but Kinoteka.
+pub async fn proxy_image(State(app): State<AppState>, Query(q): Query<ImageProxy>) -> Result<Response> {
+    let size = q.size.unwrap_or_else(|| "w185".into());
+    if !valid_image_path(&q.path) || !matches!(size.as_str(), "w92" | "w154" | "w185" | "w342") {
+        return Err(AppError::bad("invalid image reference"));
+    }
+    let cache = app.cfg.cache_dir().join("tmdb").join(&size).join(&q.path[1..]);
+    let bytes = match tokio::fs::read(&cache).await {
+        Ok(b) => b,
+        Err(_) => {
+            let (app2, path, size2) = (app.clone(), q.path.clone(), size.clone());
+            let bytes = tokio::task::spawn_blocking(move || Tmdb::from_settings(&app2.cfg, &app2.db)?.image(&path, &size2)).await??;
+            if let Some(parent) = cache.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let _ = tokio::fs::write(&cache, &bytes).await;
+            bytes
+        }
+    };
+    let mime = if q.path.ends_with(".png") { "image/png" } else { "image/jpeg" };
+    let mut res = Response::new(Body::from(bytes));
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    Ok(res)
+}
+
+#[derive(Deserialize)]
+pub struct ApplyBody {
+    tmdb_id: i64,
+}
+
+pub async fn apply(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<ApplyBody>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let report = tokio::task::spawn_blocking(move || fetch_into(&app2, id, b.tmdb_id)).await??;
+    let payload = super::blocking(|| app.db.get().map(|c| item_event(&c, id)).unwrap_or(Value::Null));
+    app.events.emit("item.updated", payload);
+    Ok(Json(report))
+}
+
+/// Applies `fields` to an item unless a field was edited by hand, and marks
+/// what was written as coming from TMDB so scans keep it.
+fn write_fields(tx: &Connection, id: i64, fields: Vec<(&'static str, Sql)>) -> Result<()> {
+    let locks: String = tx.query_row("SELECT locks FROM items WHERE id=?1", [id], |r| r.get(0))?;
+    let mut locks: HashMap<String, String> = serde_json::from_str(&locks).unwrap_or_default();
+    let mut sets: Vec<(&str, Sql)> = Vec::new();
+    for (name, value) in fields {
+        if locks.get(name).map(String::as_str) == Some("manual") || value == Sql::Null {
+            continue;
+        }
+        // Ids identify the item; they are not something a scan would overwrite.
+        if !matches!(name, "tmdb_id" | "imdb_id") {
+            locks.insert(name.to_string(), "tmdb".into());
+        }
+        sets.push((name, value));
+    }
+    if let Some((_, Sql::Text(title))) = sets.iter().find(|(k, _)| *k == "title").cloned() {
+        let original = match sets.iter().find(|(k, _)| *k == "original_title") {
+            Some((_, Sql::Text(t))) => Some(t.clone()),
+            _ => tx.query_row("SELECT original_title FROM items WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0))?,
+        };
+        sets.push(("sort_title", sort_key(&title).into()));
+        sets.push(("search", search_key(&[Some(&title), original.as_deref()]).into()));
+    }
+    sets.push(("locks", serde_json::to_string(&locks)?.into()));
+    sets.push(("updated_at", now().into()));
+    let sql = format!("UPDATE items SET {} WHERE id=?", sets.iter().map(|(k, _)| format!("{k}=?")).collect::<Vec<_>>().join(", "));
+    let mut values: Vec<Sql> = sets.into_iter().map(|(_, v)| v).collect();
+    values.push(id.into());
+    tx.execute(&sql, params_from_iter(values))?;
+    Ok(())
+}
+
+fn manual_lock(tx: &Connection, id: i64, field: &str) -> bool {
+    tx.query_row("SELECT locks FROM items WHERE id=?1", [id], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|l| serde_json::from_str::<HashMap<String, String>>(&l).ok())
+        .is_some_and(|l| l.get(field).map(String::as_str) == Some("manual"))
+}
+
+fn year_of(date: &Option<String>) -> Option<i64> {
+    date.as_deref().and_then(|d| d.get(0..4)).and_then(|y| y.parse().ok())
+}
+
+fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
+    let info = item_info(&*app.db.get()?, id)?;
+    let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
+    let d = tmdb.details(info.kind, tmdb_id)?;
+    let movie = info.kind == Kind::Movie;
+
+    let title = s(if movie { &d["title"] } else { &d["name"] });
+    let original = s(if movie { &d["original_title"] } else { &d["original_name"] }).filter(|o| Some(o) != title.as_ref());
+    let date = s(if movie { &d["release_date"] } else { &d["first_air_date"] });
+    let studio = s(if movie { &d["production_companies"][0]["name"] } else { &d["networks"][0]["name"] });
+    let rating = d["vote_average"].as_f64().filter(|r| *r > 0.0);
+    let certification = if movie { movie_certification(&d) } else { tv_certification(&d) };
+    let imdb = s(&d["imdb_id"]).or_else(|| s(&d["external_ids"]["imdb_id"]));
+
+    // Download artwork before opening a transaction: the network is slow.
+    let mut warnings: Vec<String> = Vec::new();
+    let mut art: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    let mut grab = |kind: &'static str, path: Option<String>, size: &str, art: &mut Vec<(&'static str, Vec<u8>)>| {
+        let Some(path) = path else { return };
+        match tmdb.image(&path, size) {
+            Ok(bytes) => art.push((kind, bytes)),
+            Err(e) => warnings.push(format!("{kind}: {}", e.message())),
+        }
+    };
+    let poster = s(&d["poster_path"]);
+    let backdrop = s(&d["backdrop_path"]);
+    grab("poster", poster, "w780", &mut art);
+    grab("backdrop", backdrop.clone(), "w1280", &mut art);
+    let more: Vec<String> = d["images"]["backdrops"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|b| s(&b["file_path"])).filter(|p| Some(p) != backdrop.as_ref()).take(3).collect())
+        .unwrap_or_default();
+    for p in more {
+        grab("backdrop", Some(p), "w1280", &mut art);
+    }
+    let short = tmdb.lang.split('-').next().unwrap_or("en").to_string();
+    let logos = d["images"]["logos"].as_array().cloned().unwrap_or_default();
+    let logo = [Some(short.as_str()), Some("en"), None].iter().find_map(|want| {
+        logos
+            .iter()
+            .find(|l| want.is_none() || l["iso_639_1"].as_str() == *want)
+            .and_then(|l| s(&l["file_path"]))
+            .filter(|p| !p.ends_with(".svg"))
+    });
+    grab("logo", logo, "w500", &mut art);
+
+    // People: the first twenty cast members, directors and writers.
+    struct Credit {
+        name: String,
+        role: &'static str,
+        character: Option<String>,
+        tmdb_id: Option<i64>,
+        photo: Option<Vec<u8>>,
+    }
+    let mut credits: Vec<Credit> = Vec::new();
+    for (n, c) in d["credits"]["cast"].as_array().into_iter().flatten().take(20).enumerate() {
+        let Some(name) = s(&c["name"]) else { continue };
+        let photo = if n < 12 { s(&c["profile_path"]).and_then(|p| tmdb.image(&p, "w185").ok()) } else { None };
+        credits.push(Credit { name, role: "actor", character: s(&c["character"]), tmdb_id: c["id"].as_i64(), photo });
+    }
+    for c in d["credits"]["crew"].as_array().into_iter().flatten() {
+        let role = match c["job"].as_str().unwrap_or("") {
+            "Director" => "director",
+            "Writer" | "Screenplay" | "Story" | "Novel" => "writer",
+            _ => continue,
+        };
+        if let Some(name) = s(&c["name"]) {
+            if !credits.iter().any(|x| x.name == name && x.role == role) {
+                credits.push(Credit { name, role, character: None, tmdb_id: c["id"].as_i64(), photo: None });
+            }
+        }
+    }
+    for c in d["created_by"].as_array().into_iter().flatten() {
+        if let Some(name) = s(&c["name"]) {
+            credits.push(Credit { name, role: "creator", character: None, tmdb_id: c["id"].as_i64(), photo: None });
+        }
+    }
+    let genres: Vec<String> = d["genres"].as_array().into_iter().flatten().filter_map(|g| s(&g["name"])).collect();
+
+    // Seasons and episodes of a show.
+    let mut seasons: Vec<(i64, i32, Value, Option<Vec<u8>>)> = Vec::new();
+    if !movie {
+        let local: Vec<(i64, i32)> = {
+            let c = app.db.get()?;
+            let mut stmt = c.prepare("SELECT id, index_number FROM items WHERE parent_id=?1 AND kind='season' ORDER BY index_number")?;
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (season_id, number) in local {
+            match tmdb.season(tmdb_id, number) {
+                Ok(sd) => {
+                    let poster = s(&sd["poster_path"]).and_then(|p| tmdb.image(&p, "w500").ok());
+                    seasons.push((season_id, number, sd, poster));
+                }
+                Err(e) => warnings.push(format!("season {number}: {}", e.message())),
+            }
+        }
+    }
+
+    let people_dir = app.cfg.meta_dir().join("people");
+    std::fs::create_dir_all(&people_dir)?;
+    let mut stale_files: Vec<String> = Vec::new();
+    let mut c = app.db.get()?;
+    let tx = c.transaction()?;
+    write_fields(
+        &tx,
+        id,
+        vec![
+            ("title", title.clone().into()),
+            ("original_title", original.into()),
+            ("overview", s(&d["overview"]).into()),
+            ("tagline", s(&d["tagline"]).into()),
+            ("release_date", date.clone().into()),
+            ("year", year_of(&date).into()),
+            ("rating", rating.into()),
+            ("studio", studio.into()),
+            ("content_rating", certification.into()),
+            ("tmdb_id", tmdb_id.into()),
+            ("imdb_id", imdb.into()),
+        ],
+    )?;
+    if !genres.is_empty() && !manual_lock(&tx, id, "genres") {
+        set_genres(&tx, id, &genres)?;
+        tx.execute("UPDATE items SET locks=json_set(locks, '$.genres', 'tmdb') WHERE id=?1", [id])?;
+    }
+    if !credits.is_empty() && !manual_lock(&tx, id, "credits") {
+        tx.execute("DELETE FROM credits WHERE item_id=?1", [id])?;
+        for (ord, cr) in credits.iter().enumerate() {
+            let pid = person_id(&tx, &cr.name)?;
+            if let Some(bytes) = &cr.photo {
+                let path = people_dir.join(format!("{pid}.jpg"));
+                if std::fs::write(&path, bytes).is_ok() {
+                    tx.execute("UPDATE people SET image=?1 WHERE id=?2", params![path.to_string_lossy(), pid])?;
+                }
+            }
+            tx.execute("UPDATE people SET tmdb_id=COALESCE(?1, tmdb_id) WHERE id=?2", params![cr.tmdb_id, pid])?;
+            tx.execute(
+                "INSERT INTO credits(item_id, person_id, role, character, ord) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![id, pid, cr.role, cr.character, ord as i64],
+            )?;
+        }
+        tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'tmdb') WHERE id=?1", [id])?;
+    }
+    if movie {
+        set_collection(&tx, id, "tmdb", d["belongs_to_collection"]["name"].as_str())?;
+    }
+    // Replace artwork from an earlier fetch; uploads and local files stay.
+    if !art.is_empty() {
+        let mut stmt = tx.prepare("SELECT path FROM images WHERE item_id=?1 AND source='tmdb'")?;
+        stale_files.extend(stmt.query_map([id], |r| r.get::<_, String>(0))?.flatten());
+        drop(stmt);
+        tx.execute("DELETE FROM images WHERE item_id=?1 AND source='tmdb'", [id])?;
+        for (kind, bytes) in &art {
+            if let Err(e) = add_image(app, &tx, id, kind, "tmdb", bytes, false) {
+                warnings.push(format!("{kind}: {e:?}"));
+            }
+        }
+    }
+    let mut episodes_updated = 0;
+    for (season_id, number, sd, poster) in &seasons {
+        let name = s(&sd["name"]).filter(|_| *number != 0);
+        write_fields(
+            &tx,
+            *season_id,
+            vec![("title", name.into()), ("overview", s(&sd["overview"]).into()), ("release_date", s(&sd["air_date"]).into())],
+        )?;
+        if let Some(bytes) = poster {
+            let mut stmt = tx.prepare("SELECT path FROM images WHERE item_id=?1 AND source='tmdb'")?;
+            stale_files.extend(stmt.query_map([season_id], |r| r.get::<_, String>(0))?.flatten());
+            drop(stmt);
+            tx.execute("DELETE FROM images WHERE item_id=?1 AND source='tmdb'", [season_id])?;
+            let _ = add_image(app, &tx, *season_id, "poster", "tmdb", bytes, false);
+        }
+        for e in sd["episodes"].as_array().into_iter().flatten() {
+            let Some(ep_number) = e["episode_number"].as_i64() else { continue };
+            let ep_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM items WHERE parent_id=?1 AND kind='episode' AND index_number=?2",
+                    params![season_id, ep_number],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(ep_id) = ep_id {
+                let air = s(&e["air_date"]);
+                write_fields(
+                    &tx,
+                    ep_id,
+                    vec![
+                        ("title", s(&e["name"]).into()),
+                        ("overview", s(&e["overview"]).into()),
+                        ("year", year_of(&air).into()),
+                        ("release_date", air.into()),
+                        ("rating", e["vote_average"].as_f64().filter(|r| *r > 0.0).into()),
+                    ],
+                )?;
+                episodes_updated += 1;
+            }
+        }
+    }
+    crate::scan::sync::prune_collections(&tx)?;
+    tx.commit()?;
+    for f in stale_files {
+        if std::path::Path::new(&f).starts_with(app.cfg.meta_dir()) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "title": title,
+        "images": art.len(),
+        "people": credits.len(),
+        "episodes": episodes_updated,
+        "warnings": warnings,
+    }))
+}
+
+// ───────────────────────── extras and theme music ─────────────────────────
+
+#[derive(Deserialize)]
+pub struct PullQuery {
+    /// `1` or `true`: ask TMDB and the theme database again instead of using the remembered answer.
+    refresh: Option<String>,
+}
+
+/// What can be pulled for a title, and what it already has.
+pub async fn pull_list(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<PullQuery>) -> Result<Json<Value>> {
+    let out = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let listing = app.pull.listing(id, matches!(q.refresh.as_deref(), Some("1" | "true")))?;
+        let have = app.pull.have(id)?;
+        // The first trailer is the one most people want; the rest is a choice.
+        let videos: Vec<Value> = listing
+            .videos
+            .iter()
+            .enumerate()
+            .map(|(n, v)| {
+                let mut j = json!(v);
+                j["have"] = json!(have.contains(&v.key));
+                j["suggested"] = json!(n == 0 && v.extra_type == "trailer");
+                j
+            })
+            .collect();
+        let ytdlp = crate::media::tools::ytdlp_version(&app.cfg.ytdlp);
+        app.tools.write().unwrap().ytdlp = ytdlp.clone();
+        Ok(json!({
+            "videos": videos,
+            "theme": listing.theme.as_ref().map(|key| json!({ "key": key, "have": have.contains(key) })),
+            "notes": listing.notes,
+            "downloader": ytdlp,
+            "jobs": app.pull.jobs(Some(id)),
+        }))
+    })
+    .await??;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct PullBody {
+    #[serde(default)]
+    videos: Vec<String>,
+    #[serde(default)]
+    theme: bool,
+}
+
+pub async fn pull_start(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<PullBody>) -> Result<Json<Value>> {
+    let jobs = tokio::task::spawn_blocking(move || -> Result<Vec<crate::pull::Job>> {
+        // Names and kinds come from the server's own lookup, never from the request.
+        let listing = app.pull.listing(id, false)?;
+        let mut wanted = Vec::new();
+        for key in &b.videos {
+            let v = listing
+                .videos
+                .iter()
+                .find(|v| v.key == *key)
+                .ok_or_else(|| AppError::bad("that video is not in the list for this title"))?;
+            wanted.push(crate::pull::Wanted {
+                what: "video",
+                key: v.key.clone(),
+                name: v.name.clone(),
+                extra_type: v.extra_type.to_string(),
+            });
+        }
+        if b.theme {
+            let key = listing.theme.clone().ok_or_else(|| AppError::bad("the theme database has no music for this title"))?;
+            wanted.push(crate::pull::Wanted { what: "theme", key, name: "Theme music".into(), extra_type: "theme".into() });
+        }
+        if wanted.is_empty() {
+            return Err(AppError::bad("choose something to pull"));
+        }
+        if crate::media::tools::ytdlp_version(&app.cfg.ytdlp).is_none() {
+            return Err(AppError::unavailable("yt-dlp is not installed on the server; it is needed to download trailers and music"));
+        }
+        app.pull.enqueue(id, wanted)
+    })
+    .await??;
+    Ok(Json(json!({ "ok": true, "queued": jobs })))
+}
+
+#[derive(Deserialize)]
+pub struct JobsQuery {
+    item: Option<i64>,
+}
+
+pub async fn pull_jobs(State(app): State<AppState>, Query(q): Query<JobsQuery>) -> Json<Value> {
+    Json(json!({ "jobs": app.pull.jobs(q.item) }))
+}
+
+/// Removes an extra or theme the server pulled. Files from your library are never touched.
+pub async fn pull_remove(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let item = super::blocking(|| app.pull.remove(id))?;
+    let payload = super::blocking(|| app.db.get().map(|c| item_event(&c, item)).unwrap_or(Value::Null));
+    app.events.emit("item.updated", payload);
+    Ok(Json(json!({ "ok": true })))
+}

@@ -1,0 +1,511 @@
+//! Item queries shared by the API handlers, and their JSON shape.
+
+use crate::scan::names::{extra_type_label, lang_label};
+use crate::scan::probe::Probe;
+use crate::scan::walk::Sidecar;
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+const BEST_IMAGE: &str = "ORDER BY m.selected DESC, m.prio, m.ord, m.id LIMIT 1";
+
+/// Column list for item summaries; pair with [`ITEM_FROM`].
+pub fn item_cols() -> String {
+    let img = |owner: &str, kind: &str, alias: &str| {
+        format!("(SELECT m.id FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE}) AS {alias}")
+    };
+    format!(
+        "i.id, i.library_id, i.parent_id, i.root_id, i.kind, i.title, i.original_title, i.year, i.overview, i.tagline,
+         i.rating, i.content_rating, i.edition, i.index_number, i.index_end, i.season_number, i.taken_at, i.width,
+         i.height, i.duration, i.added_at,
+         {}, {}, {}, {}, {}, {},
+         p.position, p.duration AS pdur, p.played, p.updated_at AS played_at,
+         (SELECT COUNT(*) FROM items c WHERE c.parent_id=i.id) AS children,
+         CASE i.kind
+           WHEN 'show' THEN (SELECT COUNT(*) FROM items e LEFT JOIN playstate ep ON ep.item_id=e.id
+                             WHERE e.root_id=i.id AND e.kind='episode' AND COALESCE(ep.played,0)=0)
+           WHEN 'season' THEN (SELECT COUNT(*) FROM items e LEFT JOIN playstate ep ON ep.item_id=e.id
+                               WHERE e.parent_id=i.id AND COALESCE(ep.played,0)=0)
+         END AS unplayed,
+         r.title AS root_title",
+        img("i.id", "poster", "poster"),
+        img("i.id", "backdrop", "backdrop"),
+        img("i.id", "thumb", "thumb"),
+        img("i.id", "logo", "logo"),
+        img("i.root_id", "poster", "root_poster"),
+        img("i.root_id", "backdrop", "root_backdrop"),
+    )
+}
+
+pub const ITEM_FROM: &str = "FROM items i LEFT JOIN playstate p ON p.item_id=i.id LEFT JOIN items r ON r.id=i.root_id";
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Images {
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub thumb: Option<String>,
+    pub logo: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayState {
+    pub position: f64,
+    pub duration: f64,
+    pub played: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemSummary {
+    pub id: i64,
+    pub library_id: i64,
+    pub parent_id: Option<i64>,
+    pub root_id: Option<i64>,
+    pub kind: String,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+    pub rating: Option<f64>,
+    pub content_rating: Option<String>,
+    pub edition: Option<String>,
+    pub index: Option<i32>,
+    pub index_end: Option<i32>,
+    pub season: Option<i32>,
+    pub taken_at: Option<i64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration: Option<f64>,
+    pub added_at: i64,
+    pub images: Images,
+    pub state: Option<PlayState>,
+    pub children: i64,
+    pub unplayed: Option<i64>,
+    pub root_title: Option<String>,
+}
+
+fn image_url(id: Option<i64>) -> Option<String> {
+    id.map(|id| format!("/api/v1/images/{id}"))
+}
+
+pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
+    let id: i64 = r.get("id")?;
+    let kind: String = r.get("kind")?;
+    let own = |name: &str| -> rusqlite::Result<Option<String>> { Ok(image_url(r.get::<_, Option<i64>>(name)?)) };
+    let (root_poster, root_backdrop) = (own("root_poster")?, own("root_backdrop")?);
+    let frame = Some(format!("/api/v1/items/{id}/thumb"));
+    let has_video = matches!(kind.as_str(), "movie" | "episode" | "video");
+    let images = Images {
+        poster: own("poster")?.or_else(|| if matches!(kind.as_str(), "season" | "episode") { root_poster.clone() } else { None }),
+        backdrop: own("backdrop")?.or(root_backdrop).or_else(|| if has_video { frame.clone() } else { None }),
+        // Every item can produce a thumbnail: artwork, a video frame, the photo itself or an album cover.
+        thumb: frame,
+        logo: own("logo")?,
+    };
+    let state = match r.get::<_, Option<f64>>("position")? {
+        Some(position) => Some(PlayState {
+            position,
+            duration: r.get::<_, Option<f64>>("pdur")?.unwrap_or(0.0),
+            played: r.get::<_, Option<i64>>("played")?.unwrap_or(0) != 0,
+            updated_at: r.get::<_, Option<i64>>("played_at")?.unwrap_or(0),
+        }),
+        None => None,
+    };
+    Ok(ItemSummary {
+        id,
+        library_id: r.get("library_id")?,
+        parent_id: r.get("parent_id")?,
+        root_id: r.get("root_id")?,
+        kind,
+        title: r.get("title")?,
+        original_title: r.get("original_title")?,
+        year: r.get("year")?,
+        overview: r.get("overview")?,
+        tagline: r.get("tagline")?,
+        rating: r.get("rating")?,
+        content_rating: r.get("content_rating")?,
+        edition: r.get("edition")?,
+        index: r.get("index_number")?,
+        index_end: r.get("index_end")?,
+        season: r.get("season_number")?,
+        taken_at: r.get("taken_at")?,
+        width: r.get("width")?,
+        height: r.get("height")?,
+        duration: r.get("duration")?,
+        added_at: r.get("added_at")?,
+        images,
+        state,
+        children: r.get("children")?,
+        unplayed: r.get("unplayed")?,
+        root_title: r.get("root_title")?,
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ItemQuery {
+    pub library: Option<i64>,
+    /// Comma-separated kinds, e.g. `movie` or `photo,video`.
+    pub kind: Option<String>,
+    pub parent: Option<i64>,
+    pub root: Option<i64>,
+    pub collection: Option<i64>,
+    pub person: Option<i64>,
+    pub genre: Option<String>,
+    pub q: Option<String>,
+    pub year: Option<i32>,
+    pub unplayed: Option<bool>,
+    pub sort: Option<String>,
+    pub order: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct ItemPage {
+    pub items: Vec<ItemSummary>,
+    pub total: i64,
+    pub offset: i64,
+    pub limit: i64,
+}
+
+pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
+    let mut wh: Vec<String> = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(v) = q.library {
+        wh.push("i.library_id=?".into());
+        args.push(v.into());
+    }
+    if let Some(kinds) = q.kind.as_deref().filter(|k| !k.is_empty()) {
+        let list: Vec<&str> = kinds.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
+        wh.push(format!("i.kind IN ({})", crate::db::placeholders(list.len())));
+        args.extend(list.into_iter().map(|k| Value::from(k.to_string())));
+    }
+    if let Some(v) = q.parent {
+        wh.push("i.parent_id=?".into());
+        args.push(v.into());
+    }
+    if let Some(v) = q.root {
+        wh.push("i.root_id=?".into());
+        args.push(v.into());
+    }
+    if let Some(v) = q.collection {
+        wh.push("i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?)".into());
+        args.push(v.into());
+    }
+    if let Some(v) = q.person {
+        wh.push("i.id IN (SELECT item_id FROM credits WHERE person_id=?)".into());
+        args.push(v.into());
+    }
+    if let Some(v) = q.genre.as_deref().filter(|g| !g.is_empty()) {
+        wh.push("i.id IN (SELECT item_id FROM genres WHERE name=?)".into());
+        args.push(v.to_string().into());
+    }
+    if let Some(v) = q.year {
+        wh.push("i.year=?".into());
+        args.push(v.into());
+    }
+    if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        for word in crate::util::search_key(&[Some(text)]).split_whitespace() {
+            wh.push("i.search LIKE ? ESCAPE '\\'".into());
+            args.push(format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")).into());
+        }
+    }
+    match q.unplayed {
+        Some(true) => wh.push("COALESCE(p.played,0)=0".into()),
+        Some(false) => wh.push("p.played=1".into()),
+        None => {}
+    }
+    let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
+    let desc = q.order.as_deref() == Some("desc");
+    let dir = if desc { "DESC" } else { "ASC" };
+    let order = match q.sort.as_deref().unwrap_or("title") {
+        "added" => format!("i.added_at {dir}, i.id {dir}"),
+        "year" => format!("i.year IS NULL, i.year {dir}, i.sort_title"),
+        "rating" => format!("i.rating IS NULL, i.rating {dir}, i.sort_title"),
+        "taken" => format!("i.taken_at IS NULL, i.taken_at {dir}, i.id {dir}"),
+        "index" => format!("i.season_number {dir}, i.index_number {dir}, i.sort_title"),
+        "played" => format!("p.updated_at IS NULL, p.updated_at {dir}"),
+        "duration" => format!("i.duration IS NULL, i.duration {dir}"),
+        "random" => "RANDOM()".to_string(),
+        _ => format!("i.sort_title {dir}, i.year"),
+    };
+    let limit = q.limit.unwrap_or(60).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let total: i64 = conn.query_row(&format!("SELECT COUNT(*) {ITEM_FROM} {where_sql}"), params_from_iter(args.iter()), |r| r.get(0))?;
+    let sql = format!("SELECT {} {ITEM_FROM} {where_sql} ORDER BY {order} LIMIT {limit} OFFSET {offset}", item_cols());
+    let mut stmt = conn.prepare(&sql)?;
+    let items = stmt.query_map(params_from_iter(args.iter()), summary_from_row)?.collect::<rusqlite::Result<_>>()?;
+    Ok(ItemPage { items, total, offset, limit })
+}
+
+/// Runs an arbitrary summary query (`tail` is everything after the FROM clause).
+pub fn select_items(conn: &Connection, tail: &str, args: &[Value]) -> rusqlite::Result<Vec<ItemSummary>> {
+    let sql = format!("SELECT {} {ITEM_FROM} {tail}", item_cols());
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(args.iter()), summary_from_row)?;
+    rows.collect()
+}
+
+pub fn get_summary(conn: &Connection, id: i64) -> rusqlite::Result<Option<ItemSummary>> {
+    Ok(select_items(conn, "WHERE i.id=?", &[id.into()])?.into_iter().next())
+}
+
+#[derive(Debug, Clone)]
+pub struct FileRow {
+    pub id: i64,
+    pub item_id: i64,
+    pub path: String,
+    pub size: i64,
+    pub role: String,
+    pub extra_type: Option<String>,
+    pub label: Option<String>,
+    pub probe: Option<Probe>,
+    pub sidecars: Vec<Sidecar>,
+    /// Where a pulled file came from, e.g. `youtube:<id>`; `None` for files found by a scan.
+    pub origin: Option<String>,
+}
+
+const FILE_COLS: &str = "id, item_id, path, size, role, extra_type, label, probe, sidecars, origin";
+/// The feature first, then extras, then music (the theme before the soundtrack).
+const FILE_ORDER: &str = "ORDER BY CASE role WHEN 'main' THEN 0 WHEN 'extra' THEN 1 ELSE 2 END, (extra_type='soundtrack'), id";
+
+fn file_from_row(r: &Row) -> rusqlite::Result<FileRow> {
+    Ok(FileRow {
+        id: r.get(0)?,
+        item_id: r.get(1)?,
+        path: r.get(2)?,
+        size: r.get(3)?,
+        role: r.get(4)?,
+        extra_type: r.get(5)?,
+        label: r.get(6)?,
+        probe: r.get::<_, Option<String>>(7)?.and_then(|p| serde_json::from_str(&p).ok()),
+        sidecars: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+        origin: r.get(9)?,
+    })
+}
+
+pub fn get_file(conn: &Connection, id: i64) -> rusqlite::Result<Option<FileRow>> {
+    conn.query_row(&format!("SELECT {FILE_COLS} FROM files WHERE id=?1"), [id], file_from_row).optional()
+}
+
+pub fn files_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<FileRow>> {
+    let mut stmt = conn.prepare(&format!("SELECT {FILE_COLS} FROM files WHERE item_id=?1 {FILE_ORDER}"))?;
+    let rows = stmt.query_map([item], file_from_row)?;
+    rows.collect()
+}
+
+/// The file to play or grab a frame from: the first main file of the item.
+pub fn main_file(conn: &Connection, item: i64) -> rusqlite::Result<Option<FileRow>> {
+    conn.query_row(&format!("SELECT {FILE_COLS} FROM files WHERE item_id=?1 AND role='main' ORDER BY id LIMIT 1"), [item], file_from_row)
+        .optional()
+}
+
+fn track_label(lang: Option<&str>, title: Option<&str>, detail: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(l) = lang.filter(|l| !l.is_empty()) {
+        parts.push(lang_label(l));
+    }
+    if let Some(t) = title.filter(|t| !t.is_empty()) {
+        parts.push(t.to_string());
+    }
+    let head = parts.join(" — ");
+    match (head.is_empty(), detail.is_empty()) {
+        (true, true) => "Unknown".to_string(),
+        (true, false) => detail.to_string(),
+        (false, true) => head,
+        (false, false) => format!("{head} ({detail})"),
+    }
+}
+
+fn channels_label(ch: u32) -> String {
+    match ch {
+        1 => "Mono".into(),
+        2 => "Stereo".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} ch"),
+    }
+}
+
+/// Subtitle choices for a file: sidecar files first, then embedded tracks.
+pub fn subtitle_list(f: &FileRow) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for (n, s) in f.sidecars.iter().enumerate() {
+        let mut detail = Vec::new();
+        if s.forced {
+            detail.push("forced");
+        }
+        if s.sdh {
+            detail.push("SDH");
+        }
+        out.push(json!({
+            "id": format!("s{n}"),
+            "label": track_label(s.lang.as_deref(), s.title.as_deref(), &detail.join(", ")),
+            "language": s.lang,
+            "forced": s.forced,
+            "default": false,
+            "external": true,
+            "supported": true,
+            "url": format!("/api/v1/files/{}/subtitles/s{n}.vtt", f.id),
+        }));
+    }
+    for t in f.probe.iter().flat_map(|p| p.subs.iter()) {
+        let mut detail = Vec::new();
+        if t.forced {
+            detail.push("forced");
+        }
+        if t.sdh {
+            detail.push("SDH");
+        }
+        if !t.text {
+            detail.push("image-based, not supported yet");
+        }
+        out.push(json!({
+            "id": format!("e{}", t.index),
+            "label": track_label(t.language.as_deref(), t.title.as_deref(), &detail.join(", ")),
+            "language": t.language.as_deref().and_then(crate::scan::names::lang_code),
+            "forced": t.forced,
+            "default": t.default,
+            "external": false,
+            "supported": t.text,
+            "url": if t.text { Some(format!("/api/v1/files/{}/subtitles/e{}.vtt", f.id, t.index)) } else { None },
+        }));
+    }
+    out
+}
+
+pub fn audio_list(f: &FileRow) -> Vec<serde_json::Value> {
+    f.probe
+        .iter()
+        .flat_map(|p| p.audio.iter())
+        .map(|a| {
+            let detail = format!("{} {}", a.codec.to_uppercase(), channels_label(a.channels));
+            json!({
+                "ord": a.ord,
+                "label": track_label(a.language.as_deref(), a.title.as_deref(), &detail),
+                "language": a.language.as_deref().and_then(crate::scan::names::lang_code),
+                "codec": a.codec,
+                "channels": a.channels,
+                "default": a.default,
+            })
+        })
+        .collect()
+}
+
+pub fn file_json(f: &FileRow) -> serde_json::Value {
+    let p = f.probe.as_ref();
+    json!({
+        "id": f.id,
+        "role": f.role,
+        "extra_type": f.extra_type,
+        "extra_label": f.extra_type.as_deref().map(extra_type_label),
+        "label": f.label,
+        // Pulled from the internet by the Fetch button; such files can be removed again from the web client.
+        "pulled": f.origin.is_some(),
+        "origin": f.origin,
+        "path": f.path,
+        "size": f.size,
+        "container": p.map(|p| p.container.clone()),
+        "duration": p.map(|p| p.duration),
+        "bitrate": p.map(|p| p.bitrate),
+        "video": p.and_then(|p| p.video.clone()),
+        "audio": audio_list(f),
+        "subtitles": subtitle_list(f),
+        "chapters": p.map(|p| p.chapters.clone()).unwrap_or_default(),
+        "thumb": format!("/api/v1/files/{}/frame", f.id),
+    })
+}
+
+pub fn genres_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT name FROM genres WHERE item_id=?1 ORDER BY name")?;
+    let rows = stmt.query_map([item], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn credits_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT p.id, p.name, c.role, c.character, p.image FROM credits c JOIN people p ON p.id=c.person_id
+         WHERE c.item_id=?1 ORDER BY CASE c.role WHEN 'director' THEN 0 WHEN 'writer' THEN 1 ELSE 2 END, c.ord",
+    )?;
+    let rows = stmt.query_map([item], |r| {
+        let id: i64 = r.get(0)?;
+        let image: Option<String> = r.get(4)?;
+        Ok(json!({
+            "person_id": id,
+            "name": r.get::<_, String>(1)?,
+            "role": r.get::<_, String>(2)?,
+            "character": r.get::<_, Option<String>>(3)?,
+            "image": image.map(|_| format!("/api/v1/people/{id}/image")),
+        }))
+    })?;
+    rows.collect()
+}
+
+pub fn collections_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, c.name FROM collections c JOIN collection_items ci ON ci.collection_id=c.id WHERE ci.item_id=?1 ORDER BY c.name",
+    )?;
+    let rows = stmt.query_map([item], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?;
+    rows.collect()
+}
+
+pub fn images_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT id, kind, source, selected FROM images m WHERE item_id=?1 ORDER BY kind, selected DESC, prio, ord, id")?;
+    let rows = stmt.query_map([item], |r| {
+        let id: i64 = r.get(0)?;
+        Ok(json!({
+            "id": id,
+            "kind": r.get::<_, String>(1)?,
+            "source": r.get::<_, String>(2)?,
+            "selected": r.get::<_, i64>(3)? != 0,
+            "url": format!("/api/v1/images/{id}"),
+        }))
+    })?;
+    rows.collect()
+}
+
+/// Records playback progress; returns true when this call marked the item played.
+pub fn save_progress(conn: &Connection, item: i64, position: f64, duration: f64, finished: bool) -> rusqlite::Result<bool> {
+    let now = crate::util::now();
+    let was_played: bool =
+        conn.query_row("SELECT played FROM playstate WHERE item_id=?1", [item], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0) != 0;
+    let done =
+        finished || (duration > 60.0 && position >= duration * 0.92) || (duration > 0.0 && duration <= 60.0 && position >= duration - 3.0);
+    if done {
+        conn.execute(
+            "INSERT INTO playstate(item_id, position, duration, played, play_count, updated_at) VALUES(?1, 0, ?2, 1, 1, ?3)
+             ON CONFLICT(item_id) DO UPDATE SET position=0, duration=excluded.duration, played=1,
+               play_count=play_count + (CASE WHEN played=1 THEN 0 ELSE 1 END), updated_at=excluded.updated_at",
+            params![item, duration, now],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT INTO playstate(item_id, position, duration, played, play_count, updated_at) VALUES(?1, ?2, ?3, 0, 0, ?4)
+             ON CONFLICT(item_id) DO UPDATE SET position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at",
+            params![item, position, duration, now],
+        )?;
+    }
+    Ok(done && !was_played)
+}
+
+/// Marks an item (and everything below it) as played or not.
+pub fn set_played(conn: &Connection, item: i64, played: bool) -> rusqlite::Result<()> {
+    let now = crate::util::now();
+    let targets = "SELECT id FROM items WHERE (id=?1 OR parent_id=?1 OR root_id=?1) AND kind IN ('movie','episode','video')";
+    if played {
+        conn.execute(
+            &format!(
+                "INSERT INTO playstate(item_id, position, duration, played, play_count, updated_at)
+                 SELECT id, 0, 0, 1, 1, ?2 FROM ({targets}) WHERE true
+                 ON CONFLICT(item_id) DO UPDATE SET position=0, played=1, updated_at=excluded.updated_at"
+            ),
+            params![item, now],
+        )?;
+    } else {
+        conn.execute(&format!("DELETE FROM playstate WHERE item_id IN ({targets})"), [item])?;
+    }
+    Ok(())
+}

@@ -1,0 +1,106 @@
+// Theme music and soundtracks: one audio element for the whole app.
+
+import { h, icon, fmt } from './ui.js';
+
+const audio = new Audio();
+audio.preload = 'none';
+let queue = [];
+let index = -1;
+let fade = 0;
+const watchers = new Set();
+const tell = () => watchers.forEach((fn) => fn());
+['play', 'pause', 'ended', 'timeupdate', 'emptied'].forEach((ev) => audio.addEventListener(ev, tell));
+audio.addEventListener('ended', () => {
+  if (index >= 0 && index < queue.length - 1) start(index + 1, 1);
+  else stopMusic();
+});
+audio.addEventListener('error', () => { if (index >= 0) stopMusic(); });
+
+const urlOf = (track) => `/api/v1/files/${track.id}/stream`;
+const nameOf = (t) => (t.extra_type === 'theme' && (!t.label || t.label === 'Theme') ? 'Theme music' : t.label || t.extra_label);
+
+function start(i, volume) {
+  clearInterval(fade);
+  index = i;
+  audio.src = urlOf(queue[i]);
+  audio.volume = volume;
+  tell();
+  return audio.play();
+}
+
+/** True while a track is sounding. */
+export const musicPlaying = () => index >= 0 && !audio.paused;
+
+export function stopMusic() {
+  clearInterval(fade);
+  if (index < 0 && audio.paused) return;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  index = -1;
+  queue = [];
+  tell();
+}
+
+function toggle(tracks, i) {
+  if (queue[index] && queue[index].id === tracks[i].id) {
+    if (audio.paused) audio.play().catch(() => {});
+    else audio.pause();
+    return;
+  }
+  queue = tracks;
+  start(i, 1).catch(() => {});
+}
+
+/** Whether to play a title's theme quietly when its page opens. Kept per device. */
+export const themePref = {
+  get on() { try { return localStorage.getItem('theme-music') === '1'; } catch { return false; } },
+  set on(v) { try { localStorage.setItem('theme-music', v ? '1' : '0'); } catch { /* storage unavailable */ } },
+};
+
+/** Starts the theme softly, if this device asked for that and the browser allows sound. */
+export function playThemeQuietly(tracks) {
+  const i = tracks.findIndex((t) => t.extra_type === 'theme');
+  if (i < 0 || !themePref.on || (queue[index] && queue[index].id === tracks[i].id)) return;
+  queue = [tracks[i]];
+  const target = 0.35;
+  start(0, 0).then(() => {
+    fade = setInterval(() => {
+      audio.volume = Math.min(target, audio.volume + 0.025);
+      if (audio.volume >= target) clearInterval(fade);
+    }, 120);
+  }).catch(() => stopMusic()); // browsers refuse sound before the first tap; then stay silent
+}
+
+/** The "Music" section of a title page. Returns [element, cleanup]. */
+export function musicSection(tracks) {
+  if (!tracks.length) return [null, () => {}];
+  const rows = tracks.map((t, i) => {
+    const glyph = h('span', { class: 'glyph' });
+    const bar = h('i');
+    const row = h('button', { class: 'track', type: 'button', onclick: () => toggle(tracks, i) },
+      glyph,
+      h('span', { class: 'what' }, h('b', {}, nameOf(t)),
+        h('span', {}, `${t.extra_type === 'theme' ? 'Theme' : 'Soundtrack'}, ${t.pulled ? 'pulled for this title' : 'from your library'}`)),
+      h('span', { class: 'len' }, t.duration ? fmt.clock(t.duration) : ''),
+      h('span', { class: 'meter' }, bar));
+    return { t, row, glyph, bar };
+  });
+  const paint = () => {
+    for (const r of rows) {
+      const mine = queue[index] && queue[index].id === r.t.id;
+      const playing = mine && !audio.paused;
+      r.row.classList.toggle('on', !!mine);
+      r.row.setAttribute('aria-pressed', String(playing));
+      r.row.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${nameOf(r.t)}`);
+      r.glyph.replaceChildren(icon(playing ? 'pause' : mine ? 'play' : 'note'));
+      r.bar.style.width = mine && audio.duration ? `${(audio.currentTime / audio.duration) * 100}%` : '0';
+    }
+  };
+  watchers.add(paint);
+  paint();
+  return [
+    h('section', { class: 'section' }, h('h2', {}, 'Music'), h('div', { class: 'tracks' }, rows.map((r) => r.row))),
+    () => watchers.delete(paint),
+  ];
+}

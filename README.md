@@ -1,0 +1,309 @@
+# Kinoteka
+
+An offline-first home media server for movies, TV shows, photos and home videos.
+
+Kinoteka reads the folders you already have — video files, artwork, NFO files, subtitles, trailers, extras and theme music — and turns them into a library you can browse and play from a phone, a laptop or a TV. It is one binary with the web client built in. There is no cloud service, no telemetry, and no account anywhere but on your own server.
+
+- **Your files are the source of truth.** Posters, backgrounds, descriptions, extras and subtitles that sit next to a movie are picked up as they are. Anything missing can be edited or uploaded by hand.
+- **Plays everywhere.** Files a device can play are sent untouched; everything else is converted on the fly to H.264/AAC HLS with full seeking, audio-track and subtitle selection.
+- **Four kinds of library:** movies, TV shows, photos (with videos), home videos.
+- **Collections**, built automatically from NFO sets or by hand.
+- **Everything about a title, on request.** One button pulls the description, cast, poster and backgrounds for a title; a second step pulls its trailer, other extras and theme music. All of it is stored on your server and works offline afterwards.
+- **Stays at home unless you say otherwise.** Connections from outside the home network are refused. Turn on outside access and they must sign in; accounts are either admins or viewers.
+- **Plugins and hooks:** drop a Python (or any) script into a folder to react to events or add buttons; send events to other apps such as Home Assistant.
+- **Sets itself up.** One command installs it as a container or as a systemd service; a wizard in the browser or the terminal does the rest.
+- **Signed updates** from GitHub Releases, or from a file on machines with no internet.
+- **An API for apps.** The web client uses the same documented JSON API that native apps do.
+
+## Network behaviour
+
+Kinoteka never contacts the internet on its own. These are the only places where the server itself makes an outbound connection, and each happens only when you ask for it:
+
+| What | When | Where |
+|---|---|---|
+| Fetch details for one title | You press **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
+| List a title's trailers and extras | You open **Pull extras and music** on its page | `api.themoviedb.org` |
+| Look up a title's theme music | Same | ThemerrDB on GitHub (`raw.githubusercontent.com`); if nothing is found there, its own site `themerr.lizardbyte.dev` |
+| Download what you ticked | You press **Pull selected** | YouTube or Vimeo, through `yt-dlp` |
+| Updates | You press **Check now** / **Install**, or enable the daily check | `api.github.com` and the release download |
+
+`--offline` (or `KINOTEKA_OFFLINE=1`) disables all of them for good; updates are then installed from a file.
+
+Two more things can make connections, and both are yours: **hooks** post events to addresses you enter, and **plugins** are scripts you install and can do whatever you wrote them to do.
+
+The web client loads nothing from other origins (fonts and the player library are embedded), and a Content-Security-Policy enforces that.
+
+## Install
+
+Kinoteka runs in one of two ways: **in a container**, or **as a systemd service** from the single binary. Either way the server makes its own data folder, and a setup wizard takes over at the first start. Nothing has to be created or edited by hand first.
+
+```sh
+scripts/install.sh            # asks which of the two, then does it
+```
+
+### As a container
+
+```sh
+git clone https://github.com/roman-shuhov/kinoteka && cd kinoteka
+scripts/install.sh container
+```
+
+The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media`), builds the image, starts it and hands over to the setup wizard. `--media DIR` (repeatable), `--port N` and `--yes` answer its questions ahead of time.
+
+By hand it is the same thing: add your folders to [`docker-compose.yml`](docker-compose.yml) under `volumes`, then `docker compose up -d --build`.
+
+- **No data folder to prepare, no user ids to match.** The container starts as root only long enough to make sure it can write to `/data`, then gives up root for good. It runs as whoever owns that folder; a folder that is new, or that Docker has just created as root, is first handed to `KINOTEKA_RUN_AS` (`1000:1000` in the image; the install script sets it to you). Started with `--user`, the server simply runs as that user (set one if you drop all capabilities with `cap_drop: ALL`, since giving up root needs two of them). In rootless Docker or Podman it stays the user it already is.
+- **Host networking** is used so the server sees where connections really come from (see [Access](#access)).
+- The image also contains `python3` (for plugins) and, for pulling trailers and theme music, `yt-dlp` with the Deno runtime it needs. Rebuild it now and then: YouTube changes often and old yt-dlp versions stop working.
+- Updates: `git pull && docker compose up -d --build`. The server tells you when a newer release exists but never replaces itself inside a container.
+
+### As a systemd service
+
+```sh
+tar -xzf kinoteka-linux-x86_64.tar.gz      # from https://github.com/roman-shuhov/kinoteka/releases, or build it: cargo build --release
+sudo ./kinoteka install
+```
+
+That one command creates a `kinoteka` user, puts the program into `/opt/kinoteka`, writes the unit ([`packaging/kinoteka.service`](packaging/kinoteka.service) shows it) and a settings file, starts the service now and at every boot, and offers the setup wizard right in the terminal. `sudo ./kinoteka install --dry-run` prints all of it and changes nothing.
+
+| | |
+|---|---|
+| Program | `/opt/kinoteka/kinoteka`, linked as `/usr/local/bin/kinoteka`; owned by the service user so signed updates can replace it |
+| Data | `/var/lib/kinoteka`, created by systemd (`StateDirectory`) |
+| Settings | `/etc/kinoteka/kinoteka.env`: port, home network ranges, proxies. After a change: `sudo systemctl restart kinoteka` |
+| Logs | `journalctl -u kinoteka` |
+| Remove | `sudo kinoteka uninstall` stops and removes the service; data, settings and the user are kept |
+
+Two things to know. `ffmpeg` has to be installed (`sudo apt install ffmpeg` or your system's equivalent); the installer says so if it is missing. And the service's user must be able to read your media: if a folder is closed to it, the wizard says which one and how to open it (`sudo setfacl -R -m u:kinoteka:rX /path`), or run the service as yourself with `sudo ./kinoteka install --service-user "$USER"`.
+
+`scripts/install.sh systemd` does the same from a source checkout: it finds or builds the binary and runs its `install`.
+
+### Just running it
+
+```sh
+./kinoteka                    # listens on 0.0.0.0:8321
+```
+
+Without `--data` the server keeps its files in `~/.local/share/kinoteka` (`$XDG_DATA_HOME/kinoteka` if that is set; `/var/lib/kinoteka` for root) and creates the folder itself. A `./data` folder left by an earlier version is still found and used.
+
+## First start: the setup wizard
+
+Open `http://<server>:8321` on a phone or laptop at home. A new server opens its setup wizard instead of an empty library:
+
+1. **Folders.** Media folders found in the usual places (`/media`, `/mnt`, `/srv`, home folders, NAS shares) are listed with a guess at what they hold; in a container, everything mounted under `/media` is listed. Tick, correct, or pick others.
+2. **Details from the internet.** Whether the Fetch button has a TMDB key, and the language for titles and descriptions. Nothing is fetched here.
+3. **Who may open it.** As installed, the home network is open and the outside is refused. Give yourself an admin account to tighten that.
+
+The same wizard runs in a terminal: `kinoteka setup` (`docker exec -it kinoteka kinoteka setup` in a container). Every step can be left as it is, the whole thing can be skipped, and it can be run again from **Settings → About**. It is only offered to someone who may manage the server, and only until a library exists or it has been finished once.
+
+## How to lay out your folders
+
+Kinoteka follows the conventions used by Kodi, Jellyfin and Plex, so an existing library usually just works.
+
+```
+Movies/
+  The Matrix (1999)/
+    The Matrix (1999).mkv
+    The Matrix (1999).ru.srt          subtitle; language and "forced"/"sdh" are read from the name
+    movie.nfo                         title, plot, cast, genres, set (collection), ids
+    poster.jpg   fanart.jpg   logo.png
+    Trailers/  Behind The Scenes/  Deleted Scenes/  Featurettes/  Interviews/  Extras/
+    theme.mp3                         theme music (also a theme-music/ folder)
+    Soundtrack/                       more music: mp3, m4a, flac, ogg, opus, wav
+    backdrops/                        more backgrounds
+  Alien (1979)/
+    Alien (1979) - 1080p.mkv          several files of the same film are offered as versions
+    Alien (1979) - 4K.mkv
+  Heat.1995.1080p.BluRay.x264.mkv     loose files work too; "-poster.jpg", "-fanart.jpg", "-trailer.mp4" attach by name
+
+Shows/
+  Breaking Bad (2008)/
+    tvshow.nfo   poster.jpg   season01-poster.jpg   theme.mp3
+    Season 01/
+      Breaking Bad - S01E01 - Pilot.mkv
+      Breaking Bad - S01E01 - Pilot.en.srt
+    Specials/
+      Breaking Bad - S00E01.mkv
+
+Photos/                               every folder is an album; the timeline uses EXIF dates
+Home videos/                          every folder is an album; dates come from the recordings
+```
+
+Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `Солярис.1972`, `1x07`, `2 сезон 5 серия` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
+
+Kinoteka only reads your media folders. It never renames, moves or deletes media. Its own data (database, uploaded and fetched artwork, pulled extras and music, cache, plugins) lives in the data folder.
+
+## Playback
+
+For every play request the client says what it can decode. If the file fits, it is streamed as-is with range requests. Otherwise the server starts an ffmpeg session and serves HLS: the playlist describes the whole film up front, segments are produced on demand, and seeking simply restarts the encoder at the right spot — so any HLS player (hls.js, AVPlayer, ExoPlayer, VLC) can seek anywhere.
+
+- Software encoding uses libx264. Intel/AMD hardware encoding (VAAPI) is detected with a real test encode at start-up and falls back to software if a session fails.
+- HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
+- Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
+
+## Fetching details (optional)
+
+If a title has no description or artwork, **More → Fetch details from TMDB** on its page looks it up on [The Movie Database](https://www.themoviedb.org/) and saves text, artwork and cast photos into the data folder. Hand-edited fields are never overwritten; fetched fields survive rescans.
+
+Fetching needs a TMDB key. The server uses the first of these that exists:
+
+1. **Your own key**, entered in Settings or in the setup wizard. Either TMDB credential works: the short "API Key" or the long "API Read Access Token". Both are free at themoviedb.org under your account's settings, API.
+2. **A key for this server**: `KINOTEKA_TMDB_KEY` in the environment (the Compose file, or `/etc/kinoteka/kinoteka.env`).
+3. **A key that came with the build**: whoever builds Kinoteka can compile one in with `KINOTEKA_BUILD_TMDB_KEY` (a Docker build argument, or the `KINOTEKA_TMDB_KEY` secret of the release workflow), so that Fetch works with nothing typed.
+
+A built-in key is never sent to a browser and never shown, but it is part of the program and can be read out of it, so it is not a secret: use a key registered for the purpose, and expect that TMDB can switch it off. If that happens the server says so and asks for a key of your own. Builds from this repository contain no key unless you add one.
+
+If you publish builds with a key, the terms of TMDB's API are yours to meet. As of this writing they allow free use for non-commercial projects, ask for the notice below and TMDB's logo wherever its data is credited, and do not allow passing off the application as something else (the server identifies itself as `kinoteka/<version>` in every request). The notice is already in **Settings → About**; save TMDB's logo from its brand page as `web/tmdb.svg` before building and it appears beside it. Read the current terms yourself before shipping a key: this paragraph is a summary, not legal advice.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Extras and theme music (optional)
+
+After a fetch, or any time from **More → Pull extras and music**, the server lists what exists for the title:
+
+- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them. The official trailer is ticked for you; tick whatever else you want.
+- **Theme music** from [ThemerrDB](https://github.com/Themerr/ThemerrDB), an open, community-kept database on GitHub that maps titles to a theme song.
+
+**Pull selected** downloads the ticked items one after another and shows progress. Videos are saved as H.264/AAC MP4 (up to 1080p) so they play everywhere without converting; music is saved as AAC. Everything lands in `<data>/metadata/items/<id>/`, appears on the title's page under **Extras** and **Music**, survives rescans, and can be removed again from the same window. Your media folders are not written to.
+
+The downloads themselves are done by [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate program, because trailers and theme songs live on YouTube and Vimeo. Kinoteka starts it only for the items you ticked. It needs to be installed on the server together with a JavaScript runtime (Deno, or Node 22+ with `KINOTEKA_YTDLP_ARGS="--js-runtimes node"`); the Docker image has both. Sites change, so a download can fail until yt-dlp is updated — the window shows yt-dlp's own explanation when that happens.
+
+Music you already have is picked up by the scanner (`theme.mp3`, `theme-music/`, `Soundtrack/`). On a title's page a track plays when you tap it; **Settings → This device → Theme music** makes a title's theme start quietly whenever its page opens.
+
+## A real example in two minutes
+
+`scripts/demo.sh` downloads *Sintel*, the Blender Foundation's open film (CC BY 3.0), into `./demo` and starts a server on it:
+
+```sh
+scripts/demo.sh                 # needs curl and a built kinoteka (or KINOTEKA=/path/to/kinoteka)
+```
+
+Open the address it prints, add your TMDB key under **Settings → Fetching details**, open the film, choose **More → Fetch details from TMDB**, pick the match, and then **Pull selected**. You end up with its description, cast, poster, backgrounds, trailer and theme music, all stored under `./demo/data`.
+
+## Plugins and hooks
+
+See [docs/PLUGINS.md](docs/PLUGINS.md). In short: put a script in `<data>/plugins/`, declare what it wants in a comment, and it receives events as JSON on stdin.
+
+```python
+#!/usr/bin/env python3
+# kinoteka: events=playback.started,playback.stopped
+import json, sys
+event = json.load(sys.stdin)
+print(event["event"], event["data"]["item"]["title"], file=sys.stderr)
+```
+
+Ready-made examples are in [`examples/plugins`](examples/plugins): an event log, a Home Assistant bridge, an NFO writer and a trailer downloader that writes into the media folder itself.
+
+## Apps
+
+The server is built API-first so that native apps are thin clients: [docs/API.md](docs/API.md) describes the endpoints and the playback handshake. Today the bundled web client covers phones (add it to the home screen), desktops and TV browsers — it is fully usable with a remote's arrow keys, and `?tv=1` switches to a larger layout. Native Android/Android TV and iOS/tvOS apps are on the [roadmap](ROADMAP.md).
+
+## Updates and releasing
+
+Updates are single files, `kinoteka-<os>-<arch>.tar.gz`, containing the binary, a manifest and an Ed25519 signature. A server installs one only if the signature matches a key compiled into it, the target matches and the version is newer; it then smoke-tests the new binary, keeps the old one as `kinoteka.old` and restarts in place. The same file works for the **Install from a file** button on machines without internet.
+
+To publish your own builds:
+
+1. `kinoteka keygen --out release.key` — keep `release.key` secret.
+2. Put the printed public key into [`keys/release.pub`](keys/release.pub) and commit it.
+3. Add the contents of `release.key` as the repository secret `KINOTEKA_SIGNING_KEY`.
+4. Push a tag `vX.Y.Z` that matches `Cargo.toml`. The [release workflow](.github/workflows/release.yml) builds static Linux binaries, signs the bundles and attaches them to the GitHub release.
+
+Builds made by that workflow look for updates in the repository they were built from; others can set it in Settings. In containers, self-update is off (`KINOTEKA_NO_SELF_UPDATE=1`): pull a new image instead.
+
+## Configuration
+
+| Flag | Environment | Default | |
+|---|---|---|---|
+| `--data` | `KINOTEKA_DATA` | chosen and created for you (see [Just running it](#just-running-it)) | Database, artwork, cache, plugins |
+| `--bind` | `KINOTEKA_BIND` | `0.0.0.0:8321` | Listen address |
+| `--ffmpeg`, `--ffprobe` | `KINOTEKA_FFMPEG`, `KINOTEKA_FFPROBE` | from `PATH` | |
+| `--yt-dlp` | `KINOTEKA_YTDLP` | from `PATH` | Downloader for extras and theme music; optional |
+| `--yt-dlp-args` | `KINOTEKA_YTDLP_ARGS` | | Extra options for it, space separated (`--js-runtimes node`, `--proxy …`) |
+| `--offline` | `KINOTEKA_OFFLINE` | off | Never contact the internet |
+| `--no-self-update` | `KINOTEKA_NO_SELF_UPDATE` | off | Report updates, never install them |
+| `--home-nets` | `KINOTEKA_HOME_NETS` | private ranges | What counts as the home network (see below) |
+| `--trusted-proxies` | `KINOTEKA_TRUSTED_PROXIES` | | Reverse proxies whose `X-Forwarded-For` is believed |
+| `--allowed-hosts` | `KINOTEKA_ALLOWED_HOSTS` | | Extra host names that count as home-network names |
+| | `KINOTEKA_RUN_AS` | `1000:1000` in the image | When started as root with a data folder that is new or root's: the user id (and group id) to hand it to and continue as |
+| | `KINOTEKA_TMDB_KEY` | | A TMDB key for this server; one saved in Settings takes its place |
+
+Everything else (libraries, access switches and accounts, TMDB key, hooks, plugins, update repository) is set in the web client. Accounts and the access switches can also be managed from the command line, which is how you get back in after a forgotten password:
+
+```sh
+sudo kinoteka user add roma                              # asks for the password; the first account is an admin
+sudo kinoteka user add parents --viewer
+sudo kinoteka user passwd roma                           # new password, signs the account out everywhere
+sudo kinoteka user list
+sudo kinoteka access --outside signin --home watch
+docker exec -it kinoteka kinoteka user passwd roma       # the same inside the container
+kinoteka --data /somewhere/else user list                # a server you started by hand with --data
+```
+
+These commands, and `kinoteka setup`, find the installed service's data folder and port by themselves. Run as root they still act as the data folder's owner, so no file ends up belonging to root. A running server picks such changes up within a few seconds.
+
+## Access
+
+**Out of the box, only the home network gets in.** Every connection is sorted by the address it comes from:
+
+- **Home** means the machine itself, the private IPv4 ranges (`10/8`, `172.16/12`, `192.168/16`), link-local addresses, IPv6 unique-local addresses, and the IPv6 networks the server is directly attached to (at home those are public addresses, but they are still your network).
+- **Outside** is everything else.
+
+Two switches under **Settings → Access** decide what each side may do:
+
+| Switch | Choices |
+|---|---|
+| From outside the home network | **Refuse** (default): the connection gets a short page saying the library only opens at home, and nothing else — no web client, no API. **Sign in**: outside connections may use the library after signing in. There is no setting that lets the outside in without sign-in. |
+| On the home network | **Open** (default): no sign-in, everyone can watch and change everything. **Watch freely**: everyone can watch; changing the library, settings or accounts needs an admin sign-in. **Sign in**: everyone signs in. |
+
+Accounts are **admins** (everything) or **viewers** (browse and play; no settings, no editing, no fetching, no server paths, no folder browser). The first account you add is an admin. The server refuses changes that would lock you out, and `kinoteka user passwd` on the server itself always gets you back in.
+
+### What the server does to keep "home" honest
+
+A media server that trusts local addresses is only as good as its idea of "local", so the rules fail closed:
+
+- **A proxy in front makes everything look local.** With a reverse proxy, tunnel or CDN on the same machine, every request arrives from `127.0.0.1`. Kinoteka therefore treats any request that carries proxy headers (`X-Forwarded-For`, `Forwarded`, `Via`, `X-Real-IP`, `CF-Connecting-IP`…) as coming from outside, unless the proxy is listed in `--trusted-proxies`. For a listed proxy it takes the right-most address in `X-Forwarded-For` that is not itself a trusted proxy, so a client cannot talk its way in by sending its own header. The proxy must set or append that header; if a listed proxy sends none, the request counts as outside. nginx and HAProxy add no such header until told to (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, `option forwardfor`). As a backstop for a bare nginx, requests in HTTP/1.0 — which nginx speaks to the server behind it by default, and no browser or player does — count as outside as well.
+- **So does a router or container bridge that rewrites source addresses.** Connections that arrive from the default gateway's own address count as outside. That covers Docker's user-space proxy, rootless containers and routers that masquerade forwarded ports. If your VPN ends on the router and hides clients behind its address, list that address by hand: `--home-nets +192.168.2.1`.
+- **Other websites cannot ride on a home browser.** A request that names the server by anything but an IP address or a home-style name (`localhost`, single-label names, `.local`, `.lan`, `.home.arpa`, `.internal`, `.ts.net`, plus `--allowed-hosts`) loses its home status, which stops DNS-rebinding. State-changing requests from another origin are refused, session cookies are `HttpOnly` and `SameSite=Lax`, and responses carry `Cross-Origin-Resource-Policy: same-origin`.
+- **What home means is a start-up option, not a web setting.** `--home-nets 192.168.2.0/24` replaces the built-in list (the machine itself always stays), for example to keep a guest Wi-Fi out; a list that starts with `+` adds to it instead, for example `+100.64.0.0/10` for a Tailscale network. Nobody can widen it from a browser, not even an admin whose session was stolen.
+- **Passwords** are at least ten characters and stored as Argon2id hashes. Sign-in gives the same answer for a wrong password and an unknown name, and is cut off after five wrong attempts per address (per /64 for IPv6) in ten minutes, and for all outside addresses together after forty. Sessions are random 256-bit tokens of which only a hash is stored; they end after thirty days without use, on sign-out, and everywhere at once when the password changes.
+
+Settings → Access shows the address you are connected from, which side it was sorted to, and the ranges, gateway and proxies the server is working with.
+
+### Reaching it from outside
+
+Kinoteka speaks plain HTTP and leaves encryption to something made for it. Either
+
+- **use a VPN** into the home network (WireGuard, Tailscale): nothing is exposed and the access switches can stay as they are — add the VPN's range to `--home-nets` if its clients should count as home, or
+- **put a reverse proxy with HTTPS in front** (Caddy, nginx, Traefik), list it in `--trusted-proxies`, switch outside access to **Sign in**, and consider **Watch freely** for the home network so that only admins can add accounts.
+
+Opening the port to the internet without HTTPS sends passwords and video in the clear; the sign-in form says so when it happens.
+
+Limits worth knowing:
+
+- A forwarder that adds no headers, speaks HTTP/1.1 and is not the gateway cannot be told from a local program: an SSH tunnel to the server itself, a TCP port forwarder, HAProxy or a hand-tuned nginx without forwarding headers. If you run such a thing, set the home network to **Sign in**. Settings → Access warns when it sees you arriving from the server's own address.
+- Once a proxy on the same machine is trusted, requests from that machine that do not come through the proxy count as outside too. Scripts on the server sign in for a token (see [docs/PLUGINS.md](docs/PLUGINS.md)); plugins get their own.
+- At home, reach the server by its address or a home-style name. Under your public name you are asked to sign in like everybody else, unless you list the name in `--allowed-hosts`.
+- Watch progress is shared by everyone; per-account progress is on the roadmap.
+
+## Development
+
+```sh
+cargo test                                   # unit tests
+scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
+python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, setup, updates
+```
+
+Run as root (in a container, say), the smoke test also checks that the server hands its data folder over and gives up root; otherwise it checks the message for a folder it cannot write to.
+
+In debug builds the web client is read from `web/` at run time, so UI changes need no rebuild. There is no JavaScript build step.
+
+## Status
+
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, and a TMDB key that can come with a build. 0.2 added access control, theme music and pulling extras.
+
+Verified on Linux x86-64 with software encoding and Chrome: unit tests, the end-to-end smoke test, and the web client driven in a real browser. Not yet run for real from the development environment, which has neither Docker nor systemd: the image build and `docker compose` (the install script was run against a stand-in for the `docker` command, and the Compose files were only checked as YAML), and `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`). TMDB, YouTube downloads through yt-dlp and GitHub releases were tested against local stand-ins; hardware encoding is implemented with automatic fallback but has not run on real hardware; the release workflow has not run. See [ROADMAP.md](ROADMAP.md) for what is next.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Bundled third-party work: [hls.js](https://github.com/video-dev/hls.js) (Apache-2.0) and the [Jost](https://github.com/indestructible-type/Jost) typeface (SIL OFL 1.1); their licenses are in `web/vendor` and `web/fonts`.

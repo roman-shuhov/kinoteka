@@ -1,0 +1,65 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching Cargo.toml) to build static Linux binaries,
+# sign the update bundles and attach them to a GitHub release.
+#
+# Needs the repository secret KINOTEKA_SIGNING_KEY (the private key printed by
+# `kinoteka keygen`) and the matching public key in keys/release.pub.
+#
+# Optional secret KINOTEKA_TMDB_KEY: a TMDB key registered for this project.
+# It is built into the released binaries so that the Fetch button works
+# without every user getting a key of their own; without the secret, the
+# binaries are built with no key and users add theirs in Settings.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      # Baked into the binaries: where they look for their own updates.
+      KINOTEKA_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($version)"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check that a release key is committed
+        run: grep -qvE '^\s*(#|$)' keys/release.pub || { echo "keys/release.pub has no public key; see README, Updates and releasing"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the cross toolchain
+        run: pip install ziglang cargo-zigbuild
+      - name: Build
+        env:
+          # Compiled in; never written to the repository or the logs.
+          KINOTEKA_BUILD_TMDB_KEY: ${{ secrets.KINOTEKA_TMDB_KEY }}
+        run: |
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
+          cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
+      - name: Sign and pack
+        env:
+          KINOTEKA_SIGNING_KEY: ${{ secrets.KINOTEKA_SIGNING_KEY }}
+        run: |
+          test -n "$KINOTEKA_SIGNING_KEY" || { echo "The KINOTEKA_SIGNING_KEY secret is not set"; exit 1; }
+          mkdir dist
+          packer=target/x86_64-unknown-linux-musl/release/kinoteka
+          $packer pack --binary target/x86_64-unknown-linux-musl/release/kinoteka --version "$VERSION" --target linux-x86_64 --out dist/kinoteka-linux-x86_64.tar.gz
+          $packer pack --binary target/aarch64-unknown-linux-musl/release/kinoteka --version "$VERSION" --target linux-aarch64 --out dist/kinoteka-linux-aarch64.tar.gz
+          # The bundles must verify against the key that is compiled into the binaries.
+          $packer verify dist/kinoteka-linux-x86_64.tar.gz
+          $packer verify dist/kinoteka-linux-aarch64.tar.gz
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Kinoteka $VERSION" --generate-notes

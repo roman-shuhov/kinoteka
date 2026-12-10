@@ -1,0 +1,230 @@
+// DOM helpers, formatting and the small shared widgets (cards, dialogs, toasts).
+
+const SVG = {
+  play: '<svg viewBox="0 0 24 24" class="solid"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l13-7.5a1 1 0 0 0 0-1.72l-13-7.5A1 1 0 0 0 7 4.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" class="solid"><rect x="5.5" y="4" width="4.6" height="16" rx="1.2"/><rect x="13.9" y="4" width="4.6" height="16" rx="1.2"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  more: '<svg viewBox="0 0 24 24" class="solid"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>',
+  full: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  back10: '<svg viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M4.6 10A8 8 0 1 1 4 13"/></svg>',
+  fwd10: '<svg viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M19.4 10A8 8 0 1 0 20 13"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  skip: '<svg viewBox="0 0 24 24" class="solid"><path d="M5 5.2v13.6a.8.8 0 0 0 1.2.7L16 13.3V19a1 1 0 0 0 2 0V5a1 1 0 0 0-2 0v5.7L6.2 4.5a.8.8 0 0 0-1.2.7z"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
+  note: '<svg viewBox="0 0 24 24"><path d="M9 17.5V5.5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>',
+};
+
+export function icon(name) {
+  const t = document.createElement('template');
+  t.innerHTML = SVG[name] || '';
+  const el = t.content.firstChild;
+  if (el) el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+
+/** h('div', {class: 'x', onclick: fn}, child, 'text', [more]) */
+export function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v === null || v === undefined) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'value' || k === 'checked' || k === 'selected' || k === 'disabled' || k === 'hidden') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  const add = (c) => {
+    if (c === null || c === undefined || c === false) return;
+    if (Array.isArray(c)) c.forEach(add);
+    else el.append(c instanceof Node ? c : String(c));
+  };
+  children.forEach(add);
+  return el;
+}
+
+export const fmt = {
+  /** 5423 -> "1 h 30 min" */
+  duration(sec) {
+    if (!sec || sec < 1) return '';
+    const m = Math.round(sec / 60);
+    if (m < 1) return `${Math.round(sec)} s`;
+    if (m < 60) return `${m} min`;
+    return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+  },
+  /** 3723 -> "1:02:03" */
+  clock(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const hh = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = sec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hh ? `${hh}:${pad(mm)}:${pad(ss)}` : `${mm}:${pad(ss)}`;
+  },
+  // Capture times are stored as wall-clock values, so they are shown in UTC.
+  day(ts) {
+    return new Date(ts * 1000).toLocaleDateString(undefined, { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  },
+  date(ts) {
+    return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  },
+  dateTime(ts) {
+    return new Date(ts * 1000).toLocaleString(undefined, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  },
+  ago(ts) {
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    if (s < 90) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return fmt.date(ts);
+  },
+  bytes(n) {
+    if (!n) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+  },
+  episode(it) {
+    if (it.season === null || it.season === undefined) return '';
+    const e = it.index_end ? `${it.index}–${it.index_end}` : it.index;
+    return it.season === 0 ? `Special ${e}` : `S${it.season} E${e}`;
+  },
+};
+
+/** <img> with a width-aware srcset. `url` is an API image URL without `w`. */
+export function img(url, { widths = [320, 480, 780], sizes = '30vw', alt = '', eager = false } = {}) {
+  const sep = url.includes('?') ? '&' : '?';
+  return h('img', {
+    src: `${url}${sep}w=${widths[0]}`,
+    srcset: widths.map((w) => `${url}${sep}w=${w} ${w}w`).join(', '),
+    sizes,
+    alt,
+    loading: eager ? 'eager' : 'lazy',
+    decoding: 'async',
+  });
+}
+
+function playedMark(it) {
+  if (it.kind === 'show' || it.kind === 'season') {
+    if (it.unplayed === 0 && it.children > 0) return h('span', { class: 'mark done', title: 'Watched' }, icon('check'));
+    if (it.unplayed > 0) return h('span', { class: 'mark', title: `${it.unplayed} unwatched` }, String(it.unplayed));
+    return null;
+  }
+  return it.state && it.state.played ? h('span', { class: 'mark done', title: 'Watched' }, icon('check')) : null;
+}
+
+function progressBar(it) {
+  const s = it.state;
+  if (!s || s.played || !s.duration || s.position < 20) return null;
+  return h('span', { class: 'progress' }, h('i', { style: { width: `${Math.min(100, (s.position / s.duration) * 100)}%` } }));
+}
+
+/** Poster card for movies, shows, seasons, collections. */
+export function posterCard(it, opts = {}) {
+  const art = h('div', { class: 'art' },
+    it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : h('div', { class: 'blank' }, it.title),
+    progressBar(it), playedMark(it));
+  const sub = opts.sub !== undefined ? opts.sub : (it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '');
+  return h('a', { class: 'card', href: opts.href || `#/item/${it.id}`, title: it.title }, art, h('div', { class: 'title' }, it.title), sub ? h('div', { class: 'sub' }, sub) : null);
+}
+
+/** Landscape card for episodes, home videos, extras and albums. */
+export function wideCard(it, opts = {}) {
+  const title = opts.title || (it.kind === 'episode' && it.root_title ? it.root_title : it.title);
+  const sub = opts.sub !== undefined ? opts.sub
+    : it.kind === 'episode' ? `${fmt.episode(it)}  ${it.title}`
+      : it.kind === 'album' ? `${it.children} item${it.children === 1 ? '' : 's'}`
+        : it.taken_at ? fmt.date(it.taken_at) : (it.year || '');
+  const art = h('div', { class: 'art' },
+    img(opts.image || it.images.thumb, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
+    opts.play ? h('span', { class: 'play-hint' }, icon('play')) : null,
+    it.duration && it.kind !== 'album' ? h('span', { class: 'dur' }, fmt.clock(it.duration)) : null,
+    progressBar(it), playedMark(it));
+  const attrs = { class: 'card wide', title };
+  if (opts.onclick) {
+    attrs.href = opts.href || `#/item/${it.id}`;
+    attrs.onclick = (e) => { e.preventDefault(); opts.onclick(e); };
+  } else {
+    attrs.href = opts.href || `#/item/${it.id}`;
+  }
+  return h('a', attrs, art, h('div', { class: 'title' }, title), sub ? h('div', { class: 'sub' }, sub) : null);
+}
+
+export function cardFor(it, opts) {
+  return ['movie', 'show', 'season'].includes(it.kind) ? posterCard(it, opts) : wideCard(it, opts);
+}
+
+export function toast(message, kind) {
+  const el = h('div', { class: `toast ${kind || ''}`, role: kind === 'error' ? 'alert' : 'status' }, message);
+  document.getElementById('toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
+}
+
+/** Runs an async action from a button: disables it meanwhile, reports failures. */
+export async function run(button, fn) {
+  if (button) button.disabled = true;
+  try {
+    return await fn();
+  } catch (e) {
+    toast(e.message || String(e), 'error');
+    return undefined;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+/**
+ * Modal dialog. `build(close)` returns { body, footer } nodes and, optionally,
+ * an `onClose` function that runs however the dialog is dismissed.
+ * Resolves with whatever is passed to close().
+ */
+export function dialog(title, build, { large = false } = {}) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: large ? 'large' : '' });
+    let result;
+    const close = (value) => { result = value; dlg.close(); };
+    const parts = build(close);
+    dlg.append(h('div', { class: 'd-wrap' },
+      h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('close'))),
+      h('div', { class: 'd-body' }, parts.body),
+      parts.footer ? h('footer', {}, parts.footer) : null));
+    dlg.addEventListener('close', () => { if (parts.onClose) parts.onClose(); dlg.remove(); resolve(result); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+export function confirmDialog(title, text, okLabel, danger) {
+  return dialog(title, (close) => ({
+    body: h('p', { class: 'lede' }, text),
+    footer: [
+      h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'button', onclick: () => close(true) }, okLabel),
+    ],
+  })).then(Boolean);
+}
+
+/** Calls `load(offset)` whenever the sentinel scrolls into view, until it returns false. */
+export function infinite(container, load) {
+  const sentinel = h('div', { class: 'sentinel' });
+  container.after(sentinel);
+  let busy = false, done = false;
+  const io = new IntersectionObserver(async (entries) => {
+    if (!entries.some((e) => e.isIntersecting) || busy || done) return;
+    busy = true;
+    try {
+      done = (await load()) === false;
+    } catch (e) {
+      done = true;
+      toast(e.message, 'error');
+    }
+    busy = false;
+    if (done) io.disconnect();
+    else if (sentinel.isConnected && sentinel.getBoundingClientRect().top < innerHeight + 600) { io.unobserve(sentinel); io.observe(sentinel); }
+  }, { rootMargin: '800px' });
+  io.observe(sentinel);
+  return () => io.disconnect();
+}

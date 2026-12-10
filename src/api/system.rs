@@ -1,0 +1,256 @@
+//! Server info, settings, plugins and updates.
+
+use super::items::item_event;
+use super::{blocking, AppState};
+use crate::auth::Who;
+use crate::config::{APP_NAME, VERSION};
+use crate::error::{AppError, Result};
+use crate::plugins::Event;
+use crate::util::now;
+use axum::extract::{Multipart, Path, State};
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::time::Duration;
+
+/// Tiny probe apps use to recognise a Kinoteka server. Somebody who still has
+/// to sign in learns only that, not which version is running.
+pub async fn ping(State(app): State<AppState>, Extension(who): Extension<Who>) -> Json<Value> {
+    if who.role.is_none() {
+        return Json(json!({ "product": "kinoteka", "api": 1, "sign_in_required": true }));
+    }
+    let (id, name) = blocking(|| (app.db.setting("server.id").unwrap_or_default(), app.db.setting_or("server.name", APP_NAME)));
+    Json(json!({ "product": "kinoteka", "name": name, "version": VERSION, "id": id, "api": 1 }))
+}
+
+pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
+    let tools = app.tools.read().unwrap().clone();
+    let sessions = app.hls.list().await;
+    let out = blocking(|| -> Result<Value> {
+        let c = app.db.get()?;
+        let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+        Ok(json!({
+            "product": "kinoteka",
+            "name": app.db.setting_or("server.name", APP_NAME),
+            "version": VERSION,
+            "id": app.db.setting("server.id"),
+            "started_at": app.started_at,
+            "offline": app.cfg.offline,
+            "data_dir": app.cfg.data_dir.to_string_lossy(),
+            "plugins_dir": app.cfg.plugins_dir().to_string_lossy(),
+            "tools": tools,
+            "hardware_transcoding": tools.vaapi_device.is_some() && app.db.setting_or("transcode.hwaccel", "auto") != "off",
+            "fetch_enabled": !app.cfg.offline && (app.cfg.tmdb_key.is_some() || app.db.setting("tmdb.api_key").is_some_and(|k| !k.trim().is_empty())),
+            // TMDB asks for its logo beside the credit; shown when a build includes web/tmdb.svg.
+            "tmdb_logo": super::WebAssets::get("tmdb.svg").is_some(),
+            "counts": {
+                "movies": count("SELECT COUNT(*) FROM items WHERE kind='movie'"),
+                "shows": count("SELECT COUNT(*) FROM items WHERE kind='show'"),
+                "episodes": count("SELECT COUNT(*) FROM items WHERE kind='episode'"),
+                "photos": count("SELECT COUNT(*) FROM items WHERE kind='photo'"),
+                "videos": count("SELECT COUNT(*) FROM items WHERE kind='video'"),
+            },
+            "sessions": sessions,
+            "update": app.updater.status(),
+        }))
+    })?;
+    Ok(Json(out))
+}
+
+/// Settings a client may read and write. The TMDB key is write-only.
+const SETTINGS: &[&str] = &[
+    "server.name",
+    "tmdb.api_key",
+    "tmdb.language",
+    "update.repo",
+    "update.auto_check",
+    "transcode.hwaccel",
+    "scan.interval_hours",
+    "webhooks",
+];
+
+pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
+    let out = blocking(|| {
+        let mut m = Map::new();
+        for key in SETTINGS {
+            let value = app.db.setting(key);
+            match *key {
+                "tmdb.api_key" => {
+                    m.insert("tmdb.api_key_set".into(), json!(value.is_some_and(|v| !v.trim().is_empty())));
+                    // Whether a key came with this copy. Neither key is ever sent to a client.
+                    m.insert("tmdb.builtin_key".into(), json!(app.cfg.tmdb_key.is_some()));
+                }
+                "webhooks" => {
+                    // Secrets are write-only: report that one is set, never its value.
+                    let mut hooks: Vec<Value> = value.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                    for h in &mut hooks {
+                        let has = h["secret"].as_str().is_some_and(|s| !s.is_empty());
+                        h["has_secret"] = json!(has);
+                        h.as_object_mut().map(|o| o.remove("secret"));
+                    }
+                    m.insert("webhooks".into(), json!(hooks));
+                }
+                "update.repo" => {
+                    m.insert(key.to_string(), json!(app.updater.repo()));
+                }
+                _ => {
+                    m.insert(key.to_string(), json!(value));
+                }
+            }
+        }
+        m
+    });
+    Json(Value::Object(out))
+}
+
+pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>> {
+    blocking(|| -> Result<()> {
+        for (key, value) in &body {
+            if !SETTINGS.contains(&key.as_str()) {
+                return Err(AppError::bad(format!("unknown setting \"{key}\"")));
+            }
+            let text = match (key.as_str(), value) {
+                ("webhooks", Value::Array(hooks)) => {
+                    let stored = app.plugins.webhooks();
+                    let mut clean = Vec::new();
+                    for h in hooks {
+                        let url = h["url"].as_str().unwrap_or("").trim().to_string();
+                        if !(url.starts_with("http://") || url.starts_with("https://")) {
+                            return Err(AppError::bad("every webhook needs an http(s) URL"));
+                        }
+                        // A hook sent back without its secret keeps the one already stored.
+                        let secret = match h["secret"].as_str().map(str::to_string) {
+                            Some(s) => Some(s).filter(|s| !s.is_empty()),
+                            None if h["has_secret"].as_bool() == Some(true) => {
+                                stored.iter().find(|x| x.url == url).and_then(|x| x.secret.clone())
+                            }
+                            None => None,
+                        };
+                        let events: Vec<String> = h["events"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|e| e.as_str()).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        clean.push(json!({ "url": url, "events": events, "secret": secret }));
+                    }
+                    serde_json::to_string(&clean)?
+                }
+                ("webhooks", _) => return Err(AppError::bad("webhooks must be a list")),
+                (_, Value::String(s)) => s.trim().to_string(),
+                (_, Value::Bool(b)) => if *b { "1" } else { "0" }.to_string(),
+                (_, Value::Number(n)) => n.to_string(),
+                (_, Value::Null) => String::new(),
+                _ => return Err(AppError::bad(format!("setting \"{key}\" has the wrong type"))),
+            };
+            app.db.set_setting(key, &text)?;
+        }
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn plugins(State(app): State<AppState>) -> Json<Value> {
+    let (list, runs) = blocking(|| (app.plugins.discover(), app.plugins.recent_runs()));
+    Json(json!({ "plugins": list, "runs": runs, "dir": app.cfg.plugins_dir().to_string_lossy() }))
+}
+
+#[derive(Deserialize)]
+pub struct Enabled {
+    enabled: bool,
+}
+
+pub async fn plugin_enable(State(app): State<AppState>, Path(id): Path<String>, Json(b): Json<Enabled>) -> Result<Json<Value>> {
+    blocking(|| -> Result<()> {
+        let mut disabled: Vec<String> = app.db.setting("plugins.disabled").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        disabled.retain(|d| *d != id);
+        if !b.enabled {
+            disabled.push(id.clone());
+        }
+        app.db.set_setting("plugins.disabled", &serde_json::to_string(&disabled)?)?;
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Runs a plugin's item-page action and reports what it said.
+pub async fn run_action(State(app): State<AppState>, Path((id, plugin_id)): Path<(i64, String)>) -> Result<Json<Value>> {
+    let plugin = blocking(|| app.plugins.discover())
+        .into_iter()
+        .find(|p| p.id == plugin_id && p.enabled && p.action.is_some())
+        .ok_or_else(|| AppError::not_found("no such plugin action"))?;
+    let (mut data, library) = blocking(|| -> Result<(Value, Option<i64>)> {
+        let c = app.db.get()?;
+        let lib = c.query_row("SELECT library_id FROM items WHERE id=?1", [id], |r| r.get::<_, i64>(0)).ok();
+        Ok((item_event(&c, id), lib))
+    })?;
+    if data.is_null() {
+        return Err(AppError::not_found("item not found"));
+    }
+    data["action"] = json!(plugin.action);
+    let outcome = app.plugins.run(&plugin, &Event { event: "action".into(), time: now(), data }).await;
+    if outcome.rescan {
+        if let Some(lib) = library {
+            app.scanner.request(lib);
+        }
+    }
+    Ok(Json(json!(outcome)))
+}
+
+pub async fn update_status(State(app): State<AppState>) -> Json<Value> {
+    Json(blocking(|| app.updater.status()))
+}
+
+pub async fn update_check(State(app): State<AppState>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    tokio::task::spawn_blocking(move || app2.updater.check()).await??;
+    Ok(Json(blocking(|| app.updater.status())))
+}
+
+fn restart_soon(app: &AppState) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        // Let the response reach the client first.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        app.restart.notify_one();
+    });
+}
+
+pub async fn update_apply(State(app): State<AppState>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let manifest = tokio::task::spawn_blocking(move || app2.updater.apply_latest()).await?.map_err(|e| AppError::bad(format!("{e:#}")))?;
+    app.events.emit("server.updating", json!({ "from": VERSION, "to": manifest.version }));
+    restart_soon(&app);
+    Ok(Json(json!({ "ok": true, "version": manifest.version, "restarting": true })))
+}
+
+/// Offline update: the same signed bundle, uploaded by hand.
+pub async fn update_upload(State(app): State<AppState>, mut form: Multipart) -> Result<Json<Value>> {
+    let mut data: Option<Vec<u8>> = None;
+    while let Some(field) = form.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+        let bytes = field.bytes().await.map_err(|e| AppError::bad(format!("upload failed: {e}")))?;
+        if !bytes.is_empty() {
+            data = Some(bytes.to_vec());
+            break;
+        }
+    }
+    let data = data.ok_or_else(|| AppError::bad("no file was uploaded"))?;
+    let app2 = app.clone();
+    let manifest =
+        tokio::task::spawn_blocking(move || app2.updater.apply_bundle(&data)).await?.map_err(|e| AppError::bad(format!("{e:#}")))?;
+    app.events.emit("server.updating", json!({ "from": VERSION, "to": manifest.version }));
+    restart_soon(&app);
+    Ok(Json(json!({ "ok": true, "version": manifest.version, "restarting": true })))
+}
+
+// ───────────────────────────── first-run setup ─────────────────────────────
+
+/// What the setup wizard starts from: folders that look like media, and how things stand.
+pub async fn setup_state(State(app): State<AppState>) -> Result<Json<Value>> {
+    let out = tokio::task::spawn_blocking(move || crate::setup::state(&app.cfg, &app.db)).await??;
+    Ok(Json(out))
+}
+
+/// The wizard was completed or skipped; it is not offered again by itself.
+pub async fn setup_finish(State(app): State<AppState>) -> Result<Json<Value>> {
+    blocking(|| app.db.set_setting("setup.done", "1"))?;
+    Ok(Json(json!({ "ok": true })))
+}

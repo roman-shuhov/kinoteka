@@ -1,0 +1,218 @@
+// Entry point: the router, the library tabs and the search box.
+
+import { api } from './api.js';
+import { h, icon } from './ui.js';
+import { installNavigation } from './nav.js';
+import { overlayOpen } from './overlay.js';
+import * as views from './views.js';
+import { settingsView } from './settings.js';
+import { who, loadWho, signInForm, accountSheet } from './auth.js';
+import { stopMusic } from './music.js';
+import { setupWizard } from './setup.js';
+
+const main = document.getElementById('main');
+const tabs = document.getElementById('tabs');
+const searchInput = document.getElementById('search-input');
+const state = { libraries: [], cleanups: [], timers: [], token: 0, scroll: new Map(), trail: [], tab: null };
+
+history.scrollRestoration = 'manual';
+// Larger type on televisions; `?tv=1` or `?tv=0` in the address overrides the guess and is remembered.
+{
+  const forced = new URLSearchParams(location.search).get('tv');
+  try {
+    if (forced !== null) localStorage.setItem('tv', forced);
+  } catch { /* storage unavailable */ }
+  let saved = null;
+  try { saved = localStorage.getItem('tv'); } catch { /* storage unavailable */ }
+  const guess = /\b(TV|SmartTV|SMART-TV|Tizen|Web0S|WebOS|AFT[A-Z]|BRAVIA|CrKey|AppleTV|GoogleTV|HbbTV)\b/.test(navigator.userAgent);
+  document.documentElement.classList.toggle('tv', saved !== null ? saved === '1' : guess);
+}
+document.getElementById('settings-link').append(icon('gear'));
+const accountBtn = document.getElementById('account-btn');
+accountBtn.append(icon('user'));
+accountBtn.addEventListener('click', () => accountSheet(() => showSignIn(true)));
+
+/** The header shows who is signed in, or offers sign-in where that unlocks something. */
+function paintAccount() {
+  accountBtn.hidden = !(who.user || (who.can_sign_in && !who.can_manage));
+  accountBtn.setAttribute('aria-label', who.user ? `Account: ${who.user.name}` : 'Sign in');
+  accountBtn.classList.toggle('on', !!who.user);
+}
+
+/** Replaces the page with the sign-in form. `optional` keeps browsing possible (home network, watch mode). */
+function showSignIn(optional) {
+  state.token++;
+  stopMusic();
+  document.body.classList.add('signed-out');
+  document.title = 'Sign in — Kinoteka';
+  main.replaceChildren(signInForm({
+    onDone: () => { document.body.classList.remove('signed-out'); start(); },
+    onCancel: optional ? () => { document.body.classList.remove('signed-out'); render(); } : null,
+  }));
+}
+/** The first-run wizard takes the whole page; it comes by itself on a new server, and from Settings on request. */
+function showSetup() {
+  state.token++;
+  stopMusic();
+  document.body.classList.add('signed-out');
+  document.title = 'Setup — Kinoteka';
+  main.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Looking at this server…')));
+  setupWizard({
+    onDone: () => {
+      document.body.classList.remove('signed-out');
+      if (parseHash().parts[0] === 'setup') history.replaceState(null, '', '#/');
+      start();
+    },
+  }).then((el) => main.replaceChildren(el)).catch((e) => {
+    document.body.classList.remove('signed-out');
+    toast(e.message || String(e));
+    start();
+  });
+}
+// Any request that finds the session gone brings the form back.
+window.addEventListener('kinoteka:sign-in', () => { if (!document.body.classList.contains('signed-out')) loadWho().catch(() => {}).finally(() => showSignIn(false)); });
+
+function parseHash(hash = location.hash) {
+  const raw = hash.replace(/^#/, '') || '/';
+  const [path, qs] = raw.split('?');
+  return { parts: path.split('/').filter(Boolean), query: new URLSearchParams(qs || '') };
+}
+
+function paintTabs(current) {
+  if (current !== undefined) state.tab = current;
+  const tab = (key, label, href) => h('a', { class: 'tab', href, 'aria-current': state.tab === key ? 'page' : null }, label);
+  tabs.replaceChildren(
+    tab('home', 'Home', '#/'),
+    ...state.libraries.map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
+    tab('collections', 'Collections', '#/collections'));
+  const active = tabs.querySelector('[aria-current]');
+  if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+async function loadLibraries() {
+  state.libraries = (await api.get('/libraries')).libraries;
+  paintTabs();
+}
+
+async function render({ keepScroll = false, restore = false } = {}) {
+  if (document.body.classList.contains('signed-out')) return;
+  const token = ++state.token;
+  state.cleanups.splice(0).forEach((fn) => fn());
+  state.timers.splice(0).forEach(clearTimeout);
+  const { parts, query } = parseHash();
+  const ctx = {
+    libraries: state.libraries,
+    query,
+    go: (hash) => { if (location.hash === hash) render(); else location.hash = hash; },
+    refresh: () => { if (token === state.token && !overlayOpen()) render({ keepScroll: true }); },
+    reload: async () => { await loadLibraries(); render({ keepScroll: true }); },
+    cleanup: (fn) => state.cleanups.push(fn),
+    later: (fn, ms) => state.timers.push(setTimeout(fn, ms)),
+    tab: (key) => { if (token === state.token) paintTabs(key); },
+  };
+  let view;
+  let tab = null;
+  switch (parts[0]) {
+    case undefined: tab = 'home'; view = views.homeView(ctx); break;
+    case 'library': tab = `library/${parts[1]}`; view = views.libraryView(ctx, parts[1]); break;
+    case 'item': tab = state.tab; view = views.itemView(ctx, parts[1]); break;
+    case 'person': tab = state.tab; view = views.personView(ctx, parts[1]); break;
+    case 'collections': tab = 'collections'; view = views.collectionsView(ctx); break;
+    case 'collection': tab = 'collections'; view = views.collectionView(ctx, parts[1]); break;
+    case 'search': view = views.searchView(ctx); break;
+    case 'settings': view = settingsView(ctx); break;
+    case 'setup': if (who.can_manage) { showSetup(); return; } view = views.homeView(ctx); break;
+    default: view = Promise.resolve(h('div', { class: 'empty' }, h('h1', {}, 'Not here'), h('p', {}, 'There is no such page.'), h('a', { class: 'btn', href: '#/' }, 'Go to the start page')));
+  }
+  paintTabs(tab);
+  document.getElementById('settings-link').toggleAttribute('aria-current', parts[0] === 'settings');
+  // Only show a placeholder when the page takes a moment, to avoid flicker.
+  const slow = setTimeout(() => { if (token === state.token && !keepScroll) main.replaceChildren(h('p', { class: 'loading' }, 'Loading…')); }, 400);
+  let el;
+  try {
+    el = await view;
+  } catch (e) {
+    el = h('div', { class: 'empty' }, h('h1', {}, 'This page could not be loaded'), h('p', {}, e.message || String(e)),
+      h('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Try again'));
+  }
+  clearTimeout(slow);
+  if (token !== state.token) return;
+  const y = keepScroll ? scrollY : restore ? state.scroll.get(location.hash) || 0 : 0;
+  // Keep keyboard focus on the same control across a refresh.
+  const focused = keepScroll && document.activeElement && main.contains(document.activeElement) ? focusPath(document.activeElement) : null;
+  main.replaceChildren(el);
+  scrollTo(0, y);
+  if (focused) refocus(focused);
+  const titles = { settings: 'Settings', collections: 'Collections', search: 'Search' };
+  const h1 = main.querySelector('h1');
+  document.title = `${titles[parts[0]] || (h1 ? h1.firstChild.textContent : '') || 'Home'} — Kinoteka`.replace(/^Home — /, '');
+}
+
+function focusPath(el) {
+  const path = [];
+  for (let n = el; n && n !== main; n = n.parentElement) path.unshift([...n.parentElement.children].indexOf(n));
+  return path;
+}
+function refocus(path) {
+  let n = main;
+  for (const i of path) { n = n.children[i]; if (!n) return; }
+  if (n.focus) n.focus({ preventScroll: true });
+}
+
+window.addEventListener('hashchange', (e) => {
+  const old = new URL(e.oldURL).hash;
+  state.scroll.set(old, scrollY);
+  // Going back to the page we came from restores where we were on it.
+  const back = state.trail.length > 1 && state.trail[state.trail.length - 2] === location.hash;
+  if (back) state.trail.pop();
+  else state.trail.push(location.hash);
+  if (parseHash().parts[0] !== 'search') searchInput.value = '';
+  render({ restore: back });
+});
+
+// Search as you type, without filling the history with every keystroke.
+let searchTimer = 0;
+function search(now) {
+  clearTimeout(searchTimer);
+  const go = () => {
+    const q = searchInput.value.trim();
+    const target = `#/search?q=${encodeURIComponent(q)}`;
+    if (parseHash().parts[0] === 'search') {
+      history.replaceState(null, '', target);
+      render();
+    } else if (q) {
+      location.hash = target;
+    }
+  };
+  if (now) go();
+  else searchTimer = setTimeout(go, 350);
+}
+searchInput.addEventListener('input', () => search(false));
+document.getElementById('search-form').addEventListener('submit', (e) => { e.preventDefault(); search(true); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !overlayOpen()) {
+    e.preventDefault();
+    searchInput.focus();
+  }
+});
+
+installNavigation({
+  onBack: () => { if (!overlayOpen() && !document.querySelector('dialog[open]') && state.trail.length > 1) history.back(); },
+});
+
+function start() {
+  paintAccount();
+  loadLibraries().catch(() => {}).finally(() => render());
+}
+
+state.trail.push(location.hash);
+const q = parseHash();
+if (q.parts[0] === 'search') searchInput.value = q.query.get('q') || '';
+loadWho().then(() => {
+  if (who.sign_in_required) showSignIn(false);
+  else if (who.setup_needed) showSetup();
+  else start();
+}).catch((e) => {
+  main.replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'The server did not answer'), h('p', {}, e.message || String(e)),
+    h('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, 'Try again')));
+});

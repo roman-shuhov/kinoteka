@@ -1,0 +1,279 @@
+//! SQLite access: a tiny connection pool, the schema and settings helpers.
+
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const SCHEMA_VERSION: i64 = 2;
+
+const SCHEMA: &str = r#"
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE libraries(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,                 -- movies | shows | photos | homevideos
+  paths TEXT NOT NULL DEFAULT '[]',   -- JSON array of folders
+  created_at INTEGER NOT NULL,
+  scanned_at INTEGER,
+  scan_gen INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE items(
+  id INTEGER PRIMARY KEY,
+  library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+  parent_id INTEGER REFERENCES items(id) ON DELETE CASCADE,
+  root_id INTEGER REFERENCES items(id) ON DELETE CASCADE,   -- the show, for seasons and episodes
+  kind TEXT NOT NULL,                 -- movie | show | season | episode | album | photo | video
+  path TEXT NOT NULL,                 -- stable identity inside the library
+  title TEXT NOT NULL,
+  sort_title TEXT NOT NULL,
+  search TEXT NOT NULL,
+  original_title TEXT,
+  year INTEGER,
+  overview TEXT,
+  tagline TEXT,
+  rating REAL,
+  content_rating TEXT,
+  studio TEXT,
+  release_date TEXT,
+  edition TEXT,
+  index_number INTEGER,               -- season or episode number
+  index_end INTEGER,                  -- last episode of a multi-episode file
+  season_number INTEGER,
+  taken_at INTEGER,                   -- capture time for photos and home videos
+  width INTEGER,
+  height INTEGER,
+  duration REAL,
+  tmdb_id INTEGER,
+  imdb_id TEXT,
+  locks TEXT NOT NULL DEFAULT '{}',   -- {"field": "manual" | "tmdb"}: fields the scanner must not overwrite
+  meta_sig TEXT,
+  added_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  scan_gen INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(library_id, path)
+);
+CREATE INDEX items_parent ON items(parent_id);
+CREATE INDEX items_root ON items(root_id);
+CREATE INDEX items_lib_kind ON items(library_id, kind, sort_title);
+CREATE INDEX items_taken ON items(library_id, kind, taken_at);
+CREATE INDEX items_added ON items(added_at);
+
+CREATE TABLE files(
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  path TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  role TEXT NOT NULL DEFAULT 'main',  -- main | extra | music
+  extra_type TEXT,
+  label TEXT,
+  probed INTEGER NOT NULL DEFAULT 0,
+  probe TEXT,                         -- JSON, see scan::probe::Probe
+  sidecars TEXT NOT NULL DEFAULT '[]',
+  scan_gen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX files_item ON files(item_id);
+
+CREATE TABLE images(
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                 -- poster | backdrop | logo | banner | thumb
+  source TEXT NOT NULL,               -- upload | local | tmdb | plugin
+  prio INTEGER NOT NULL DEFAULT 1,
+  path TEXT NOT NULL,
+  mtime INTEGER NOT NULL DEFAULT 0,
+  selected INTEGER NOT NULL DEFAULT 0,
+  ord INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(item_id, kind, path)
+);
+CREATE INDEX images_item ON images(item_id, kind);
+
+CREATE TABLE people(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  image TEXT,
+  tmdb_id INTEGER
+);
+CREATE TABLE credits(
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,                 -- actor | director | writer
+  character TEXT,
+  ord INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX credits_item ON credits(item_id);
+CREATE INDEX credits_person ON credits(person_id);
+
+CREATE TABLE genres(
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  PRIMARY KEY(item_id, name)
+);
+
+CREATE TABLE collections(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  overview TEXT,
+  auto INTEGER NOT NULL DEFAULT 0,    -- created by the scanner or a fetch; removed again when it empties
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE collection_items(
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  source TEXT NOT NULL DEFAULT 'manual',   -- manual | nfo | tmdb
+  ord INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(collection_id, item_id)
+);
+
+CREATE TABLE playstate(
+  item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  position REAL NOT NULL DEFAULT 0,
+  duration REAL NOT NULL DEFAULT 0,
+  played INTEGER NOT NULL DEFAULT 0,
+  play_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+"#;
+
+/// Version 2: sign-in accounts, their sessions, and where a pulled file came from.
+const SCHEMA_V2: &str = r#"
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password TEXT NOT NULL,             -- Argon2id hash (PHC string); the password itself is never stored
+  role TEXT NOT NULL DEFAULT 'viewer',  -- admin | viewer
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE auth_sessions(
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,    -- SHA-256 of the session token; the token itself is never stored
+  label TEXT,
+  address TEXT,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
+ALTER TABLE files ADD COLUMN origin TEXT;   -- e.g. youtube:<id> for a pulled trailer
+"#;
+
+pub struct Db {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+/// A pooled connection; returns itself to the pool when dropped.
+pub struct Conn<'a> {
+    db: &'a Db,
+    conn: Option<Connection>,
+}
+
+impl Deref for Conn<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("connection present")
+    }
+}
+impl DerefMut for Conn<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("connection present")
+    }
+}
+impl Drop for Conn<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            let mut idle = self.db.idle.lock().unwrap();
+            if idle.len() < 8 {
+                idle.push(c);
+            }
+        }
+    }
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Arc<Db>> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let db = Arc::new(Db { path: path.to_path_buf(), idle: Mutex::new(Vec::new()) });
+        {
+            let mut c = db.get()?;
+            let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version > SCHEMA_VERSION {
+                anyhow::bail!("database {} was created by a newer version (schema {version}); refusing to open it", path.display());
+            }
+            if version < SCHEMA_VERSION {
+                // Each step runs once; a database from any older release is brought forward in order.
+                let tx = c.transaction()?;
+                for (step, sql) in [SCHEMA, SCHEMA_V2].iter().enumerate() {
+                    if version <= step as i64 {
+                        tx.execute_batch(sql)?;
+                    }
+                }
+                tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+                tx.commit()?;
+            }
+        }
+        Ok(db)
+    }
+
+    fn connect(&self) -> rusqlite::Result<Connection> {
+        let c = Connection::open(&self.path)?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
+        Ok(c)
+    }
+
+    pub fn get(&self) -> rusqlite::Result<Conn<'_>> {
+        let existing = self.idle.lock().unwrap().pop();
+        let conn = match existing {
+            Some(c) => c,
+            None => self.connect()?,
+        };
+        Ok(Conn { db: self, conn: Some(conn) })
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        let c = self.get().ok()?;
+        c.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get::<_, String>(0)).optional().ok().flatten()
+    }
+
+    pub fn setting_or(&self, key: &str, default: &str) -> String {
+        self.setting(key).filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+    }
+
+    pub fn setting_bool(&self, key: &str, default: bool) -> bool {
+        match self.setting(key).as_deref() {
+            Some("1") | Some("true") => true,
+            Some("0") | Some("false") => false,
+            _ => default,
+        }
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let c = self.get()?;
+        c.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+/// `?,?,?` placeholder list for IN clauses.
+pub fn placeholders(n: usize) -> String {
+    let mut s = String::with_capacity(n * 2);
+    for i in 0..n {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('?');
+    }
+    s
+}

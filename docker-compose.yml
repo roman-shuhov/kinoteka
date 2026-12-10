@@ -1,0 +1,45 @@
+# Kinoteka as a container.
+#
+#   scripts/install.sh container     asks for your media folders and starts it
+#
+# or by hand: add your media folders below, then `docker compose up -d --build`
+# and open http://<this machine>:8321 for the setup wizard.
+services:
+  kinoteka:
+    build: .
+    # To ship a TMDB key of your own inside the image you build (see the Dockerfile):
+    # build:
+    #   context: .
+    #   args:
+    #     KINOTEKA_BUILD_TMDB_KEY: "your key"
+    container_name: kinoteka
+    # Host networking lets the server see where a connection really comes
+    # from, which is how it tells the home network from the outside. With a
+    # published port instead (ports: ["8321:8321"]), Docker can hide the
+    # client's address; such connections arrive from the bridge gateway and
+    # are treated as coming from outside.
+    network_mode: host
+    volumes:
+      # The server's own files. The folder is created on first start and
+      # handed to the user the server runs as; nothing to prepare.
+      - ./data:/data
+      # Your media, read-only: one line per folder. Inside the container they
+      # sit under /media, which is where the setup wizard looks for them.
+      # - /path/to/movies:/media/movies:ro
+      # - /path/to/shows:/media/shows:ro
+      # - /path/to/photos:/media/photos:ro
+      # - /path/to/home-videos:/media/home-videos:ro
+    # Hardware encoding on Intel/AMD graphics (VAAPI): pass the device and the
+    # host's "render" group id (getent group render).
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "993"
+    # environment:
+    #   KINOTEKA_BIND: "0.0.0.0:8321"            # address and port to listen on
+    #   KINOTEKA_RUN_AS: "1000:1000"             # user and group that own ./data and read the media
+    #   KINOTEKA_TMDB_KEY: "your key"            # a TMDB key for this server; one typed into Settings wins
+    #   KINOTEKA_OFFLINE: "1"                    # never contact the internet
+    #   KINOTEKA_HOME_NETS: "192.168.2.0/24"     # only this range (and the machine itself) is home
+    #   KINOTEKA_TRUSTED_PROXIES: "127.0.0.1"    # a reverse proxy on this machine adds HTTPS
+    restart: unless-stopped

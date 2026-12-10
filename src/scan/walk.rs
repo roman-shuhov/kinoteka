@@ -1,0 +1,711 @@
+//! Walks library folders and decides what each file is: a movie, a version of
+//! it, an extra, artwork, a subtitle… Nothing here touches the database.
+
+use super::names::*;
+use crate::util::{mtime_of, norm_title, path_str};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Sidecar {
+    pub path: String,
+    pub lang: Option<String>,
+    pub format: String,
+    #[serde(default)]
+    pub forced: bool,
+    #[serde(default)]
+    pub sdh: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FoundFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime: i64,
+    /// `None` for the main feature, otherwise the kind of extra.
+    pub extra_type: Option<&'static str>,
+    pub label: Option<String>,
+    pub sidecars: Vec<Sidecar>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FoundImage {
+    pub kind: &'static str,
+    pub path: PathBuf,
+    pub mtime: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FoundItem {
+    pub kind: &'static str,
+    /// Stable identity inside the library (a folder, a file, or `show#S1E2`).
+    pub key: String,
+    pub name: ParsedName,
+    pub alt_title: Option<String>,
+    pub index: Option<i32>,
+    pub index_end: Option<i32>,
+    pub season: Option<i32>,
+    pub nfo: Option<(PathBuf, i64)>,
+    pub files: Vec<FoundFile>,
+    pub images: Vec<FoundImage>,
+    pub children: Vec<FoundItem>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    path: PathBuf,
+    stem: String,
+    ext: String,
+    size: u64,
+    mtime: i64,
+}
+
+impl Entry {
+    fn file(&self, extra_type: Option<&'static str>, label: Option<String>) -> FoundFile {
+        FoundFile { path: self.path.clone(), size: self.size, mtime: self.mtime, extra_type, label, sidecars: Vec::new() }
+    }
+    fn image(&self, kind: &'static str) -> FoundImage {
+        FoundImage { kind, path: self.path.clone(), mtime: self.mtime }
+    }
+    fn is_video(&self) -> bool {
+        is_video_ext(&self.ext) && !is_sample(&self.stem)
+    }
+}
+
+#[derive(Default)]
+struct Listing {
+    dirs: Vec<(PathBuf, String)>,
+    files: Vec<Entry>,
+}
+
+fn list_dir(dir: &Path) -> Listing {
+    let mut l = Listing::default();
+    let Ok(rd) = std::fs::read_dir(dir) else { return l };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = e.path();
+        let Ok(meta) = std::fs::metadata(&path) else { continue }; // follows symlinks
+        if meta.is_dir() {
+            if !is_junk_dir(&name) {
+                l.dirs.push((path, name));
+            }
+        } else if meta.is_file() {
+            l.files.push(Entry { stem: stem_of(&path), ext: ext_of(&path), size: meta.len(), mtime: mtime_of(&meta), path });
+        }
+    }
+    l.dirs.sort_by_key(|a| a.1.to_lowercase());
+    l.files.sort_by(|a, b| a.path.cmp(&b.path));
+    l
+}
+
+fn pretty(stem: &str) -> String {
+    let p = parse_movie_name(stem);
+    if p.title.is_empty() {
+        stem.to_string()
+    } else {
+        p.title
+    }
+}
+
+fn sidecars_for(video_stem: &str, subs: &[&Entry], accept_any: bool) -> Vec<Sidecar> {
+    subs.iter()
+        .filter_map(|s| {
+            let tags = sidecar_tags(video_stem, &s.stem, accept_any)?;
+            Some(Sidecar {
+                path: path_str(&s.path),
+                lang: tags.lang,
+                format: s.ext.clone(),
+                forced: tags.forced,
+                sdh: tags.sdh,
+                title: tags.title,
+            })
+        })
+        .collect()
+}
+
+/// Every video below `dir` becomes an extra of the given kind.
+fn collect_extras(dir: &Path, kind: &'static str, depth: usize, out: &mut Vec<FoundFile>) {
+    let l = list_dir(dir);
+    for f in l.files.iter().filter(|f| f.is_video()) {
+        let base = split_extra_suffix(&f.stem).map(|(b, _)| b.to_string()).unwrap_or_else(|| f.stem.clone());
+        out.push(f.file(Some(kind), Some(pretty(&base))));
+    }
+    if depth < 2 {
+        for (sub, _) in &l.dirs {
+            collect_extras(sub, kind, depth + 1, out);
+        }
+    }
+}
+
+/// Every audio file below `dir` becomes a piece of music of the given kind.
+fn collect_music(dir: &Path, kind: &'static str, depth: usize, out: &mut Vec<FoundFile>) {
+    let l = list_dir(dir);
+    for f in l.files.iter().filter(|f| is_audio_ext(&f.ext)) {
+        out.push(f.file(Some(kind), Some(track_title(&f.stem))));
+    }
+    if depth < 2 {
+        for (sub, _) in &l.dirs {
+            collect_music(sub, kind, depth + 1, out);
+        }
+    }
+}
+
+/// `theme.mp3` next to a movie or in a show's folder, as Plex, Jellyfin and Kodi use it.
+fn theme_files(files: &[Entry], out: &mut Vec<FoundFile>) {
+    for f in files.iter().filter(|f| is_audio_ext(&f.ext) && f.stem.eq_ignore_ascii_case("theme")) {
+        out.push(f.file(Some("theme"), Some("Theme".to_string())));
+    }
+}
+
+fn find_nfo(files: &[Entry], names: &[String]) -> Option<(PathBuf, i64)> {
+    let nfos: Vec<&Entry> = files.iter().filter(|f| f.ext == "nfo").collect();
+    for want in names {
+        if let Some(f) = nfos.iter().find(|f| f.stem.to_lowercase() == *want) {
+            return Some((f.path.clone(), f.mtime));
+        }
+    }
+    None
+}
+
+// ───────────────────────────── movies ─────────────────────────────
+
+pub fn walk_movies(root: &Path, out: &mut Vec<FoundItem>) {
+    visit_movie_dir(root, true, 0, out);
+}
+
+fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundItem>) {
+    if depth > 12 {
+        return;
+    }
+    let l = list_dir(dir);
+    let mut mains: Vec<&Entry> = Vec::new();
+    let mut tagged: Vec<(&Entry, String, &'static str)> = Vec::new();
+    for f in l.files.iter().filter(|f| f.is_video()) {
+        match split_extra_suffix(&f.stem) {
+            Some((base, kind)) => tagged.push((f, base.to_lowercase(), kind)),
+            None => mains.push(f),
+        }
+    }
+    if mains.is_empty() && !tagged.is_empty() {
+        // "Holiday trailer.mkv" with no feature next to it is just a video.
+        mains = tagged.drain(..).map(|t| t.0).collect();
+    }
+    if mains.is_empty() {
+        for (sub, _) in &l.dirs {
+            visit_movie_dir(sub, false, depth + 1, out);
+        }
+        return;
+    }
+
+    let parsed: Vec<ParsedName> = mains.iter().map(|f| parse_movie_name(&f.stem)).collect();
+    let same_movie = parsed.iter().all(|p| norm_title(&p.title) == norm_title(&parsed[0].title) && p.year == parsed[0].year);
+    let subs: Vec<&Entry> = l.files.iter().filter(|f| is_subtitle_ext(&f.ext)).collect();
+    let images: Vec<&Entry> = l.files.iter().filter(|f| is_image_ext(&f.ext)).collect();
+
+    if !is_root && same_movie {
+        // One movie per folder; several files are versions of it.
+        let folder = parse_movie_name(&name_of(dir));
+        let mut name = if folder.year.is_some() || parsed[0].year.is_none() { folder.clone() } else { parsed[0].clone() };
+        name.tmdb_id = name.tmdb_id.or(folder.tmdb_id).or(parsed[0].tmdb_id);
+        name.imdb_id = name.imdb_id.clone().or(folder.imdb_id.clone()).or(parsed[0].imdb_id.clone());
+        if mains.len() == 1 {
+            name.edition = name.edition.clone().or(parsed[0].edition.clone());
+        }
+        let mut item = FoundItem { kind: "movie", key: path_str(dir), name, ..Default::default() };
+
+        let mut extra_subs: Vec<Entry> = Vec::new();
+        for (sub, sub_name) in &l.dirs {
+            let lower = sub_name.to_lowercase();
+            if matches!(lower.as_str(), "sample" | "samples") {
+                continue;
+            } else if let Some(kind) = extra_type_for_dir(sub_name) {
+                collect_extras(sub, kind, 0, &mut item.files);
+            } else if let Some(kind) = music_type_for_dir(sub_name) {
+                collect_music(sub, kind, 0, &mut item.files);
+            } else if matches!(lower.as_str(), "backdrops" | "backgrounds" | "extrafanart" | "fanart") {
+                for f in list_dir(sub).files.iter().filter(|f| is_image_ext(&f.ext)) {
+                    item.images.push(f.image("backdrop"));
+                }
+            } else if matches!(lower.as_str(), "subs" | "subtitles" | "subtitle") {
+                extra_subs.extend(list_dir(sub).files.into_iter().filter(|f| is_subtitle_ext(&f.ext)));
+            } else {
+                visit_movie_dir(sub, false, depth + 1, out);
+            }
+        }
+
+        let mut main_files = Vec::new();
+        for (i, f) in mains.iter().enumerate() {
+            let label = if mains.len() > 1 {
+                parsed[i].edition.clone().or_else(|| Some(parsed[i].rest.clone()).filter(|r| !r.is_empty()))
+            } else {
+                None
+            };
+            let mut file = f.file(None, label);
+            file.sidecars = sidecars_for(&f.stem, &subs, mains.len() == 1);
+            if i == 0 {
+                let from_dir: Vec<&Entry> = extra_subs.iter().collect();
+                file.sidecars.extend(sidecars_for(&f.stem, &from_dir, true));
+            }
+            main_files.push(file);
+        }
+        for (f, _, kind) in &tagged {
+            item.files.push(f.file(Some(*kind), Some(extra_type_label(kind).to_string())));
+        }
+        theme_files(&l.files, &mut item.files);
+        main_files.append(&mut item.files);
+        item.files = main_files;
+
+        let stems: Vec<String> = mains.iter().map(|f| f.stem.to_lowercase()).collect();
+        let mut wanted = vec!["movie".to_string()];
+        wanted.extend(stems.iter().cloned());
+        item.nfo = find_nfo(&l.files, &wanted).or_else(|| {
+            let nfos: Vec<&Entry> = l.files.iter().filter(|f| f.ext == "nfo").collect();
+            (nfos.len() == 1).then(|| (nfos[0].path.clone(), nfos[0].mtime))
+        });
+        for img in &images {
+            let stem = img.stem.to_lowercase();
+            let kind = stems.iter().find_map(|v| classify_image(&stem, Some(v), false)).or_else(|| classify_image(&stem, None, true));
+            if let Some(kind) = kind {
+                item.images.push(img.image(kind));
+            }
+        }
+        out.push(item);
+    } else {
+        // A folder of loose movies: every file stands on its own.
+        for (i, f) in mains.iter().enumerate() {
+            let stem = f.stem.to_lowercase();
+            let mut item = FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), ..Default::default() };
+            let mut file = f.file(None, None);
+            file.sidecars = sidecars_for(&f.stem, &subs, false);
+            item.files.push(file);
+            for (t, base, kind) in &tagged {
+                if *base == stem {
+                    item.files.push(t.file(Some(*kind), Some(extra_type_label(kind).to_string())));
+                }
+            }
+            item.nfo = find_nfo(&l.files, std::slice::from_ref(&stem));
+            for img in &images {
+                if let Some(kind) = classify_image(&img.stem.to_lowercase(), Some(&stem), false) {
+                    item.images.push(img.image(kind));
+                }
+            }
+            out.push(item);
+        }
+        for (sub, sub_name) in &l.dirs {
+            let lower = sub_name.to_lowercase();
+            let skip = extra_type_for_dir(sub_name).is_some() || music_type_for_dir(sub_name).is_some();
+            if !skip && !matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+                visit_movie_dir(sub, false, depth + 1, out);
+            }
+        }
+    }
+}
+
+// ───────────────────────────── shows ─────────────────────────────
+
+struct ShowBuilder {
+    key: String,
+    seasons: BTreeMap<i32, FoundItem>,
+    extras: Vec<FoundFile>,
+    images: Vec<FoundImage>,
+    nfo: Option<(PathBuf, i64)>,
+}
+
+impl ShowBuilder {
+    fn new(key: String) -> Self {
+        ShowBuilder { key, seasons: BTreeMap::new(), extras: Vec::new(), images: Vec::new(), nfo: None }
+    }
+
+    fn season(&mut self, n: i32) -> &mut FoundItem {
+        let key = format!("{}#S{n}", self.key);
+        self.seasons.entry(n).or_insert_with(|| FoundItem { kind: "season", key, index: Some(n), ..Default::default() })
+    }
+
+    fn add_episode(&mut self, season: i32, ep: &ParsedEpisode, file: FoundFile, images: Vec<FoundImage>, nfo: Option<(PathBuf, i64)>) {
+        let key = format!("{}#S{season}E{}", self.key, ep.episode);
+        let s = self.season(season);
+        if let Some(existing) = s.children.iter_mut().find(|c| c.key == key) {
+            existing.files.push(file); // another version of the same episode
+            return;
+        }
+        let name = ParsedName { title: ep.title.clone().unwrap_or_default(), ..Default::default() };
+        s.children.push(FoundItem {
+            kind: "episode",
+            key,
+            name,
+            index: Some(ep.episode),
+            index_end: ep.episode_end,
+            season: Some(season),
+            nfo,
+            files: vec![file],
+            images,
+            ..Default::default()
+        });
+    }
+
+    fn visit(&mut self, dir: &Path, season: Option<i32>, extra: Option<&'static str>, depth: usize) {
+        if depth > 5 {
+            return;
+        }
+        let l = list_dir(dir);
+        let subs: Vec<&Entry> = l.files.iter().filter(|f| is_subtitle_ext(&f.ext)).collect();
+        let images: Vec<&Entry> = l.files.iter().filter(|f| is_image_ext(&f.ext)).collect();
+        let mut episode_stems: Vec<String> = Vec::new();
+
+        for f in l.files.iter().filter(|f| f.is_video()) {
+            if let Some(kind) = extra {
+                self.extras.push(f.file(Some(kind), Some(pretty(&f.stem))));
+                continue;
+            }
+            let parsed = parse_episode(&f.stem, true);
+            match (parsed, split_extra_suffix(&f.stem)) {
+                (None, Some((base, kind))) => self.extras.push(f.file(Some(kind), Some(pretty(base)))),
+                (None, None) => self.extras.push(f.file(Some("other"), Some(pretty(&f.stem)))),
+                (Some(ep), _) => {
+                    let n = ep.season.or(season).unwrap_or(1);
+                    let stem = f.stem.to_lowercase();
+                    let mut file = f.file(None, None);
+                    file.sidecars = sidecars_for(&f.stem, &subs, false);
+                    let thumbs = images
+                        .iter()
+                        .filter_map(|img| {
+                            let kind = classify_image(&img.stem.to_lowercase(), Some(&stem), false)?;
+                            Some(img.image(if kind == "poster" { "thumb" } else { kind }))
+                        })
+                        .collect();
+                    let nfo = find_nfo(&l.files, std::slice::from_ref(&stem));
+                    episode_stems.push(stem);
+                    self.add_episode(n, &ep, file, thumbs, nfo);
+                }
+            }
+        }
+
+        for img in &images {
+            let stem = img.stem.to_lowercase();
+            if episode_stems.iter().any(|e| stem.starts_with(e.as_str())) {
+                continue;
+            }
+            if depth == 0 {
+                if let Some((n, kind)) = classify_season_art(&stem) {
+                    self.season(n).images.push(img.image(kind));
+                } else if let Some(kind) = classify_image(&stem, None, true) {
+                    self.images.push(img.image(kind));
+                }
+            } else if let (Some(n), Some(kind)) = (season, classify_image(&stem, None, true)) {
+                if extra.is_none() {
+                    self.season(n).images.push(img.image(kind));
+                }
+            }
+        }
+        if depth == 0 {
+            self.nfo = find_nfo(&l.files, &["tvshow".to_string()]);
+            theme_files(&l.files, &mut self.extras);
+        }
+
+        for (sub, name) in &l.dirs {
+            let lower = name.to_lowercase();
+            if matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+                continue;
+            }
+            if let Some(n) = parse_season_dir(name) {
+                self.visit(sub, Some(n), extra, depth + 1);
+            } else if let Some(kind) = music_type_for_dir(name) {
+                collect_music(sub, kind, 0, &mut self.extras);
+            } else if let Some(kind) = extra_type_for_dir(name) {
+                self.visit(sub, season, Some(kind), depth + 1);
+            } else {
+                self.visit(sub, season, extra, depth + 1);
+            }
+        }
+    }
+
+    fn build(mut self, name: ParsedName) -> Option<FoundItem> {
+        // A season only exists while it has episodes.
+        self.seasons.retain(|_, s| !s.children.is_empty());
+        if self.seasons.is_empty() {
+            return None;
+        }
+        for s in self.seasons.values_mut() {
+            s.children.sort_by_key(|c| c.index);
+        }
+        Some(FoundItem {
+            kind: "show",
+            key: self.key,
+            name,
+            nfo: self.nfo,
+            files: self.extras,
+            images: self.images,
+            children: self.seasons.into_values().collect(),
+            ..Default::default()
+        })
+    }
+}
+
+pub fn walk_shows(root: &Path, out: &mut Vec<FoundItem>) {
+    let l = list_dir(root);
+    let mut shows: Vec<(String, ParsedName, ShowBuilder)> = Vec::new();
+    for (dir, dir_name) in &l.dirs {
+        let name = parse_movie_name(dir_name);
+        let mut b = ShowBuilder::new(path_str(dir));
+        b.visit(dir, None, None, 0);
+        shows.push((norm_title(&name.title), name, b));
+    }
+    // Episodes dropped straight into the library root are grouped by show name.
+    let subs: Vec<&Entry> = l.files.iter().filter(|f| is_subtitle_ext(&f.ext)).collect();
+    for f in l.files.iter().filter(|f| f.is_video()) {
+        let Some(ep) = parse_episode(&f.stem, false) else { continue };
+        let Some(show) = ep.show.clone() else { continue };
+        let norm = norm_title(&show);
+        let pos = shows
+            .iter()
+            .position(|(n, name, _)| *n == norm && (ep.show_year.is_none() || name.year.is_none() || name.year == ep.show_year));
+        let pos = pos.unwrap_or_else(|| {
+            let name = ParsedName { title: show.clone(), year: ep.show_year, ..Default::default() };
+            shows.push((norm.clone(), name, ShowBuilder::new(path_str(&root.join(&show)))));
+            shows.len() - 1
+        });
+        let mut file = f.file(None, None);
+        file.sidecars = sidecars_for(&f.stem, &subs, false);
+        let nfo = find_nfo(&l.files, &[f.stem.to_lowercase()]);
+        shows[pos].2.add_episode(ep.season.unwrap_or(1), &ep, file, Vec::new(), nfo);
+    }
+    out.extend(shows.into_iter().filter_map(|(_, name, b)| b.build(name)));
+}
+
+// ─────────────────────── photos and home videos ───────────────────────
+
+pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
+    let mut albums: BTreeMap<PathBuf, Vec<FoundItem>> = BTreeMap::new();
+    let walker = walkdir::WalkDir::new(root).follow_links(true).max_depth(24).into_iter().filter_entry(|e| {
+        e.depth() == 0
+            || !(e.file_type().is_dir() && is_junk_dir(&e.file_name().to_string_lossy()))
+                && !e.file_name().to_string_lossy().starts_with('.')
+    });
+    for e in walker.flatten() {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let path = e.path();
+        let ext = ext_of(path);
+        let kind = if is_video_ext(&ext) {
+            "video"
+        } else if photos && is_image_ext(&ext) {
+            "photo"
+        } else {
+            continue;
+        };
+        let Ok(meta) = e.metadata() else { continue };
+        let stem = stem_of(path);
+        if kind == "video" && is_sample(&stem) {
+            continue;
+        }
+        let file = FoundFile { path: path.to_path_buf(), size: meta.len(), mtime: mtime_of(&meta), ..Default::default() };
+        let item = FoundItem {
+            kind,
+            key: path_str(path),
+            name: ParsedName { title: stem, ..Default::default() },
+            files: vec![file],
+            ..Default::default()
+        };
+        albums.entry(path.parent().unwrap_or(root).to_path_buf()).or_default().push(item);
+    }
+    for (dir, mut children) in albums {
+        children.sort_by(|a, b| a.key.cmp(&b.key));
+        let rel = dir.strip_prefix(root).ok().map(path_str).filter(|r| !r.is_empty());
+        out.push(FoundItem {
+            kind: "album",
+            key: path_str(&dir),
+            name: ParsedName { title: name_of(&dir), ..Default::default() },
+            alt_title: rel,
+            children,
+            ..Default::default()
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn touch(root: &Path, rel: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn theme_music_and_soundtracks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "Sintel (2010)/Sintel (2010).mkv",
+            "Sintel (2010)/theme.mp3",
+            "Sintel (2010)/notes.mp3",
+            "Sintel (2010)/Soundtrack/01 - Snow Fight.flac",
+            "Sintel (2010)/Soundtrack/Disc 2/02. Circling Dragons.mp3",
+            "Sintel (2010)/Soundtrack/cover.jpg",
+            "Sintel (2010)/theme-music/Main Theme.m4a",
+            "Loose.Film.2001.mkv",
+            "music/Not A Movie.mp3",
+            "Shows/Dark (2017)/Season 01/Dark - S01E01.mkv",
+            "Shows/Dark (2017)/theme.ogg",
+            "Shows/Dark (2017)/Soundtrack/Intro.opus",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        let sintel = out.iter().find(|i| i.name.title == "Sintel").unwrap();
+        let mut music: Vec<_> =
+            sintel.files.iter().filter_map(|f| f.extra_type.filter(|k| is_music_type(k)).map(|k| (k, f.label.clone().unwrap()))).collect();
+        music.sort();
+        assert_eq!(
+            music,
+            vec![
+                ("soundtrack", "Circling Dragons".to_string()),
+                ("soundtrack", "Snow Fight".to_string()),
+                ("theme", "Main Theme".to_string()),
+                ("theme", "Theme".to_string()),
+            ]
+        );
+        // The feature is still the first file, and stray audio is not mistaken for anything.
+        assert!(sintel.files[0].extra_type.is_none());
+        assert_eq!(sintel.files.len(), 5);
+        // A music folder beside loose films does not become a film.
+        assert!(out.iter().all(|i| i.name.title != "Not A Movie"));
+
+        let mut shows = Vec::new();
+        walk_shows(&r.join("Shows"), &mut shows);
+        let mut kinds: Vec<_> = shows[0].files.iter().filter_map(|f| f.extra_type).collect();
+        kinds.sort();
+        assert_eq!(kinds, vec!["soundtrack", "theme"]);
+        assert_eq!(shows[0].children.len(), 1);
+    }
+
+    #[test]
+    fn movie_folder_with_assets_and_extras() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "The Matrix (1999)/The Matrix (1999).mkv",
+            "The Matrix (1999)/The Matrix (1999).ru.srt",
+            "The Matrix (1999)/The Matrix (1999)-trailer.mp4",
+            "The Matrix (1999)/poster.jpg",
+            "The Matrix (1999)/fanart.jpg",
+            "The Matrix (1999)/movie.nfo",
+            "The Matrix (1999)/Behind The Scenes/Making Of.mkv",
+            "The Matrix (1999)/Trailers/Teaser.mp4",
+            "The Matrix (1999)/backdrops/one.jpg",
+            "The Matrix (1999)/Sample/sample.mkv",
+            "Collection/Alien (1979)/Alien.1979.1080p.mkv",
+            "Collection/Alien (1979)/Alien.1979.2160p.mkv",
+            "Heat.1995.BluRay.mkv",
+            "Heat.1995.BluRay-poster.jpg",
+            "Ronin (1998).avi",
+            "Ronin (1998).en.srt",
+            ".hidden/Secret (2000).mkv",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        out.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        let titles: Vec<_> = out.iter().map(|i| (i.name.title.as_str(), i.name.year)).collect();
+        assert_eq!(titles, vec![("Alien", Some(1979)), ("Heat", Some(1995)), ("Ronin", Some(1998)), ("The Matrix", Some(1999))]);
+
+        let alien = &out[0];
+        assert_eq!(alien.files.len(), 2);
+        assert_eq!(alien.files[0].label.as_deref(), Some("1080p"));
+
+        let heat = &out[1];
+        assert_eq!(heat.images.len(), 1);
+        assert_eq!(heat.images[0].kind, "poster");
+        assert_eq!(out[2].files[0].sidecars.len(), 1);
+
+        let matrix = &out[3];
+        let mains: Vec<_> = matrix.files.iter().filter(|f| f.extra_type.is_none()).collect();
+        assert_eq!(mains.len(), 1);
+        assert_eq!(mains[0].sidecars[0].lang.as_deref(), Some("ru"));
+        let mut extras: Vec<_> = matrix.files.iter().filter_map(|f| f.extra_type).collect();
+        extras.sort();
+        assert_eq!(extras, vec!["behindthescenes", "trailer", "trailer"]);
+        let mut kinds: Vec<_> = matrix.images.iter().map(|i| i.kind).collect();
+        kinds.sort();
+        assert_eq!(kinds, vec!["backdrop", "backdrop", "poster"]);
+        assert!(matrix.nfo.is_some());
+    }
+
+    #[test]
+    fn show_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "Breaking Bad (2008)/Season 01/Breaking.Bad.S01E01.Pilot.mkv",
+            "Breaking Bad (2008)/Season 01/Breaking.Bad.S01E01.Pilot.en.srt",
+            "Breaking Bad (2008)/Season 01/Breaking.Bad.S01E02.mkv",
+            "Breaking Bad (2008)/Season 02/01 - Seven Thirty-Seven.mkv",
+            "Breaking Bad (2008)/Specials/S00E01 - Good Cop Bad Cop.mkv",
+            "Breaking Bad (2008)/Extras/Interview.mkv",
+            "Breaking Bad (2008)/poster.jpg",
+            "Breaking Bad (2008)/season01-poster.jpg",
+            "Breaking Bad (2008)/tvshow.nfo",
+            "Loose.Show.S02E03.720p.mkv",
+            "Loose.Show.S02E04.720p.mkv",
+            "Empty Show/readme.txt",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_shows(r, &mut out);
+        out.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        assert_eq!(out.len(), 2);
+        let bb = &out[0];
+        assert_eq!((bb.name.title.as_str(), bb.name.year), ("Breaking Bad", Some(2008)));
+        let seasons: Vec<_> = bb.children.iter().map(|s| (s.index.unwrap(), s.children.len())).collect();
+        assert_eq!(seasons, vec![(0, 1), (1, 2), (2, 1)]);
+        let s1 = &bb.children[1];
+        assert_eq!(s1.images.len(), 1);
+        assert_eq!(s1.children[0].name.title, "Pilot");
+        assert_eq!(s1.children[0].files[0].sidecars.len(), 1);
+        assert_eq!(bb.children[2].children[0].name.title, "Seven Thirty-Seven");
+        assert_eq!(bb.files.len(), 1);
+        assert_eq!(bb.images.len(), 1);
+        assert!(bb.nfo.is_some());
+        let loose = &out[1];
+        assert_eq!(loose.name.title, "Loose Show");
+        assert_eq!(loose.children[0].children.len(), 2);
+    }
+
+    #[test]
+    fn personal_albums() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "2024/Hawaii/IMG_0001.jpg",
+            "2024/Hawaii/IMG_0002.HEIC",
+            "2024/Hawaii/clip.mov",
+            "2024/notes.txt",
+            "top.png",
+            "@eaDir/thumb.jpg",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_personal(r, true, &mut out);
+        assert_eq!(out.len(), 2);
+        let hawaii = out.iter().find(|a| a.name.title == "Hawaii").unwrap();
+        assert_eq!(hawaii.children.len(), 3);
+        assert_eq!(hawaii.alt_title.as_deref(), Some("2024/Hawaii"));
+        let mut videos = Vec::new();
+        walk_personal(r, false, &mut videos);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].children.len(), 1);
+    }
+}
