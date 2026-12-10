@@ -297,6 +297,56 @@ def main():
         r = call("POST", "/update/check")
         check("offline mode blocks update checks", "offline" in (r["state"]["error"] or ""))
 
+        print("A folder that goes away (a disk unplugged, a network share offline)")
+
+        def rescan():
+            """Scans the movie library and returns it once that scan is done."""
+            time.sleep(1.05 - (time.time() % 1.0))  # scans are stamped to the second: start in a fresh one
+            asked = int(time.time())
+            call("POST", "/libraries/1/scan")
+            lib = {}
+            for _ in range(300):
+                lib = [l for l in get("/libraries")["libraries"] if l["id"] == 1][0]
+                s = lib["scan"] or {}
+                if not s.get("running") and not s.get("queued") and (s.get("finished_at") or 0) >= asked:
+                    break
+                time.sleep(0.1)
+            return lib
+
+        films, away = os.path.join(media, "movies"), os.path.join(media, "movies.away")
+        os.rename(films, away)
+        os.mkdir(films)  # what an unmounted share looks like: the folder is there, with nothing in it
+        lib = rescan()
+        note = (lib["scan"] or {}).get("error") or ""
+        check("an empty folder is not taken for deleted films", lib["item_count"] == 5 and "is empty" in note and "kept" in note, f'{lib["item_count"]} {note}')
+        os.rmdir(films)
+        lib = rescan()
+        check("neither is a folder that is not there", lib["item_count"] == 5 and "Folder not found" in ((lib["scan"] or {}).get("error") or ""), str(lib["scan"]))
+        kept = get(f"/items/{matrix['id']}")
+        check("what was known about the films is still there", kept.get("title") == "The Matrix" and len(kept["files"]) >= 1 and kept["images"].get("poster"), str(kept)[:200])
+        os.rename(away, films)
+        lib = rescan()
+        check("when the folder is back, so is everything, with no complaint", lib["item_count"] == 5 and not (lib["scan"] or {}).get("error"), str(lib["scan"]))
+        if os.geteuid() != 0:
+            locked = os.path.join(films, "The Matrix (1999)")
+            os.chmod(locked, 0)
+            lib = rescan()
+            note = (lib["scan"] or {}).get("error") or ""
+            os.chmod(locked, 0o755)
+            check("a folder that cannot be read is not taken for deleted films", lib["item_count"] == 5 and "could not be read" in note and "Nothing from that folder was removed" in note,
+                  f'{lib["item_count"]} {note}')
+            lib = rescan()
+            check("…and the complaint goes when it can be read again", lib["item_count"] == 5 and not (lib["scan"] or {}).get("error"), str(lib["scan"]))
+        else:
+            print("  skip  the unreadable-folder check (root can read everything)")
+        extra = os.path.join(films, "Extra Film (2010)")
+        os.mkdir(extra)
+        shutil.copy(os.path.join(films, "Big Buck Bunny (2008)", "Big Buck Bunny (2008).mp4"), os.path.join(extra, "Extra Film (2010).mp4"))
+        added = rescan()["item_count"]
+        shutil.rmtree(extra)
+        lib = rescan()
+        check("films that are really deleted still leave the library", (added, lib["item_count"]) == (6, 5) and not (lib["scan"] or {}).get("error"), f'{added} {lib["item_count"]}')
+
         print("Access: home, outside and sign-in")
         outside = {"Via": "1.1 some-proxy"}  # anything that came through an unlisted proxy counts as outside
         me = get("/auth/me")

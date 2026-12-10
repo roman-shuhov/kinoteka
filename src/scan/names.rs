@@ -46,6 +46,9 @@ pub fn is_junk_dir(name: &str) -> bool {
                 | "system volume information"
                 | "#recycle"
                 | "@recycle"
+                // A NAS's snapshots: every older state of the whole share, as folders.
+                | "#snapshot"
+                | "@snapshot"
                 | "bdmv"
                 | "video_ts"
                 | "certificate"

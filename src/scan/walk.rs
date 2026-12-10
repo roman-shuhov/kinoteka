@@ -81,16 +81,72 @@ struct Listing {
     files: Vec<Entry>,
 }
 
+/// What a walk could not read: how many places, and the first of them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ReadErrors {
+    pub count: usize,
+    pub first: Option<(PathBuf, String)>,
+}
+
+thread_local! {
+    // A walk runs on one thread; its caller collects this afterwards.
+    static READ_ERRORS: std::cell::RefCell<ReadErrors> = std::cell::RefCell::new(ReadErrors::default());
+}
+
+/// The read errors since the last call, on this thread. A folder that could
+/// not be read is not an empty folder: the caller must not conclude that
+/// what used to be in it is gone. Network shares fail this way when the
+/// server sleeps, restarts or drops off the network in the middle of a scan.
+pub fn take_read_errors() -> ReadErrors {
+    READ_ERRORS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+fn note_read_error(path: &Path, error: &std::io::Error) {
+    // Something that is simply not there (deleted meanwhile, a dangling link)
+    // or a link that points at itself says nothing about the storage.
+    const ELOOP: i32 = 40;
+    if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(ELOOP) {
+        return;
+    }
+    READ_ERRORS.with(|e| {
+        let mut e = e.borrow_mut();
+        e.count += 1;
+        if e.first.is_none() {
+            e.first = Some((path.to_path_buf(), error.to_string()));
+        }
+    });
+}
+
 fn list_dir(dir: &Path) -> Listing {
     let mut l = Listing::default();
-    let Ok(rd) = std::fs::read_dir(dir) else { return l };
-    for e in rd.flatten() {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            note_read_error(dir, &e);
+            return l;
+        }
+    };
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(error) => {
+                note_read_error(dir, &error);
+                continue;
+            }
+        };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
         let path = e.path();
-        let Ok(meta) = std::fs::metadata(&path) else { continue }; // follows symlinks
+        // Follows symlinks.
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                note_read_error(&path, &error);
+                continue;
+            }
+        };
         if meta.is_dir() {
             if !is_junk_dir(&name) {
                 l.dirs.push((path, name));
@@ -487,7 +543,16 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
             || !(e.file_type().is_dir() && is_junk_dir(&e.file_name().to_string_lossy()))
                 && !e.file_name().to_string_lossy().starts_with('.')
     });
-    for e in walker.flatten() {
+    for e in walker {
+        let e = match e {
+            Ok(e) => e,
+            Err(error) => {
+                if let Some(io) = error.io_error() {
+                    note_read_error(error.path().unwrap_or(root), io);
+                }
+                continue;
+            }
+        };
         if !e.file_type().is_file() {
             continue;
         }
@@ -532,6 +597,46 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_cannot_be_read_is_reported_not_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let film = tmp.path().join("Film (2000)");
+        std::fs::create_dir_all(&film).unwrap();
+        std::fs::write(film.join("Film (2000).mkv"), b"x").unwrap();
+        // Links that lead nowhere or to themselves say nothing about the storage.
+        std::os::unix::fs::symlink("nowhere", tmp.path().join("gone")).unwrap();
+        std::os::unix::fs::symlink("loop", tmp.path().join("loop")).unwrap();
+        take_read_errors();
+        let mut out = Vec::new();
+        walk_movies(tmp.path(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(take_read_errors(), ReadErrors::default());
+        let mut personal = Vec::new();
+        walk_personal(tmp.path(), false, &mut personal);
+        assert_eq!(take_read_errors(), ReadErrors::default());
+
+        // SAFETY: no arguments, no failure mode.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads everything; the rest needs an ordinary user
+        }
+        let locked = tmp.path().join("Locked (2001)");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("Locked (2001).mkv"), b"x").unwrap();
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let mut out = Vec::new();
+        walk_movies(tmp.path(), &mut out);
+        let errors = take_read_errors();
+        let mut personal = Vec::new();
+        walk_personal(tmp.path(), false, &mut personal);
+        let personal_errors = take_read_errors();
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(out.len(), 1, "the readable film is still found");
+        assert_eq!((errors.count, errors.first.as_ref().map(|(p, _)| p.clone())), (1, Some(locked.clone())));
+        assert_eq!(personal_errors.count, 1);
+        // Asking again starts from nothing.
+        assert_eq!(take_read_errors(), ReadErrors::default());
+    }
     use std::fs;
 
     fn touch(root: &Path, rel: &str) {

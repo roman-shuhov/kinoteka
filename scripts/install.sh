@@ -123,7 +123,7 @@ install_container() {
   fi
 
   # 2. The override file: media mounts, the port, and who owns the data.
-  local override="$ROOT/docker-compose.override.yml" names="|" entry name base n volumes="" environment="" service=""
+  local override="$ROOT/docker-compose.override.yml" names="|" entry name base n volumes="" environment="" service="" propagation
   for entry in ${MEDIA[@]+"${MEDIA[@]}"}; do
     [ -d "$entry" ] || die "\"$entry\" is not a folder on this machine"
     entry=$(cd "$entry" && pwd -P)
@@ -138,6 +138,15 @@ install_container() {
     volumes+="        source: $(yaml_str "$entry")"$'\n'
     volumes+="        target: $(yaml_str "/media/$name")"$'\n'
     volumes+="        read_only: true"$'\n'
+    # A disk or a network share that gets mounted under this folder later, or
+    # again after an outage, has to appear inside the container too. Docker
+    # can pass such mounts on when the folder sits on a shared mount, which it
+    # does on any machine run by systemd.
+    propagation=$(findmnt -n -o PROPAGATION -T "$entry" 2>/dev/null || true)
+    if [[ "$propagation" == *shared* ]]; then
+      volumes+="        bind:"$'\n'
+      volumes+="          propagation: rslave"$'\n'
+    fi
   done
   if [ "$PORT" != 8321 ]; then
     environment+="      KINOTEKA_BIND: \"0.0.0.0:$PORT\""$'\n'

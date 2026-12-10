@@ -67,6 +67,14 @@ jobs:
           assert (owner.st_uid, owner.st_gid) == (os.getuid(), os.getgid()), (owner.st_uid, owner.st_gid)
           print("installed with the script: both media folders are mounted, and the data folder belongs to the installing user")
           PY
+          # A share that is mounted after the container started (a NAS that was
+          # off, an automount) must appear inside it.
+          sudo mount -t tmpfs tmpfs "$RUNNER_TEMP/media/Home videos"
+          sudo touch "$RUNNER_TEMP/media/Home videos/mounted-later.mp4"
+          docker exec kinoteka-ci ls "/media/Home videos" | tee "$RUNNER_TEMP/late.txt"
+          grep -qx "mounted-later.mp4" "$RUNNER_TEMP/late.txt"
+          echo "a share mounted after the start is visible in the container"
+          sudo umount "$RUNNER_TEMP/media/Home videos"
           docker compose down
 
       - name: Log in to GitHub's registry

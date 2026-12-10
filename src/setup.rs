@@ -24,11 +24,17 @@ pub fn kind_for_name(name: &str) -> Option<&'static str> {
         "movies" | "movie" | "films" | "film" | "cinema" | "кино" | "фильмы" => "movies",
         "shows" | "tv" | "tv shows" | "tvshows" | "series" | "tv series" | "serials" | "сериалы" => "shows",
         "photos" | "photo" | "pictures" | "images" | "фото" | "фотографии" => "photos",
-        "home videos" | "homevideos" | "home video" | "home movies" | "family videos" | "videos" | "video" | "camera" | "видео" => {
+        "home videos" | "homevideos" | "home video" | "homevideo" | "home movies" | "family videos" | "camera" | "домашнее видео" => {
             "homevideos"
         }
         _ => return None,
     })
+}
+
+/// Names that say "media in here" without saying which kind: a NAS's `video`
+/// share holds films as often as home videos. What is inside decides.
+fn is_general_media_name(name: &str) -> bool {
+    matches!(name.trim().to_lowercase().as_str(), "video" | "videos" | "media" | "multimedia" | "видео" | "медиа")
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -75,13 +81,18 @@ fn is_camera_name(stem: &str) -> bool {
 }
 
 /// What a folder with an unhelpful name probably holds, going by the names
-/// of the first few hundred things in it and in its sub-folders.
-fn kind_for_contents(dir: &Path) -> &'static str {
-    let (mut photos, mut videos, mut episodes, mut camera) = (0usize, 0usize, 0usize, 0usize);
+/// of the first few hundred things in it and in its sub-folders. `unsure` is
+/// the answer when the names say nothing either way.
+fn kind_for_contents(dir: &Path, unsure: &'static str) -> &'static str {
+    let (mut photos, mut videos, mut episodes, mut camera, mut dated) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let walk = walkdir::WalkDir::new(dir).min_depth(1).max_depth(3).into_iter().filter_entry(|e| {
         // Hidden folders and the artwork folders of other media managers say nothing about the content.
         let name = e.file_name().to_string_lossy().to_lowercase();
-        !(name.starts_with('.') || name == "extrafanart" || name == "extrathumbs" || name == "metadata")
+        !(name.starts_with('.')
+            || crate::scan::names::is_junk_dir(&name)
+            || name == "extrafanart"
+            || name == "extrathumbs"
+            || name == "metadata")
     });
     for entry in walk.flatten().take(400) {
         let path = entry.path();
@@ -108,6 +119,13 @@ fn kind_for_contents(dir: &Path) -> &'static str {
             }
             if is_camera_name(&stem) {
                 camera += 1;
+            } else {
+                // "Heat (1995)", "Heat.1995.1080p", or a file inside a folder named that way: a film.
+                let folder = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+                if crate::scan::names::parse_movie_name(&stem).year.is_some() || crate::scan::names::parse_movie_name(folder).year.is_some()
+                {
+                    dated += 1;
+                }
             }
         } else if entry.file_type().is_dir() && (name.starts_with("season ") || name.starts_with("сезон ")) {
             episodes += 1;
@@ -119,52 +137,110 @@ fn kind_for_contents(dir: &Path) -> &'static str {
         "photos"
     } else if videos > 0 && camera * 2 >= videos {
         "homevideos"
-    } else {
+    } else if videos > 0 && dated * 2 >= videos {
         "movies"
+    } else {
+        unsure
     }
 }
 
 /// The best guess for one folder: its name if that says it, else what is in it.
 pub fn kind_guess(dir: &Path) -> &'static str {
-    dir.file_name().and_then(|n| n.to_str()).and_then(kind_for_name).unwrap_or_else(|| kind_for_contents(dir))
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    kind_for_name(name).unwrap_or_else(|| kind_for_contents(dir, "movies"))
+}
+
+/// The folders directly inside one, without hidden and housekeeping ones, at most 200.
+fn subfolders(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| !crate::scan::names::is_junk_dir(&e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .take(200)
+        .collect();
+    out.sort();
+    out
 }
 
 /// Looks for media folders in the usual places: external disks, a NAS's
-/// shares, home folders — there, a folder is suggested when its name says
-/// what it holds. Everything directly inside `mounted` is suggested whatever
-/// it is called: in a container, that is where someone put their media on
-/// purpose. Only names are looked at; no file is opened or read.
+/// shares, home folders. A folder is suggested when its name says what it
+/// holds; a folder that holds such folders (a share called `video` with
+/// `Movies` and `TV Shows` inside) is suggested piece by piece instead of
+/// whole. Everything directly inside `mounted` is suggested whatever it is
+/// called: in a container, that is where someone put their media on purpose.
+/// Only names are looked at; no file is opened or read.
 pub fn suggestions(roots: &[PathBuf], mounted: Option<&Path>, skip: &[PathBuf], existing: &[String]) -> Vec<Suggestion> {
-    let mut found: Vec<Suggestion> = Vec::new();
-    let mut consider = |dir: &Path, whatever_its_name: bool| {
-        let by_name = dir.file_name().and_then(|n| n.to_str()).and_then(kind_for_name);
-        if by_name.is_none() && !whatever_its_name {
-            return;
+    struct Search<'a> {
+        skip: &'a [PathBuf],
+        existing: &'a [String],
+        found: Vec<Suggestion>,
+        /// Folders still allowed to be listed, so a huge or slow tree cannot hold up the wizard.
+        budget: usize,
+    }
+    impl Search<'_> {
+        fn offer(&mut self, dir: &Path, kind: Option<&'static str>, unsure: &'static str) {
+            let Ok(real) = std::fs::canonicalize(dir) else { return };
+            let path = real.to_string_lossy().to_string();
+            // Not the server's own data, and nothing that overlaps a library or an earlier suggestion.
+            let overlaps = |other: &str| real.starts_with(other) || Path::new(other).starts_with(&real);
+            if self.skip.iter().any(|s| real.starts_with(s))
+                || self.existing.iter().any(|e| overlaps(e))
+                || self.found.iter().any(|f| overlaps(&f.path))
+            {
+                return;
+            }
+            let entries = std::fs::read_dir(&real).map(|d| d.take(10_000).count()).unwrap_or(0);
+            if entries > 0 {
+                let kind = kind.unwrap_or_else(|| kind_for_contents(&real, unsure));
+                self.found.push(Suggestion { path, kind, entries });
+            }
         }
-        let Ok(real) = std::fs::canonicalize(dir) else { return };
-        let kind = by_name.unwrap_or_else(|| kind_for_contents(&real));
-        let path = real.to_string_lossy().to_string();
-        if skip.iter().any(|s| real.starts_with(s)) || existing.contains(&path) || found.iter().any(|f| f.path == path) {
-            return;
-        }
-        let entries = std::fs::read_dir(&real).map(|d| d.take(10_000).count()).unwrap_or(0);
-        if entries > 0 {
-            found.push(Suggestion { path, kind, entries });
-        }
-    };
-    for root in roots {
-        let on_purpose = mounted == Some(root.as_path());
-        let Ok(children) = std::fs::read_dir(root) else { continue };
-        for child in children.flatten().map(|e| e.path()).filter(|p| p.is_dir()).take(200) {
-            consider(&child, on_purpose);
-            // One level further: /mnt/disk1/Movies, /media/roma/USB/Photos.
-            if let Ok(inner) = std::fs::read_dir(&child) {
-                for grandchild in inner.flatten().map(|e| e.path()).filter(|p| p.is_dir()).take(200) {
-                    consider(&grandchild, false);
+
+        /// `on_purpose`: someone mounted this folder for the server, so it is media whatever its name.
+        fn visit(&mut self, dir: &Path, on_purpose: bool, deeper: usize) {
+            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            if let Some(kind) = kind_for_name(&name) {
+                return self.offer(dir, Some(kind), "movies");
+            }
+            if self.budget == 0 {
+                return;
+            }
+            self.budget -= 1;
+            let inside = subfolders(dir);
+            let named = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).and_then(kind_for_name);
+            if inside.iter().any(|p| named(p).is_some()) {
+                // A folder of libraries. Mounted on purpose, all of it is offered; found by looking around, only what is named.
+                for p in &inside {
+                    match named(p) {
+                        Some(kind) => self.offer(p, Some(kind), "movies"),
+                        None if on_purpose => self.offer(p, None, "movies"),
+                        None => {}
+                    }
+                }
+            } else if on_purpose {
+                self.offer(dir, None, "movies");
+            } else if is_general_media_name(&name) {
+                // "Videos" in a home folder is more often the family's than films.
+                self.offer(dir, None, "homevideos");
+            } else if deeper > 0 {
+                for p in &inside {
+                    self.visit(p, false, deeper - 1);
                 }
             }
         }
     }
+
+    let mut search = Search { skip, existing, found: Vec::new(), budget: 400 };
+    for root in roots {
+        let on_purpose = mounted == Some(root.as_path());
+        for child in subfolders(root) {
+            // Two more levels: /mnt/nas/video/Movies, /media/roma/USB/Photos.
+            search.visit(&child, on_purpose, 2);
+        }
+    }
+    let mut found = search.found;
     let order = |k: &str| KINDS.iter().position(|(kind, _)| *kind == k).unwrap_or(9);
     found.sort_by(|a, b| (order(a.kind), &a.path).cmp(&(order(b.kind), &b.path)));
     found.truncate(16);
@@ -519,13 +595,15 @@ mod tests {
             assert_eq!(kind_for_name(name), Some(kind), "{name}");
         }
         for (name, kind) in
-            [("Photos", "photos"), ("Pictures", "photos"), ("home_videos", "homevideos"), ("Videos", "homevideos"), ("Сериалы", "shows")]
+            [("Photos", "photos"), ("Pictures", "photos"), ("home_videos", "homevideos"), ("homevideo", "homevideos"), ("Сериалы", "shows")]
         {
             assert_eq!(kind_for_name(name), Some(kind), "{name}");
         }
-        for name in ["Documents", "backup", "lost+found", "", "Movies 2"] {
+        // "video" says media, not which kind: what is inside decides.
+        for name in ["Documents", "backup", "lost+found", "", "Movies 2", "video", "Videos"] {
             assert_eq!(kind_for_name(name), None, "{name}");
         }
+        assert!(is_general_media_name("Video") && is_general_media_name("media") && !is_general_media_name("Movies"));
     }
 
     #[test]
@@ -595,6 +673,65 @@ mod tests {
         // Outside a container nothing changes: only names count.
         let plain = suggestions(&roots, None, &[], &[]);
         assert_eq!(plain.iter().map(|s| s.path.replace(&*r.to_string_lossy(), "")).collect::<Vec<_>>(), vec!["/media/Movies".to_string()]);
+    }
+
+    #[test]
+    fn a_share_that_holds_libraries_is_offered_piece_by_piece() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path().canonicalize().unwrap();
+        for f in [
+            // A NAS share mounted on the machine, three levels below /mnt.
+            "mnt/nas/video/Movies/Heat (1995)/Heat (1995).mkv",
+            "mnt/nas/video/TV Shows/Dark/Season 1/Dark.S01E01.mkv",
+            "mnt/nas/video/Concerts/Live 2019.mkv",
+            "mnt/nas/video/#snapshot/old/Movies/Heat (1995)/Heat (1995).mkv",
+            "mnt/nas/video/@eaDir/x/y.jpg",
+            // A share with films right inside it.
+            "mnt/nas2/video/Stalker (1979)/Stalker (1979).mkv",
+            "mnt/nas2/video/Mirror.1975.1080p.mkv",
+            // The family's clips in a home folder.
+            "home/anna/Videos/VID_20230702_101500.mp4",
+            "home/anna/Videos/birthday.mp4",
+            // The same share as a container sees it.
+            "media/video/Movies/Heat (1995)/Heat (1995).mkv",
+            "media/video/TV Shows/Dark/Season 1/Dark.S01E01.mkv",
+            "media/video/Concerts/Live 2019.mkv",
+        ] {
+            let p = r.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let short = |got: &[Suggestion]| got.iter().map(|s| (s.path.replace(&*r.to_string_lossy(), ""), s.kind)).collect::<Vec<_>>();
+
+        // Looking around a machine: what is named is offered, the share itself is not, snapshots are ignored.
+        let around = suggestions(&[r.join("mnt"), r.join("home")], None, &[], &[]);
+        assert_eq!(
+            short(&around),
+            vec![
+                ("/mnt/nas/video/Movies".to_string(), "movies"),
+                ("/mnt/nas2/video".to_string(), "movies"),
+                ("/mnt/nas/video/TV Shows".to_string(), "shows"),
+                ("/home/anna/Videos".to_string(), "homevideos"),
+            ]
+        );
+
+        // In a container the share was mounted on purpose: every folder in it is offered.
+        let inside = suggestions(&[r.join("media")], Some(&r.join("media")), &[], &[]);
+        assert_eq!(
+            short(&inside),
+            vec![
+                ("/media/video/Concerts".to_string(), "movies"),
+                ("/media/video/Movies".to_string(), "movies"),
+                ("/media/video/TV Shows".to_string(), "shows"),
+            ]
+        );
+
+        // What is already a library is not offered again, and neither is a folder around or inside it.
+        let movies = r.join("media/video/Movies").to_string_lossy().to_string();
+        let rest = suggestions(&[r.join("media")], Some(&r.join("media")), &[], &[movies]);
+        assert_eq!(short(&rest), vec![("/media/video/Concerts".to_string(), "movies"), ("/media/video/TV Shows".to_string(), "shows")]);
+        let whole = r.join("media/video").to_string_lossy().to_string();
+        assert!(suggestions(&[r.join("media")], Some(&r.join("media")), &[], &[whole]).is_empty());
     }
 
     #[test]

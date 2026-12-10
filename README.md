@@ -99,6 +99,29 @@ Open `http://<server>:8321` on a phone or laptop at home. A new server opens its
 
 The same wizard runs in a terminal: `kinoteka setup` (`docker exec -it kinoteka kinoteka setup` in a container). Every step can be left as it is, the whole thing can be skipped, and it can be run again from **Settings → About**. It is only offered to someone who may manage the server, and only until a library exists or it has been finished once.
 
+## Media on a NAS
+
+Mount the share on the machine that runs Kinoteka, read-only, and hand the mount point over as a media folder. With NFS, after allowing this machine on the NAS:
+
+```sh
+sudo apt install -y nfs-common
+sudo mkdir -p /mnt/nas/video
+echo '192.168.1.20:/volume1/video /mnt/nas/video nfs ro,soft,nofail,_netdev,x-systemd.automount 0 0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount -a
+
+scripts/install.sh container --media /mnt/nas/video
+```
+
+Give it the mount point, not folders inside the share. The mount point is always there, so the server starts whether or not the NAS is up, and the install script lets the share appear inside the container whenever it gets mounted. The setup wizard then offers the folders in the share one by one (`Movies`, `TV Shows`, …).
+
+A network share is not always there, and Kinoteka does not take that for deleted films:
+
+- A library folder that is missing, completely empty, or could not be read all the way through keeps everything the library knows about it: titles, artwork, edits, where you stopped watching. The library says which folder and why, and the next scan picks up where things are.
+- Titles are removed only from folders the scan could read from top to bottom, or when you take a folder out of the library.
+- A NAS's own housekeeping folders (`#snapshot`, `#recycle`, `@eaDir`) are skipped.
+
+New files on a share are found by the regular scan (Settings sets how often), not instantly: a network share does not announce changes.
+
 ## How to lay out your folders
 
 Kinoteka follows the conventions used by Kodi, Jellyfin and Plex, so an existing library usually just works.

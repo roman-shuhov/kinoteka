@@ -443,7 +443,9 @@ pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found
     let mut existing = HashMap::new();
     {
         let mut stmt =
-            tx.prepare("SELECT f.path, f.id, f.size, f.mtime, f.probed FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1")?;
+            // Only what a scan put there: a file with an origin (a pulled trailer, theme music)
+            // lives in the server's own folder and is not for a scan to find or to remove.
+            tx.prepare("SELECT f.path, f.id, f.size, f.mtime, f.probed FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1 AND f.origin IS NULL")?;
         let rows = stmt.query_map([lib.id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -462,9 +464,14 @@ pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found
     }
     let Ctx { existing, mut res, .. } = ctx;
 
-    // Files that were not seen again.
+    // Not seen again, so gone — but only where this scan could really look.
+    // Under a folder that was missing, empty or not fully readable (a disk
+    // unplugged, a network share offline) everything is kept. What lies
+    // under none of the library's folders any more goes too: that folder was
+    // taken out of the library.
+    let gone = |path: &str| under_roots(path, roots_ok) || !under_roots(path, &lib.paths);
     for (path, file) in &existing {
-        if under_roots(path, roots_ok) {
+        if gone(path) {
             tx.execute("DELETE FROM files WHERE id=?1", [file.id])?;
         }
     }
@@ -477,7 +484,7 @@ pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found
         rows.collect::<rusqlite::Result<_>>()?
     };
     for item in stale {
-        if !under_roots(&item.path, roots_ok) {
+        if !gone(&item.path) {
             continue;
         }
         tx.execute("DELETE FROM items WHERE id=?1", [item.id])?;
@@ -495,6 +502,78 @@ pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// One scan of library 1, as the scanner does it, where only `readable` folders could be looked at.
+    fn scan(db: &crate::db::Db, readable: &[&Path]) -> SyncResult {
+        let lib = load_library(&db.get().unwrap(), 1).unwrap().unwrap();
+        let mut found = Vec::new();
+        let mut roots_ok = Vec::new();
+        for p in &lib.paths {
+            if readable.iter().any(|r| r.to_string_lossy() == *p) {
+                crate::scan::walk::walk_movies(Path::new(p), &mut found);
+                roots_ok.push(p.clone());
+            }
+        }
+        let mut conn = db.get().unwrap();
+        apply(&mut conn, &lib, &roots_ok, &found).unwrap()
+    }
+
+    fn films(db: &crate::db::Db) -> Vec<String> {
+        let conn = db.get().unwrap();
+        let mut stmt = conn.prepare("SELECT title FROM items WHERE kind='movie' ORDER BY title").unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.flatten().collect()
+    }
+
+    #[test]
+    fn only_what_a_scan_could_look_at_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        for (dir, name) in [(&a, "Film One (2001)"), (&b, "Film Two (2002)")] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join(format!("{name}.mkv")), b"not really a film").unwrap();
+        }
+        let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
+        let both = serde_json::to_string(&[a.to_string_lossy(), b.to_string_lossy()]).unwrap();
+        db.get()
+            .unwrap()
+            .execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', ?1, 0)", [&both])
+            .unwrap();
+
+        scan(&db, &[&a, &b]);
+        assert_eq!(films(&db), ["Film One", "Film Two"]);
+
+        // The second folder is offline: a disk unplugged, a share not mounted. Its film stays.
+        let quiet = scan(&db, &[&a]);
+        assert_eq!(films(&db), ["Film One", "Film Two"]);
+        assert!(quiet.removed.is_empty());
+
+        // A film really deleted from a folder that could be read goes; the offline one still stays.
+        std::fs::remove_dir_all(a.join("Film One (2001)")).unwrap();
+        let gone = scan(&db, &[&a]);
+        assert_eq!(films(&db), ["Film Two"]);
+        assert_eq!(gone.removed.len(), 1);
+
+        // A pulled trailer is the server's own file, outside every library folder: scans leave it alone.
+        let item: i64 = db.get().unwrap().query_row("SELECT id FROM items WHERE title='Film Two'", [], |r| r.get(0)).unwrap();
+        db.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO files(item_id, path, size, mtime, role, extra_type, probed, origin) VALUES (?1, '/data/metadata/items/2/extras/t.mp4', 1, 0, 'extra', 'trailer', 1, 'youtube:abcdefghijk')",
+                [item],
+            )
+            .unwrap();
+        scan(&db, &[&a]);
+        let pulled: i64 = db.get().unwrap().query_row("SELECT COUNT(*) FROM files WHERE origin IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(pulled, 1);
+
+        // Taking the offline folder out of the library is how its films are dropped.
+        let only_a = serde_json::to_string(&[a.to_string_lossy()]).unwrap();
+        db.get().unwrap().execute("UPDATE libraries SET paths=?1 WHERE id=1", [&only_a]).unwrap();
+        scan(&db, &[&a]);
+        assert!(films(&db).is_empty());
+    }
 
     #[test]
     fn root_prefixes() {
