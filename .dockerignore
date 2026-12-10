@@ -1,0 +1,11 @@
+# Kept out of the image build: build output, a server's own data, and
+# everything the build does not read.
+target
+data
+demo
+dist
+.git
+.github
+docker-compose.override.yml
+docker-compose.override.yml.bak
+*.key

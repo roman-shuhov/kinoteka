@@ -208,6 +208,20 @@ impl Db {
             if version > SCHEMA_VERSION {
                 anyhow::bail!("database {} was created by a newer version (schema {version}); refusing to open it", path.display());
             }
+            if version == 0 {
+                // A new database is empty. One that already has tables was made by
+                // something else: the earlier Python Kinoteka kept a file with this
+                // very name. Mixing this server's tables into it helps nobody.
+                let tables: i64 =
+                    c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0))?;
+                if tables > 0 {
+                    anyhow::bail!(
+                        "{} is the database of another program (an earlier, different Kinoteka perhaps), not of this server. \
+                         Give this server a data folder of its own with --data, or move that folder's old contents away",
+                        path.display()
+                    );
+                }
+            }
             if version < SCHEMA_VERSION {
                 // Each step runs once; a database from any older release is brought forward in order.
                 let tx = c.transaction()?;
@@ -276,4 +290,43 @@ pub fn placeholders(n: usize) -> String {
         s.push('?');
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_database_is_created_and_reopened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        let db = Db::open(&path).unwrap();
+        db.set_setting("server.name", "Living room").unwrap();
+        drop(db);
+        assert_eq!(Db::open(&path).unwrap().setting("server.name").as_deref(), Some("Living room"));
+    }
+
+    #[test]
+    fn another_programs_database_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        // What the earlier Python Kinoteka might have left under the same name.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE movies(id INTEGER PRIMARY KEY, title TEXT); INSERT INTO movies(title) VALUES ('Stalker');")
+            .unwrap();
+        drop(other);
+        let refused = Db::open(&path).err().expect("must not be opened").to_string();
+        assert!(refused.contains("database of another program") && refused.contains("--data"), "{refused}");
+        // Nothing was added to it.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let tables: Vec<String> = other
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(tables, vec!["movies".to_string()]);
+    }
 }

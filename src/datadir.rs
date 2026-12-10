@@ -216,7 +216,21 @@ pub fn enter(dir: &Path, create: bool) -> Result<Option<String>> {
         if let Err(e) = std::fs::write(&probe, b"") {
             // SAFETY: as above.
             let me = unsafe { libc::geteuid() };
-            let theirs = std::fs::metadata(dir).map(|m| m.uid()).ok();
+            let theirs = match std::fs::metadata(dir) {
+                Ok(m) => Some(m.uid()),
+                // Not even visible: the way to it is closed, whoever owns it.
+                Err(seen) if seen.kind() == std::io::ErrorKind::PermissionDenied => {
+                    let wall = dir.ancestors().skip(1).find(|a| std::fs::metadata(a).is_ok()).unwrap_or(Path::new("/"));
+                    bail!(
+                        "the data folder {} cannot be reached: the server runs as user {me}, who is not allowed into {}. \
+                         Let that user pass (chmod o+x {}), start the server as someone who may enter it, or choose another folder with --data",
+                        dir.display(),
+                        wall.display(),
+                        wall.display()
+                    );
+                }
+                Err(_) => None,
+            };
             if me == 0 || theirs == Some(me) {
                 // Nobody stands in the way; the storage itself says no.
                 bail!(

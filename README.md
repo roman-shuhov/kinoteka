@@ -48,14 +48,17 @@ git clone https://github.com/roman-shuhov/kinoteka && cd kinoteka
 scripts/install.sh container
 ```
 
-The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media`), builds the image, starts it and hands over to the setup wizard. `--media DIR` (repeatable), `--port N` and `--yes` answer its questions ahead of time.
+The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media`), fetches the image, starts it and hands over to the setup wizard. `--media DIR` (repeatable), `--port N` and `--yes` answer its questions ahead of time.
 
-By hand it is the same thing: add your folders to [`docker-compose.yml`](docker-compose.yml) under `volumes`, then `docker compose up -d --build`.
+By hand it is the same thing: add your folders to [`docker-compose.yml`](docker-compose.yml) under `volumes`, then `docker compose pull && docker compose up -d`.
+
+- **The image** is `ghcr.io/roman-shuhov/kinoteka:latest`, built by this repository's [workflow](.github/workflows/image.yml) from every commit on main and published only after it has been started and played from as a real container (`scripts/test-image.py`); releases also get their version number as a tag. It is for x86-64 for now. With `--build` the script builds the image from the checkout instead, and it does the same by itself when the image cannot be fetched. `--image NAME` uses an image of your own.
+- **Something called `kinoteka` already there?** The script stops and says so rather than touching it: an earlier Kinoteka in a container of that name, or anything on port 8321. Remove the old container, or run both with `--name kinoteka2 --port 8322`. A data folder of another program is never reused: the server refuses a database it did not make.
 
 - **No data folder to prepare, no user ids to match.** The container starts as root only long enough to make sure it can write to `/data`, then gives up root for good. It runs as whoever owns that folder; a folder that is new, or that Docker has just created as root, is first handed to `KINOTEKA_RUN_AS` (`1000:1000` in the image; the install script sets it to you). Started with `--user`, the server simply runs as that user (set one if you drop all capabilities with `cap_drop: ALL`, since giving up root needs two of them). In rootless Docker or Podman it stays the user it already is.
 - **Host networking** is used so the server sees where connections really come from (see [Access](#access)).
 - The image also contains `python3` (for plugins) and, for pulling trailers and theme music, `yt-dlp` with the Deno runtime it needs. Rebuild it now and then: YouTube changes often and old yt-dlp versions stop working.
-- Updates: `git pull && docker compose up -d --build`. The server tells you when a newer release exists but never replaces itself inside a container.
+- Updates: `docker compose pull && docker compose up -d` (with a self-built image: `git pull && docker compose up -d --build`). The server tells you when a newer release exists but never replaces itself inside a container.
 
 ### As a systemd service
 
@@ -292,6 +295,7 @@ Limits worth knowing:
 cargo test                                   # unit tests
 scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
 python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, setup, updates
+python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 ```
 
 Run as root (in a container, say), the smoke test also checks that the server hands its data folder over and gives up root; otherwise it checks the message for a folder it cannot write to.

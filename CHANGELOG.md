@@ -9,6 +9,9 @@
 - **The server makes its own data folder.** Without `--data` it uses `~/.local/share/kinoteka` (`/var/lib/kinoteka` for root, the state directory under systemd). Started as root, as in a container, it creates the folder, hands it to the right user and gives up root for good; `KINOTEKA_RUN_AS` names that user for a folder that is new or root's.
 - **A TMDB key can come with a build** (`KINOTEKA_BUILD_TMDB_KEY` at build time) or with a server (`KINOTEKA_TMDB_KEY`), so Fetch works with nothing typed. A key saved in Settings always takes its place. TMDB's long "read access token" is accepted as well as the short API key.
 - Clearer answers when a folder cannot be used: whether it is missing, a file, or closed to the user the server runs as, and what to do about it.
+- **A published container image**, `ghcr.io/roman-shuhov/kinoteka`, built by a workflow from every commit on main and every release, after the image has been run as a real container (`scripts/test-image.py`) and installed with the script on real Docker Compose. `scripts/install.sh container` fetches it, and builds from the checkout only when asked (`--build`) or when it cannot be fetched.
+- `scripts/install.sh container` notices a container of the same name or a taken port before it starts anything, and says how to replace the old one or run both (`--name`, `--port`).
+- The server refuses to open a database that another program made (the earlier Python Kinoteka used the same file name) instead of adding its tables to it.
 
 ### Changed
 

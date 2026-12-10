@@ -8,6 +8,9 @@
 #
 #   --media DIR    a media folder on this machine; repeat for more (container)
 #   --port N       port to listen on (default 8321)
+#   --name NAME    name of the container (default kinoteka), to run beside another
+#   --image NAME   use this image instead of the published one (container)
+#   --build        build the image from this source instead of fetching it (container)
 #   --yes          take the defaults and ask nothing
 #
 # Either way the server is running when this ends, and its setup wizard takes
@@ -17,6 +20,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODE=""
 PORT=8321
+NAME=kinoteka
+IMAGE=""
+BUILD=0
 YES=0
 MEDIA=()
 
@@ -24,7 +30,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-usage() { sed -n '2,15s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,18s/^# \{0,1\}//p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +38,9 @@ while [ $# -gt 0 ]; do
     systemd|service) MODE=systemd ;;
     --media) [ $# -ge 2 ] || die "--media needs a folder"; MEDIA+=("$2"); shift ;;
     --port) [ $# -ge 2 ] || die "--port needs a number"; PORT=$2; shift ;;
+    --name) [ $# -ge 2 ] || die "--name needs a name"; NAME=$2; shift ;;
+    --image) [ $# -ge 2 ] || die "--image needs an image name"; IMAGE=$2; shift ;;
+    --build) BUILD=1 ;;
     --yes|-y) YES=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
@@ -40,6 +49,8 @@ while [ $# -gt 0 ]; do
 done
 case "$PORT" in ''|*[!0-9]*) die "--port takes a number, got \"$PORT\"" ;; esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then die "--port must be between 1 and 65535"; fi
+case "$NAME" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) die "--name takes letters, digits, dots, dashes and underscores, got \"$NAME\"" ;; esac
+if [ "$BUILD" = 1 ] && [ -n "$IMAGE" ]; then die "--build and --image do not go together: build from this source, or use that image"; fi
 
 # Asks only when a person is there to answer.
 interactive() { [ "$YES" != 1 ] && [ -t 0 ]; }
@@ -84,6 +95,20 @@ install_container() {
   fi
   docker info >/dev/null 2>&1 || die "Docker is installed, but this user may not use it (or it is not running). Run this script with sudo, or add yourself to the docker group."
 
+  # 0. Is something with this name, or on this port, here already? An earlier
+  # Kinoteka often is. Nothing of it is touched; this only says what is in the way.
+  local existing ex_image ex_status ex_dir holder
+  existing=$(docker ps -a --filter "name=^/${NAME}\$" --format '{{.Image}}|{{.Status}}|{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | head -1)
+  if [ -n "$existing" ]; then
+    IFS='|' read -r ex_image ex_status ex_dir <<<"$existing"
+    if [ "$ex_dir" != "$ROOT" ]; then
+      die "a container named \"$NAME\" is already on this machine (image $ex_image, $ex_status${ex_dir:+, set up from $ex_dir}). To replace it: docker rm -f $NAME (its data folder stays where it is), then run this again. To keep it and run both: add --name kinoteka2 --port 8322"
+    fi
+  elif (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+    holder=$(docker ps --filter "publish=$PORT" --format '{{.Names}}' 2>/dev/null | head -1)
+    die "port $PORT is already in use on this machine${holder:+ (by the container \"$holder\")}. Choose another one, for example: --port 8322"
+  fi
+
   # 1. Media folders. A container only sees what is mounted into it.
   if [ ${#MEDIA[@]} -eq 0 ] && interactive; then
     say "Which folders hold your films, shows, photos and home videos?"
@@ -98,7 +123,7 @@ install_container() {
   fi
 
   # 2. The override file: media mounts, the port, and who owns the data.
-  local override="$ROOT/docker-compose.override.yml" names="|" entry name base n volumes="" environment=""
+  local override="$ROOT/docker-compose.override.yml" names="|" entry name base n volumes="" environment="" service=""
   for entry in ${MEDIA[@]+"${MEDIA[@]}"}; do
     [ -d "$entry" ] || die "\"$entry\" is not a folder on this machine"
     entry=$(cd "$entry" && pwd -P)
@@ -122,6 +147,8 @@ install_container() {
   if [ "$uid" != 0 ]; then
     environment+="      KINOTEKA_RUN_AS: \"$uid:$gid\""$'\n'
   fi
+  if [ "$NAME" != kinoteka ]; then service+="    container_name: $(yaml_str "$NAME")"$'\n'; fi
+  if [ -n "$IMAGE" ]; then service+="    image: $(yaml_str "$IMAGE")"$'\n'; fi
   if [ -e "$override" ]; then
     cp -p "$override" "$override.bak"
     say "Kept your previous settings as docker-compose.override.yml.bak"
@@ -130,18 +157,38 @@ install_container() {
     say "# Written by scripts/install.sh. Yours to edit; after a change run: docker compose up -d"
     say "services:"
     say "  kinoteka:"
+    printf '%s' "$service"
     if [ -n "$environment" ]; then say "    environment:"; printf '%s' "$environment"; fi
     if [ -n "$volumes" ]; then say "    volumes:"; printf '%s' "$volumes"; fi
-    if [ -z "$environment$volumes" ]; then say "    {}"; fi
+    if [ -z "$service$environment$volumes" ]; then say "    {}"; fi
   } > "$override"
   if [ "$uid" != 0 ] && [ "$(id -u)" = 0 ]; then chown "$uid:$gid" "$override"; fi
   if [ ${#MEDIA[@]} -eq 0 ]; then
     say "No media folders given. Add them later in docker-compose.override.yml (see docker-compose.yml for the form)."
   fi
 
-  # 3. Build and start.
-  say "Building and starting the container. The first build takes several minutes."
-  compose up -d --build
+  # 3. Get the image and start. The published image is fetched; if that is not
+  # possible (no network, or nothing published yet), it is built here instead.
+  local image
+  image=$(compose config --images 2>/dev/null | head -1)
+  if [ "$BUILD" = 1 ]; then
+    say "Building the image from this source. The first build takes several minutes."
+    compose up -d --build
+  elif [ -n "$IMAGE" ] && docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    say "Using the image $IMAGE that is already on this machine."
+    compose up -d --no-build
+  else
+    say "Fetching the image ${image:-for Kinoteka}."
+    compose pull || true
+    if [ -n "$image" ] && docker image inspect "$image" >/dev/null 2>&1; then
+      compose up -d --no-build
+    elif [ -n "$IMAGE" ]; then
+      die "the image $IMAGE is not on this machine and could not be fetched"
+    else
+      say "The image could not be fetched. Building it from this source instead, which takes several minutes."
+      compose up -d --build
+    fi
+  fi
   local tries=0
   until answers; do
     tries=$((tries + 1))
@@ -159,9 +206,9 @@ install_container() {
   say "Kinoteka is running: http://${address:-127.0.0.1}:$PORT"
   say "Open that address on a phone or laptop at home to finish setting it up."
   if interactive && confirm "Or set it up here in the terminal now?" n; then
-    docker exec -it kinoteka kinoteka setup
+    docker exec -it "$NAME" kinoteka setup
   else
-    say "(From a terminal, the same wizard is: docker exec -it kinoteka kinoteka setup)"
+    say "(From a terminal, the same wizard is: docker exec -it $NAME kinoteka setup)"
   fi
 }
 

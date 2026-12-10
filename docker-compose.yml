@@ -2,12 +2,18 @@
 #
 #   scripts/install.sh container     asks for your media folders and starts it
 #
-# or by hand: add your media folders below, then `docker compose up -d --build`
+# or by hand: add your media folders below, then
+#
+#   docker compose pull && docker compose up -d     with the published image
+#   docker compose up -d --build                    or built here from this source
+#
 # and open http://<this machine>:8321 for the setup wizard.
 services:
   kinoteka:
+    # Built by this repository's workflow from each commit on main and each release.
+    image: ghcr.io/roman-shuhov/kinoteka:latest
     build: .
-    # To ship a TMDB key of your own inside the image you build (see the Dockerfile):
+    # To ship a TMDB key of your own inside an image you build (see the Dockerfile):
     # build:
     #   context: .
     #   args:

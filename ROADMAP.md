@@ -30,7 +30,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 ## Server
 
-- Published container images on GitHub's registry, so the container path needs no local build.
+- Container images for ARM (Raspberry Pi, ARM NAS boxes) beside the x86-64 one.
 - Packages (`.deb`, `.rpm`) around the systemd install.
 - Built-in HTTPS (your own certificate), so outside access needs no reverse proxy.
 - Two-step sign-in (TOTP) for admin accounts.
