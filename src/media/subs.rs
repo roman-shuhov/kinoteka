@@ -22,6 +22,69 @@ pub fn decode_text(bytes: &[u8]) -> String {
     detector.guess(None, true).decode(bytes).0.into_owned()
 }
 
+/// The language subtitles are written in, as far as their text tells: by the
+/// letters (Cyrillic, Greek, kana…), or English by its commonest words. Any
+/// other language in Latin letters stays unnamed: a wrong name is worse than none.
+pub fn language_of_text(text: &str) -> Option<&'static str> {
+    // In an .ass file only what is spoken counts, not the styles and fonts around it.
+    let ass = text.contains("\nDialogue:") || text.starts_with("Dialogue:");
+    let spoken: String = text
+        .lines()
+        .filter_map(|line| match (ass, line.strip_prefix("Dialogue:")) {
+            (true, Some(rest)) => rest.splitn(10, ',').nth(9),
+            (true, None) => None,
+            (false, _) => Some(line),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Markup is not speech: <i>, {\an8}.
+    let mut plain = String::with_capacity(spoken.len());
+    let mut depth = 0;
+    for c in spoken.chars() {
+        match c {
+            '<' | '{' => depth += 1,
+            '>' | '}' => depth = (depth - 1i32).max(0),
+            _ if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<String> =
+        plain.split(|c: char| !(c.is_alphabetic() || c == '\'')).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    if words.len() < 12 {
+        return None;
+    }
+    let latin = |c: char| (c as u32) < 0x250;
+    let letters = words.iter().flat_map(|w| w.chars()).filter(|c| c.is_alphabetic());
+    let (in_latin, all) = letters.fold((0usize, 0usize), |(l, n), c| (l + usize::from(latin(c)), n + 1));
+    if in_latin * 5 < all * 2 {
+        // Mostly not Latin letters: the alphabet says which language.
+        return crate::lang::of_script(&plain);
+    }
+    if in_latin * 5 < all * 4 {
+        return None;
+    }
+    const ENGLISH: &[&str] = &[
+        "the", "you", "and", "that", "what", "this", "with", "have", "your", "they", "there", "know", "just", "don't", "i'm", "it's",
+        "not", "are", "here", "about",
+    ];
+    let english = words.iter().filter(|w| ENGLISH.contains(&w.as_str())).count();
+    (english * 12 >= words.len()).then_some("en")
+}
+
+/// Reads the start of a subtitle file and says which language it is in, if that can be told.
+pub fn guess_language(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    const START: usize = 32 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(START as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.len() == START {
+        // Cut where a line ends, so no letter is cut in half.
+        let end = bytes.iter().rposition(|b| *b == b'\n')?;
+        bytes.truncate(end);
+    }
+    language_of_text(&decode_text(&bytes))
+}
+
 fn cache_path(cfg: &Config, key: &str, ext: &str) -> PathBuf {
     cfg.cache_dir().join("subs").join(format!("{}.{ext}", &sha256_hex(key.as_bytes())[..32]))
 }
@@ -120,5 +183,42 @@ mod tests {
         assert_eq!(decode_text(&utf16), "Hi там");
         // UTF-8 with BOM.
         assert_eq!(decode_text(b"\xEF\xBB\xBFhello"), "hello");
+    }
+
+    #[test]
+    fn the_text_tells_the_language() {
+        let ru = "1\n00:00:01,000 --> 00:00:04,000\nВы гангстеры?\n\n2\n00:00:05,000 --> 00:00:08,000\n<i>Нет, мы русские.</i>\n\n3\n\
+                  00:00:09,000 --> 00:00:12,000\nВ чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n";
+        assert_eq!(language_of_text(ru), Some("ru"));
+        let en = "1\n00:00:01,000 --> 00:00:04,000\nWake up, Neo...\n\n2\n00:00:05,000 --> 00:00:08,000\nThe Matrix has you.\n\n3\n\
+                  00:00:20,000 --> 00:00:24,000\nFollow the white rabbit. I know what you are thinking, and that is not the answer.\n";
+        assert_eq!(language_of_text(en), Some("en"));
+        let de = "1\n00:00:01,000 --> 00:00:04,000\nWach auf, Neo. Die Matrix hat dich. Folge dem weißen Kaninchen, und du wirst sehen, was ich meine.\n\
+                  Ich weiß nicht, wovon du sprichst, aber es ist mir auch egal.\n";
+        assert_eq!(language_of_text(de), None, "Latin letters that are not English stay unnamed");
+        let uk =
+            "1\n00:00:01,000 --> 00:00:04,000\nЩо ти робиш? Я не знаю, що тобі сказати. Це дуже дивна історія, і її ніхто не зрозуміє.\n";
+        assert_eq!(language_of_text(uk), Some("uk"));
+        // Russian speech with an English name in it is still Russian.
+        let mixed = "Привет, Neo. Это Matrix, и она тебя поймала. Следуй за белым кроликом, он знает дорогу туда, куда тебе нужно.";
+        assert_eq!(language_of_text(mixed), Some("ru"));
+        // An .ass file: styles and fonts in Latin letters around Russian speech.
+        let ass = "[Script Info]\nTitle: Default Aegisub file\n[V4+ Styles]\nStyle: Default,Arial,20,&H00FFFFFF\n[Events]\n\
+                   Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                   Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\an8}Вы гангстеры? Нет, мы русские.\n\
+                   Dialogue: 0,0:00:05.00,0:00:08.00,Default,,0,0,0,,В чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n";
+        assert_eq!(language_of_text(ass), Some("ru"));
+        assert_eq!(language_of_text("Да."), None, "too little to tell");
+        assert_eq!(language_of_text(""), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Брат 2.srt");
+        std::fs::write(&file, encoding_rs::WINDOWS_1251.encode(ru).0).unwrap();
+        assert_eq!(guess_language(&file), Some("ru"));
+        // A long file is cut at a line's end, never inside a letter.
+        std::fs::write(&file, ru.repeat(400)).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() > 64 * 1024);
+        assert_eq!(guess_language(&file), Some("ru"));
+        assert_eq!(guess_language(&tmp.path().join("no-such-file.srt")), None);
     }
 }

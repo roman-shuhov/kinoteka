@@ -86,6 +86,11 @@ struct Listing {
 pub struct ReadErrors {
     pub count: usize,
     pub first: Option<(PathBuf, String)>,
+    /// Files and folders left out because their names are not UTF-8 text, and
+    /// the first of them. They are there and readable; it is the library that
+    /// cannot keep such a name and find the file by it again.
+    pub odd_names: usize,
+    pub first_odd_name: Option<PathBuf>,
 }
 
 thread_local! {
@@ -117,6 +122,25 @@ fn note_read_error(path: &Path, error: &std::io::Error) {
     });
 }
 
+/// A name in an encoding from before UTF-8 (Windows-1251, KOI8-R: bytes an old
+/// FTP or Windows client wrote as they were) cannot be stored as text and
+/// found again. Such a file is left out and counted, not shown as "������".
+fn name_as_text(path: &Path, name: &std::ffi::OsStr) -> Option<String> {
+    match name.to_str() {
+        Some(text) => Some(text.to_string()),
+        None => {
+            READ_ERRORS.with(|e| {
+                let mut e = e.borrow_mut();
+                e.odd_names += 1;
+                if e.first_odd_name.is_none() {
+                    e.first_odd_name = Some(path.to_path_buf());
+                }
+            });
+            None
+        }
+    }
+}
+
 fn list_dir(dir: &Path) -> Listing {
     let mut l = Listing::default();
     let rd = match std::fs::read_dir(dir) {
@@ -134,11 +158,11 @@ fn list_dir(dir: &Path) -> Listing {
                 continue;
             }
         };
-        let name = e.file_name().to_string_lossy().into_owned();
+        let path = e.path();
+        let Some(name) = name_as_text(&path, &e.file_name()) else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let path = e.path();
         // Follows symlinks.
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
@@ -149,7 +173,7 @@ fn list_dir(dir: &Path) -> Listing {
         };
         if meta.is_dir() {
             if !is_junk_dir(&name) {
-                l.dirs.push((path, name));
+                l.dirs.push((path, crate::util::nfc(&name)));
             }
         } else if meta.is_file() {
             l.files.push(Entry { stem: stem_of(&path), ext: ext_of(&path), size: meta.len(), mtime: mtime_of(&meta), path });
@@ -173,14 +197,9 @@ fn sidecars_for(video_stem: &str, subs: &[&Entry], accept_any: bool) -> Vec<Side
     subs.iter()
         .filter_map(|s| {
             let tags = sidecar_tags(video_stem, &s.stem, accept_any)?;
-            Some(Sidecar {
-                path: path_str(&s.path),
-                lang: tags.lang,
-                format: s.ext.clone(),
-                forced: tags.forced,
-                sdh: tags.sdh,
-                title: tags.title,
-            })
+            // "Film.srt" says nothing about its language; the text inside often does.
+            let lang = tags.lang.or_else(|| crate::media::subs::guess_language(&s.path).map(str::to_string));
+            Some(Sidecar { path: path_str(&s.path), lang, format: s.ext.clone(), forced: tags.forced, sdh: tags.sdh, title: tags.title })
         })
         .collect()
 }
@@ -273,12 +292,13 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         if mains.len() == 1 {
             name.edition = name.edition.clone().or(parsed[0].edition.clone());
         }
-        let mut item = FoundItem { kind: "movie", key: path_str(dir), name, ..Default::default() };
+        let alt_title = name.alt.clone();
+        let mut item = FoundItem { kind: "movie", key: path_str(dir), name, alt_title, ..Default::default() };
 
         let mut extra_subs: Vec<Entry> = Vec::new();
         for (sub, sub_name) in &l.dirs {
             let lower = sub_name.to_lowercase();
-            if matches!(lower.as_str(), "sample" | "samples") {
+            if is_sample_dir(sub_name) {
                 continue;
             } else if let Some(kind) = extra_type_for_dir(sub_name) {
                 collect_extras(sub, kind, 0, &mut item.files);
@@ -288,7 +308,7 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
                 for f in list_dir(sub).files.iter().filter(|f| is_image_ext(&f.ext)) {
                     item.images.push(f.image("backdrop"));
                 }
-            } else if matches!(lower.as_str(), "subs" | "subtitles" | "subtitle") {
+            } else if is_subs_dir(sub_name) {
                 extra_subs.extend(list_dir(sub).files.into_iter().filter(|f| is_subtitle_ext(&f.ext)));
             } else {
                 visit_movie_dir(sub, false, depth + 1, out);
@@ -336,7 +356,8 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         // A folder of loose movies: every file stands on its own.
         for (i, f) in mains.iter().enumerate() {
             let stem = f.stem.to_lowercase();
-            let mut item = FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), ..Default::default() };
+            let alt_title = parsed[i].alt.clone();
+            let mut item = FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), alt_title, ..Default::default() };
             let mut file = f.file(None, None);
             file.sidecars = sidecars_for(&f.stem, &subs, false);
             item.files.push(file);
@@ -354,9 +375,8 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
             out.push(item);
         }
         for (sub, sub_name) in &l.dirs {
-            let lower = sub_name.to_lowercase();
             let skip = extra_type_for_dir(sub_name).is_some() || music_type_for_dir(sub_name).is_some();
-            if !skip && !matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+            if !skip && !is_sample_dir(sub_name) && !is_subs_dir(sub_name) {
                 visit_movie_dir(sub, false, depth + 1, out);
             }
         }
@@ -465,8 +485,7 @@ impl ShowBuilder {
         }
 
         for (sub, name) in &l.dirs {
-            let lower = name.to_lowercase();
-            if matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+            if is_sample_dir(name) || is_subs_dir(name) {
                 continue;
             }
             if let Some(n) = parse_season_dir(name) {
@@ -493,6 +512,7 @@ impl ShowBuilder {
         Some(FoundItem {
             kind: "show",
             key: self.key,
+            alt_title: name.alt.clone(),
             name,
             nfo: self.nfo,
             files: self.extras,
@@ -540,8 +560,8 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
     let mut albums: BTreeMap<PathBuf, Vec<FoundItem>> = BTreeMap::new();
     let walker = walkdir::WalkDir::new(root).follow_links(true).max_depth(24).into_iter().filter_entry(|e| {
         e.depth() == 0
-            || !(e.file_type().is_dir() && is_junk_dir(&e.file_name().to_string_lossy()))
-                && !e.file_name().to_string_lossy().starts_with('.')
+            || name_as_text(e.path(), e.file_name())
+                .is_some_and(|name| !(e.file_type().is_dir() && is_junk_dir(&name)) && !name.starts_with('.'))
     });
     for e in walker {
         let e = match e {
@@ -582,7 +602,7 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
     }
     for (dir, mut children) in albums {
         children.sort_by(|a, b| a.key.cmp(&b.key));
-        let rel = dir.strip_prefix(root).ok().map(path_str).filter(|r| !r.is_empty());
+        let rel = dir.strip_prefix(root).ok().map(|r| crate::util::nfc(&path_str(r))).filter(|r| !r.is_empty());
         out.push(FoundItem {
             kind: "album",
             key: path_str(&dir),
@@ -643,6 +663,96 @@ mod tests {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn names_in_cyrillic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "Головоломка 2_2024_BDRip-AVC.mkv",
+            "Побег из Шоушенка (The Shawshank Redemption) 1994 BDRip.mkv",
+            // The way macOS stores "Тёмный рыцарь": letters and their marks apart.
+            "Те\u{0308}мныи\u{0306} рыцарь (2008).mkv",
+            "Те\u{0308}мныи\u{0306} рыцарь (2008).en.srt",
+            "Брат 2 (2000)/Брат 2.mkv",
+            "Брат 2 (2000)/Субтитры/Брат 2.eng.srt",
+            "Брат 2 (2000)/Трейлеры/Трейлер.mp4",
+            "Брат 2 (2000)/Сэмпл/sample.mkv",
+            "Сериалы/Во все тяжкие (2008)/Сезон 1/Во все тяжкие - 1 сезон 1 серия.mkv",
+            "Сериалы/Во все тяжкие (2008)/Сезон 1/02 серия.mkv",
+            "Сериалы/Во все тяжкие (2008)/2-й сезон/3-я серия.mkv",
+            "Сериалы/Чернобыль. Сезон 1. Серия 2.mkv",
+            "Сериалы/Чернобыль s01e01.mkv",
+        ] {
+            touch(r, f);
+        }
+        // A subtitle file that does not name its language, in Windows-1251 as most older ones are.
+        let speech = "1\n00:00:01,000 --> 00:00:04,000\nВы гангстеры? Нет, мы русские.\n\n2\n00:00:05,000 --> 00:00:08,000\n\
+                      В чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n";
+        fs::write(r.join("Брат 2 (2000)/Брат 2.srt"), encoding_rs::WINDOWS_1251.encode(speech).0).unwrap();
+
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        out.retain(|i| !i.key.contains("Сериалы"));
+        out.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        let titles: Vec<_> = out.iter().map(|i| (i.name.title.as_str(), i.name.year, i.alt_title.as_deref())).collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("Брат 2", Some(2000), None),
+                ("Головоломка 2", Some(2024), None),
+                ("Побег из Шоушенка", Some(1994), Some("The Shawshank Redemption")),
+                ("Тёмный рыцарь", Some(2008), None),
+            ]
+        );
+        let brat = &out[0];
+        let subs: Vec<_> = brat.files[0].sidecars.iter().map(|s| s.lang.as_deref()).collect();
+        assert_eq!(subs, vec![Some("ru"), Some("en")], "one told by its text, one by its name in the Субтитры folder");
+        let extras: Vec<_> = brat.files.iter().filter_map(|f| f.extra_type).collect();
+        assert_eq!(extras, vec!["trailer"], "the trailer is an extra, the sample is nothing");
+        // The subtitle next to the film stored the macOS way is found whatever form its own name is in.
+        assert_eq!(out[3].files[0].sidecars.len(), 1);
+
+        let mut shows = Vec::new();
+        walk_shows(&r.join("Сериалы"), &mut shows);
+        shows.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        let episodes = |show: &FoundItem| -> Vec<(i32, i32)> {
+            show.children.iter().flat_map(|s| s.children.iter().map(|e| (e.season.unwrap(), e.index.unwrap()))).collect()
+        };
+        assert_eq!(
+            (shows[0].name.title.as_str(), shows[0].name.year, episodes(&shows[0])),
+            ("Во все тяжкие", Some(2008), vec![(1, 1), (1, 2), (2, 3)])
+        );
+        assert_eq!((shows[1].name.title.as_str(), episodes(&shows[1])), ("Чернобыль", vec![(1, 1), (1, 2)]));
+    }
+
+    #[test]
+    fn names_that_are_not_text_are_left_out_and_counted() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        touch(r, "Сталкер (1979).mkv");
+        // "Старый фильм (1985).mkv" and a folder "Кино", as bytes of Windows-1251: what an old FTP client left behind.
+        let odd_file = r.join(std::ffi::OsStr::from_bytes(b"\xd1\xf2\xe0\xf0\xfb\xe9 \xf4\xe8\xeb\xfc\xec (1985).mkv"));
+        let odd_dir = r.join(std::ffi::OsStr::from_bytes(b"\xca\xe8\xed\xee"));
+        if fs::write(&odd_file, b"x").is_err() || fs::create_dir(&odd_dir).is_err() {
+            return; // this file system only takes UTF-8 names, so there is nothing to meet
+        }
+        fs::write(odd_dir.join("Inside (2000).mkv"), b"x").unwrap();
+        take_read_errors();
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        let errors = take_read_errors();
+        assert_eq!(out.iter().map(|i| i.name.title.as_str()).collect::<Vec<_>>(), vec!["Сталкер"]);
+        assert_eq!((errors.count, errors.odd_names), (0, 2), "left out, and not taken for storage that cannot be read");
+        assert!(errors.first_odd_name.is_some_and(|p| p == odd_file || p == odd_dir));
+
+        let mut personal = Vec::new();
+        walk_personal(r, false, &mut personal);
+        let errors = take_read_errors();
+        assert_eq!(personal.iter().map(|a| a.children.len()).sum::<usize>(), 1);
+        assert_eq!((errors.count, errors.odd_names), (0, 2));
     }
 
     #[test]

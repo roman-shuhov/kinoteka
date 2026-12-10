@@ -13,11 +13,20 @@
 - `scripts/install.sh container` notices a container of the same name or a taken port before it starts anything, and says how to replace the old one or run both (`--name`, `--port`).
 - **Media on a NAS**: the setup wizard offers a share's folders one by one (three levels deep on a plain machine, and whatever was mounted in a container), guesses films, shows, photos and home videos from what is inside when a name says nothing, and skips a NAS's snapshot and recycle folders. `scripts/install.sh` lets a share that is mounted late, or again after an outage, appear inside the container. See "Media on a NAS" in the README.
 - The server refuses to open a database that another program made (the earlier Python Kinoteka used the same file name) instead of adding its tables to it.
+- **The language of fetched details follows the title.** The language setting now starts on *Automatic*: a title whose file or folder is named in Cyrillic is looked up and fetched in Russian (or Ukrainian, Belarusian, Serbian, Macedonian, Kazakh when the letters say so), one named in Greek, Hebrew, Arabic, Georgian, Armenian, Thai, Hindi, Japanese, Korean or Chinese in that language, and one in Latin letters in English. Title, description, genres, poster, logo, seasons and episodes all come in that language, the original title is kept beside it, and trailers in that language are listed first. One language for everything can still be chosen, by name instead of by typing a code, and the Fetch window shows the language it is about to use and can change it for one fetch.
+- **English fills what TMDB lacks in a language**: a missing description, and the names and descriptions of episodes nobody has translated ("Эпизод 4" becomes the episode's real name).
+- **Russian names are read the way they are written**: the year as `1973г`, `1973 г.` or `(1973 год)`; `Сезон 2. Серия 5`, `3-я серия`, `1-й сезон`, `Выпуск 15`; folders called `Субтитры`, `Трейлеры`, `Бонусы`, `Удалённые сцены`, `Саундтрек`; `Режиссёрская версия` as the cut; the release tags of Russian trackers (`WEB-DLRip`, `HDTVRip`, `BDRip-AVC`, `DVD9`). The setup wizard recognises `Фильмы`, `Сериалы`, `Мультфильмы`, `Фото` and the like.
+- A name that gives the title in two alphabets, `Побег из Шоушенка (The Shawshank Redemption)` or `Брат - Brother`, is split: the first is the title, the second the original title, and search finds both.
+- A subtitle file that does not name its language gets one from its text when the alphabet tells it (Russian, Ukrainian, Greek…) or when it is English.
+- When a search for a title finds nothing, Fetch tries the title's other names: its original title and what its file is called.
 
 ### Fixed
 
 - **A scan no longer takes an unreachable folder for deleted films.** A library folder that is completely empty (an unmounted disk or network share), or that could not be read all the way through, now keeps everything the library knows about it, and the library says why. Before, only a missing folder was protected. Titles are removed only where the scan could really look, or when a folder is taken out of the library, which until now left its titles behind.
 - A film asked for in the first seconds after a start could be refused with "ffmpeg with H.264 encoding is not available": the server was still looking at what its ffmpeg can do. Playback now waits for that answer. Found by running the image as a real container.
+- **Search and alphabetical order with letters beyond A to Z.** Names a Mac stored with letters and their marks apart ("й" as "и" and a breve) were not found by typing them; "Ёлки" stood after "Яма", and "Élan" after "Zebra"; "amelie" did not find "Amélie". Titles are now brought to one form, "ё" counts as "е", and accents no longer stand in the way. Existing libraries are re-keyed once at the first start.
+- A title that ended in brackets lost the closing one (`Побег из Шоушенка (The Shawshank Redemption`), and one that began with them lost the opening one (`500) Days of Summer`). A cut named in brackets, `Blade Runner (Final Cut)`, is now read as the cut.
+- A file whose name is not UTF-8 text (Windows-1251 or KOI8-R bytes left by an old FTP or Windows client) became a title made of question marks that could not be played. Such files are left out, and the library says how many there are and which comes first.
 
 ### Changed
 
@@ -25,6 +34,9 @@
 - The Compose file no longer lists placeholder media folders; add yours, or let `scripts/install.sh container` write them.
 - `--data` no longer defaults to `./data`. An existing `./data` folder is still found and used when the server is started in the same place.
 - `packaging/kinoteka.service` is now exactly the unit `kinoteka install` writes (data in `/var/lib/kinoteka` through `StateDirectory`, settings from `/etc/kinoteka/kinoteka.env`).
+- The `tmdb.language` setting is `auto` unless set, and takes `auto` or a language tag (`ru`, `ru-RU`, `pt-BR`); anything else is refused. It used to be `en-US` and took any text.
+- Among a title's trailers, one in the title's language now comes before an official one in another language.
+- The database moves to schema version 3 (the re-keying above). A database opened by this version can no longer be opened by an older one.
 
 ## 0.2.0
 

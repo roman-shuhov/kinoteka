@@ -3,8 +3,9 @@
 use super::items::{add_image, item_event};
 use super::AppState;
 use crate::error::{AppError, Result};
+use crate::lang;
 use crate::scan::sync::{person_id, set_collection, set_genres};
-use crate::tmdb::{movie_certification, tv_certification, valid_image_path, Kind, Tmdb};
+use crate::tmdb::{self, movie_certification, tv_certification, valid_image_path, Kind, Tmdb};
 use crate::util::{now, search_key, sort_key};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -20,15 +21,19 @@ use std::collections::HashMap;
 struct ItemInfo {
     kind: Kind,
     title: String,
+    original_title: Option<String>,
+    /// Where the title is in its library: the folder or file it was read from.
+    path: String,
     year: Option<i32>,
     tmdb_id: Option<i64>,
     imdb_id: Option<String>,
 }
 
 fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
-    let (kind, title, year, tmdb_id, imdb_id): (String, String, Option<i32>, Option<i64>, Option<String>) = conn
-        .query_row("SELECT kind, title, year, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    type Row = (String, String, Option<String>, String, Option<i32>, Option<i64>, Option<String>);
+    let (kind, title, original_title, path, year, tmdb_id, imdb_id): Row = conn
+        .query_row("SELECT kind, title, original_title, path, year, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
         })
         .optional()?
         .ok_or_else(|| AppError::not_found("item not found"))?;
@@ -37,7 +42,40 @@ fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
         "show" => Kind::Tv,
         _ => return Err(AppError::bad("only movies and shows can be fetched")),
     };
-    Ok(ItemInfo { kind, title, year, tmdb_id, imdb_id })
+    Ok(ItemInfo { kind, title, original_title, path, year, tmdb_id, imdb_id })
+}
+
+/// The language this title's details come in: one asked for by hand for this
+/// fetch, or else what Settings say — one language for everything, or each
+/// title in the language it is named in.
+fn language_for(app: &AppState, info: &ItemInfo, asked: Option<&str>) -> Result<lang::Pick> {
+    match asked.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => lang::asked(a).ok_or_else(|| AppError::bad("the language must be a tag such as \"ru\" or \"ru-RU\"")),
+        None => Ok(lang::for_title(&lang::stored(&app.db), &info.path, &info.title)),
+    }
+}
+
+/// What to look a title up by, best first: the title it has, then the other
+/// names it is known by — its original title, and what its file is called
+/// (a title someone changed by hand may no longer be what TMDB knows).
+fn search_names(info: &ItemInfo) -> Vec<String> {
+    let mut names: Vec<String> = vec![info.title.clone()];
+    names.extend(info.original_title.clone());
+    let on_disk = lang::parsed_name_on_disk(&info.path);
+    names.push(on_disk.title);
+    names.extend(on_disk.alt);
+    // "Матрица (HD)": the part in front of the brackets.
+    if let Some((front, _)) = info.title.split_once('(') {
+        names.push(front.to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for n in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        if !out.iter().any(|o| o.to_lowercase() == n.to_lowercase()) {
+            out.push(n.to_string());
+        }
+    }
+    out.truncate(4);
+    out
 }
 
 fn s(v: &Value) -> Option<String> {
@@ -66,17 +104,35 @@ pub struct SearchQuery {
     q: Option<String>,
     /// Kept as text so an empty `year=` from a form is simply "no year".
     year: Option<String>,
+    /// A language for this fetch only (`ru`, `ru-RU`); without it Settings decide.
+    language: Option<String>,
 }
 
 pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
     let out = tokio::task::spawn_blocking(move || -> Result<Value> {
         let info = item_info(&*app.db.get()?, id)?;
-        let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
+        let pick = language_for(&app, &info, q.language.as_deref())?;
+        let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&pick.tag);
         let custom = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty());
-        let query = custom.unwrap_or(&info.title);
         let asked_year: Option<i32> = q.year.as_deref().and_then(|y| y.trim().parse().ok());
         let year = if custom.is_some() { asked_year } else { asked_year.or(info.year) };
-        let mut list: Vec<Value> = tmdb.search(info.kind, query, year)?.iter().map(|r| candidate(info.kind, r, false)).collect();
+        // TMDB finds a title by its name in any language; the language asked
+        // for only decides which language the answers are written in.
+        let (query, found) = match custom {
+            Some(text) => (text.to_string(), tmdb.search(info.kind, text, year)?),
+            None => {
+                let mut tried = (info.title.clone(), Vec::new());
+                for name in search_names(&info) {
+                    let found = tmdb.search(info.kind, &name, year)?;
+                    if !found.is_empty() {
+                        tried = (name, found);
+                        break;
+                    }
+                }
+                tried
+            }
+        };
+        let mut list: Vec<Value> = found.iter().map(|r| candidate(info.kind, r, false)).collect();
 
         // Ids from an NFO file or a `{tmdb-123}` folder tag beat any search.
         if custom.is_none() {
@@ -93,7 +149,16 @@ pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): 
             }
         }
         list.truncate(12);
-        Ok(json!({ "query": query, "year": year, "language": tmdb.lang, "results": list }))
+        Ok(json!({
+            "query": query,
+            "year": year,
+            "language": pick.tag,
+            "language_name": lang::name(&pick.tag),
+            // Whether the title's own name decided the language (Settings on "auto", none asked for here).
+            "language_auto": pick.auto,
+            "languages": lang::choices_json(&pick.tag),
+            "results": list,
+        }))
     })
     .await??;
     Ok(Json(out))
@@ -135,11 +200,13 @@ pub async fn proxy_image(State(app): State<AppState>, Query(q): Query<ImageProxy
 #[derive(Deserialize)]
 pub struct ApplyBody {
     tmdb_id: i64,
+    /// A language for this fetch only; the one the search was shown in.
+    language: Option<String>,
 }
 
 pub async fn apply(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<ApplyBody>) -> Result<Json<Value>> {
     let app2 = app.clone();
-    let report = tokio::task::spawn_blocking(move || fetch_into(&app2, id, b.tmdb_id)).await??;
+    let report = tokio::task::spawn_blocking(move || fetch_into(&app2, id, b.tmdb_id, b.language.as_deref())).await??;
     let payload = super::blocking(|| app.db.get().map(|c| item_event(&c, id)).unwrap_or(Value::Null));
     app.events.emit("item.updated", payload);
     Ok(Json(report))
@@ -189,11 +256,29 @@ fn year_of(date: &Option<String>) -> Option<i64> {
     date.as_deref().and_then(|d| d.get(0..4)).and_then(|y| y.parse().ok())
 }
 
-fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
+/// A genre as a heading: TMDB writes some languages' genres in small letters ("боевик").
+fn capitalised(name: String) -> String {
+    let mut rest = name.chars();
+    match rest.next() {
+        Some(first) => first.to_uppercase().chain(rest).collect(),
+        None => name,
+    }
+}
+
+fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>) -> Result<Value> {
     let info = item_info(&*app.db.get()?, id)?;
-    let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
+    let pick = language_for(app, &info, asked_language)?;
+    let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&pick.tag);
     let d = tmdb.details(info.kind, tmdb_id)?;
     let movie = info.kind == Kind::Movie;
+    // TMDB leaves empty what nobody has written in the language asked for. A
+    // description in English is worth more than none.
+    let mut from_english = 0;
+    let overview = s(&d["overview"]).or_else(|| {
+        let en = tmdb::english(&d).and_then(|e| s(&e["overview"]));
+        from_english += usize::from(en.is_some());
+        en
+    });
 
     let title = s(if movie { &d["title"] } else { &d["name"] });
     let original = s(if movie { &d["original_title"] } else { &d["original_name"] }).filter(|o| Some(o) != title.as_ref());
@@ -224,7 +309,7 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
     for p in more {
         grab("backdrop", Some(p), "w1280", &mut art);
     }
-    let short = tmdb.lang.split('-').next().unwrap_or("en").to_string();
+    let short = pick.code().to_string();
     let logos = d["images"]["logos"].as_array().cloned().unwrap_or_default();
     let logo = [Some(short.as_str()), Some("en"), None].iter().find_map(|want| {
         logos
@@ -266,7 +351,7 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
             credits.push(Credit { name, role: "creator", character: None, tmdb_id: c["id"].as_i64(), photo: None });
         }
     }
-    let genres: Vec<String> = d["genres"].as_array().into_iter().flatten().filter_map(|g| s(&g["name"])).collect();
+    let genres: Vec<String> = d["genres"].as_array().into_iter().flatten().filter_map(|g| s(&g["name"])).map(capitalised).collect();
 
     // Seasons and episodes of a show.
     let mut seasons: Vec<(i64, i32, Value, Option<Vec<u8>>)> = Vec::new();
@@ -277,9 +362,17 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
             let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let english = (pick.code() != "en").then(|| tmdb.clone().in_language(lang::FALLBACK));
         for (season_id, number) in local {
             match tmdb.season(tmdb_id, number) {
-                Ok(sd) => {
+                Ok(mut sd) => {
+                    // One more request for a season, and only when its episodes lack a name or a description.
+                    if let Some(english) = english.as_ref().filter(|_| tmdb::season_has_gaps(&sd)) {
+                        match english.season(tmdb_id, number) {
+                            Ok(en) => from_english += tmdb::fill_season_gaps(&mut sd, &en),
+                            Err(e) => warnings.push(format!("season {number} in English: {}", e.message())),
+                        }
+                    }
                     let poster = s(&sd["poster_path"]).and_then(|p| tmdb.image(&p, "w500").ok());
                     seasons.push((season_id, number, sd, poster));
                 }
@@ -299,7 +392,7 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
         vec![
             ("title", title.clone().into()),
             ("original_title", original.into()),
-            ("overview", s(&d["overview"]).into()),
+            ("overview", overview.into()),
             ("tagline", s(&d["tagline"]).into()),
             ("release_date", date.clone().into()),
             ("year", year_of(&date).into()),
@@ -398,6 +491,10 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64) -> Result<Value> {
     Ok(json!({
         "ok": true,
         "title": title,
+        "language": pick.tag,
+        "language_name": lang::name(&pick.tag),
+        // How many pieces of text TMDB did not have in that language and were taken in English.
+        "from_english": from_english,
         "images": art.len(),
         "people": credits.len(),
         "episodes": episodes_updated,

@@ -14,6 +14,7 @@ mod db;
 mod error;
 mod images;
 mod install;
+mod lang;
 mod media;
 mod model;
 mod plugins;

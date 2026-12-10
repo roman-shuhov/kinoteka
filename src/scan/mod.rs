@@ -308,6 +308,7 @@ impl Scanner {
         let mut missing = Vec::new();
         let mut empty = Vec::new();
         let mut unreadable = Vec::new();
+        let mut odd_names: Vec<(String, usize, String)> = Vec::new();
         for p in &lib.paths {
             let path = Path::new(p);
             if !path.is_dir() {
@@ -323,6 +324,9 @@ impl Scanner {
                 _ => walk::walk_personal(path, false, &mut found),
             }
             let errors = walk::take_read_errors();
+            if let Some(first) = &errors.first_odd_name {
+                odd_names.push((p.clone(), errors.odd_names, first.to_string_lossy().into_owned()));
+            }
             if let Some((place, why)) = &errors.first {
                 let more = if errors.count > 1 { format!(", and {} more", errors.count - 1) } else { String::new() };
                 unreadable.push(format!("{p} ({} could not be read: {why}{more})", place.display()));
@@ -397,7 +401,15 @@ impl Scanner {
         for u in &unreadable {
             notes.push(format!("Not everything could be read in {u}. Nothing from that folder was removed this time."));
         }
-        if !missing.is_empty() || !kept_in_empty.is_empty() || !unreadable.is_empty() {
+        for (p, n, first) in &odd_names {
+            // Names in an encoding from before UTF-8 (Windows-1251, KOI8-R), as old FTP and Windows clients wrote them.
+            let (what, it) = if *n == 1 { ("file or folder was", "it") } else { ("files or folders were", "them") };
+            notes.push(format!(
+                "{n} {what} left out of {p}: a name that is not written in UTF-8, as all the others are, cannot be kept and \
+                 found again (the first is {first}). Rename {it} and scan again."
+            ));
+        }
+        if !missing.is_empty() || !kept_in_empty.is_empty() || !unreadable.is_empty() || !odd_names.is_empty() {
             tracing::warn!("scan of \"{}\": {}", lib.name, notes.join(" "));
         }
         let error = (!notes.is_empty()).then(|| notes.join(" "));
@@ -434,6 +446,7 @@ impl Scanner {
                 "library": lib, "first_scan": first_scan, "added": res.added.len(), "removed": res.removed.len(),
                 "updated": res.updated, "missing_folders": missing,
                 "empty_folders": kept_in_empty.iter().map(|(p, _)| p).collect::<Vec<_>>(), "unreadable_folders": unreadable.len(),
+                "odd_names": odd_names.iter().map(|(_, n, _)| n).sum::<usize>(),
             }),
         );
         Ok(())

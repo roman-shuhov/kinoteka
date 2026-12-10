@@ -4,7 +4,8 @@ a temporary data folder and checks scanning, artwork, music, playback
 negotiation, HLS transcoding, subtitles, editing, plugins, request guards,
 access control (home and outside connections, accounts, sign-in) and update
 bundles through the public API. A second server, pointed at local stand-ins
-for TMDB, the theme database and yt-dlp, checks pulling extras and music.
+for TMDB, the theme database and yt-dlp, checks pulling extras and music,
+names in Cyrillic, and fetching details in the language a title is named in.
 
     python3 scripts/smoke-test.py [--binary target/debug/kinoteka] [--media DIR] [--keep]
 
@@ -57,21 +58,118 @@ VIDEOS = {"id": 603, "results": [
 ]}
 
 
+# What the stand-in TMDB knows, in Russian and in English. Like the real one it
+# finds a title by its name in any language, answers in the language asked
+# for, and leaves empty what nobody has written in that language.
+CATALOG = {
+    ("movie", 1022789): {
+        "names": ["головоломка 2", "inside out 2"], "date": "2024-06-11", "original": "Inside Out 2", "imdb": "tt22022452",
+        "ru": {"title": "Головоломка 2", "overview": "Райли исполняется тринадцать, и в её голове появляются новые эмоции.",
+               "tagline": "Освободи место для новых эмоций", "genres": ["мультфильм", "комедия"], "collection": "Головоломка (Коллекция)"},
+        "en": {"title": "Inside Out 2", "overview": "Riley turns thirteen, and new emotions move in.",
+               "tagline": "Make room for new emotions.", "genres": ["Animation", "Comedy"], "collection": "Inside Out Collection"},
+    },
+    ("movie", 278): {
+        "names": ["побег из шоушенка", "the shawshank redemption"], "date": "1994-09-23", "original": "The Shawshank Redemption", "imdb": "tt0111161",
+        # Nobody wrote the Russian description: it comes back empty, not in English.
+        "ru": {"title": "Побег из Шоушенка", "overview": "", "tagline": "", "genres": ["драма", "криминал"]},
+        "en": {"title": "The Shawshank Redemption", "overview": "A banker is sent to Shawshank prison.", "tagline": "Fear can hold you prisoner.", "genres": ["Drama", "Crime"]},
+    },
+    ("movie", 39420): {
+        "names": ["ёлки"], "date": "2010-12-16", "original": "Ёлки", "imdb": "tt1782568",
+        "ru": {"title": "Ёлки", "overview": "Новогодняя история.", "tagline": "", "genres": ["комедия"]},
+        "en": {"title": "Six Degrees of Celebration", "overview": "A New Year's story.", "tagline": "", "genres": ["Comedy"]},
+    },
+    ("tv", 1396): {
+        "names": ["во все тяжкие", "breaking bad"], "date": "2008-01-20", "original": "Breaking Bad", "imdb": "tt0903747",
+        "ru": {"title": "Во все тяжкие", "overview": "Учитель химии узнаёт, что болен.", "tagline": "", "genres": ["драма"]},
+        "en": {"title": "Breaking Bad", "overview": "A chemistry teacher learns he is ill.", "tagline": "", "genres": ["Drama"]},
+        "seasons": {1: {
+            # Only the first episode has been named and described in Russian; the rest carry the name TMDB makes up.
+            "ru": {"name": "Сезон 1", "overview": "", "episodes": [(1, "Пилот", "Уолтер узнаёт диагноз."), (2, "Эпизод 2", ""), (3, "Эпизод 3", "")]},
+            "en": {"name": "Season 1", "overview": "The first season.",
+                   "episodes": [(1, "Pilot", "Walter learns."), (2, "Cat's in the Bag...", "They clean up."), (3, "...And the Bag's in the River", "A decision.")]},
+        }},
+    },
+}
+# Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
+VIDEOS_RU = [
+    {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
+    {"site": "YouTube", "key": "ruTrailerAA", "type": "Trailer", "name": "Дублированный трейлер", "official": False, "size": 1080, "iso_639_1": "ru"},
+]
+
+
+def tmdb_answer(path, query):
+    """The stand-in's answer to a TMDB request for something in CATALOG, or None."""
+    one = lambda name, default="": query.get(name, [default])[0]
+    lang = "ru" if one("language", "en-US").startswith("ru") else "en"
+    parts = path.split("/")[2:]
+
+    def brief(kind, ident, t, lang):
+        title, date = ("title", "release_date") if kind == "movie" else ("name", "first_air_date")
+        return {"id": ident, title: t[lang]["title"], "original_" + title: t["original"], date: t["date"], "overview": t[lang]["overview"],
+                "vote_average": 7.6, "poster_path": f"/poster-{lang}.jpg"}
+
+    if parts[0] == "search" and len(parts) == 2:
+        text, year = one("query").lower(), one("year") or one("first_air_date_year")
+        return {"results": [brief(kind, ident, t, lang) for (kind, ident), t in CATALOG.items()
+                            if kind == parts[1] and text in t["names"] and (not year or year == t["date"][:4])]}
+    if len(parts) < 2 or not parts[1].isdigit() or (parts[0], int(parts[1])) not in CATALOG:
+        return None
+    kind, ident = parts[0], int(parts[1])
+    t = CATALOG[(kind, ident)]
+    if len(parts) == 2:
+        d = brief(kind, ident, t, lang)
+        d.update({
+            "tagline": t[lang]["tagline"], "genres": [{"id": n, "name": g} for n, g in enumerate(t[lang]["genres"])], "backdrop_path": "/backdrop.jpg",
+            "imdb_id": t["imdb"], "external_ids": {"imdb_id": t["imdb"]}, "production_companies": [{"name": "Studio"}], "networks": [{"name": "Network"}],
+            "credits": {"cast": [{"id": 1, "name": "Amy Poehler", "character": "Joy (voice)", "profile_path": None}],
+                        "crew": [{"id": 2, "name": "Kelsey Mann", "job": "Director"}]},
+            "images": {"backdrops": [], "logos": [{"iso_639_1": "en", "file_path": "/logo-en.png"}, {"iso_639_1": "ru", "file_path": "/logo-ru.png"}]},
+            "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]},
+            "belongs_to_collection": {"name": t[lang]["collection"]} if "collection" in t[lang] else None,
+        })
+        if "translations" in one("append_to_response"):
+            name = "title" if kind == "movie" else "name"
+            d["translations"] = {"translations": [
+                {"iso_639_1": code, "iso_3166_1": region, "data": {name: t[code]["title"], "overview": t[code]["overview"], "tagline": t[code]["tagline"]}}
+                for code, region in (("ru", "RU"), ("en", "US"))]}
+        return d
+    if parts[2] == "videos":
+        wanted = one("include_video_language", "en").split(",")
+        return {"id": ident, "results": [v for v in VIDEOS_RU if v["iso_639_1"] in wanted] if ident == 1022789 else []}
+    if parts[2] == "season" and len(parts) == 4 and int(parts[3]) in t.get("seasons", {}):
+        season = t["seasons"][int(parts[3])][lang]
+        return {"season_number": int(parts[3]), "name": season["name"], "overview": season["overview"], "air_date": t["date"], "poster_path": None,
+                "episodes": [{"episode_number": n, "name": name, "overview": text, "air_date": t["date"], "vote_average": 8.0} for n, name, text in season["episodes"]]}
+    return None
+
+
 class StandIn(http.server.BaseHTTPRequestHandler):
-    """Answers like TMDB (/3/…) and like the theme database (/themes/…)."""
+    """Answers like TMDB (/3/… and its pictures under /t/p/) and like the theme database (/themes/…)."""
     seen = []
     # (path with query, Authorization header) of every request, to see which key was sent and how.
     asked = []
+    # What every picture is: one small JPEG, made when the test starts.
+    picture = b""
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         StandIn.seen.append(self.path)
         StandIn.asked.append((self.path, self.headers.get("Authorization")))
+        if url.path.startswith("/t/p/") and StandIn.picture:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(StandIn.picture)))
+            self.end_headers()
+            self.wfile.write(StandIn.picture)
+            return
         body, code = {"status_message": "not found"}, 404
+        known = tmdb_answer(url.path, urllib.parse.parse_qs(url.query)) if url.path.startswith("/3/") else None
         if url.path == "/3/movie/603/videos":
             body, code = VIDEOS, 200
-        elif url.path == "/3/search/movie":
-            body, code = {"results": []}, 200
+        elif known is not None:
+            body, code = known, 200
         elif url.path == "/themes/movies/themoviedb/603.json":
             body, code = {"id": 603, "title": "The Matrix", "youtube_theme_url": "https://www.youtube.com/watch?v=themeAAAAAA"}, 200
         data = json.dumps(body).encode()
@@ -174,7 +272,8 @@ def main():
         check("a new server asks to be set up", get("/auth/me").get("setup_needed") is True and fresh.get("needed") is True, str(fresh)[:200])
         check("the wizard is told what it needs",
               [k["kind"] for k in fresh["kinds"]] == ["movies", "shows", "photos", "homevideos"] and isinstance(fresh["suggestions"], list)
-              and fresh["tmdb"] == {"own_key": False, "builtin_key": False, "language": "en-US", "offline": True}
+              and {k: fresh["tmdb"][k] for k in ("own_key", "builtin_key", "language", "offline")} == {"own_key": False, "builtin_key": False, "language": "auto", "offline": True}
+              and {"tag": "ru-RU", "name": "Russian"} in fresh["tmdb"]["languages"]
               and fresh["access"] == {"outside": "off", "home": "open", "accounts": 0, "min_password": 10}
               and fresh["address"] == f"http://127.0.0.1:{port}" and fresh["runs_as"], str(fresh)[:400])
         r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [os.path.join(tmp, "no-such-folder")]})
@@ -548,6 +647,168 @@ def main():
         check("library files cannot be removed through the API", r.get("http_error") == 400 and os.path.isfile(d["files"][0]["path"]), str(r)[:160])
         r = call("DELETE", f"/files/{new_trailer['id']}", headers=home)
         check("a pulled file can be removed again", r.get("ok") is True and not os.path.exists(new_trailer["path"]), str(r)[:160])
+
+        print("Names in Cyrillic, and the language of details (second server)")
+        cyr = os.path.join(tmp, "cyrillic")
+        clip = os.path.join(tmp, "clip.mkv")
+        ff = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        subprocess.run(ff + ["-f", "lavfi", "-t", "2", "-i", "testsrc2=size=160x90:rate=12", "-f", "lavfi", "-t", "2", "-i", "sine=frequency=440",
+                             "-f", "lavfi", "-t", "2", "-i", "sine=frequency=660", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264",
+                             "-preset", "ultrafast", "-c:a", "aac", "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Дубляж",
+                             "-metadata:s:a:1", "language=eng", clip], check=True)
+        picture = os.path.join(tmp, "picture.jpg")
+        subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=teal:s=200x300", "-frames:v", "1", picture], check=True)
+        StandIn.picture = open(picture, "rb").read()
+
+        def place(rel):
+            path = os.path.join(cyr, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(clip, path)
+            return path
+
+        import unicodedata
+        inside_out = place("movies/Головоломка 2_2024_BDRip-AVC.mkv")
+        for rel in ["movies/Побег из Шоушенка (The Shawshank Redemption) 1994 BDRip.mkv", "movies/Ёлки (2010).mkv", "movies/Яма (1990).mkv",
+                    "movies/Иван Васильевич меняет профессию 1973г HDRip.mkv", "movies/Брат 2 (2000)/Брат 2.mkv",
+                    # The way macOS stores this name: "ё" and "й" as a letter and a mark each.
+                    "movies/" + unicodedata.normalize("NFD", "Тёмный рыцарь (2008).mkv"),
+                    "shows/Во все тяжкие/Сезон 1/Во все тяжкие - 1 сезон 1 серия.mkv", "shows/Во все тяжкие/Сезон 1/02 серия.mkv",
+                    "shows/Во все тяжкие/Сезон 1/3-я серия.mkv", "shows/Чернобыль. Сезон 1. Серия 2.mkv"]:
+            place(rel)
+        speech = ("1\n00:00:00,200 --> 00:00:01,000\nВы гангстеры? Нет, мы русские.\n\n2\n00:00:01,100 --> 00:00:01,900\n"
+                  "В чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n")
+        with open(os.path.join(cyr, "movies/Брат 2 (2000)/Брат 2.srt"), "wb") as f:
+            f.write(speech.encode("cp1251"))   # no language in its name, and in the encoding older files use
+        os.makedirs(os.path.join(cyr, "movies/Брат 2 (2000)/Субтитры"))
+        with open(os.path.join(cyr, "movies/Брат 2 (2000)/Субтитры/Брат 2.eng.srt"), "w") as f:
+            f.write("1\n00:00:00,200 --> 00:00:01,000\nAre you gangsters?\n")
+        # A name in Windows-1251 bytes, as an old FTP client would have left it. Some file systems refuse such names.
+        try:
+            with open(os.fsencode(os.path.join(cyr, "movies")) + b"/" + "Старый фильм (1985).mkv".encode("cp1251"), "wb") as f:
+                f.write(open(clip, "rb").read())
+            odd_name = True
+        except OSError:
+            odd_name = False
+        for name, kind in [("Фильмы", "movies"), ("Сериалы", "shows")]:
+            call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(cyr, kind)]}, headers=home)
+        for _ in range(600):
+            libs = call("GET", "/libraries", headers=home)["libraries"]
+            if all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
+                break
+            time.sleep(0.2)
+        lib = {l["name"]: l for l in libs}
+        films = call("GET", f"/items?kind=movie&library={lib['Фильмы']['id']}&limit=100", headers=home)["items"]
+        film = {m["title"]: m["id"] for m in films}
+        check("names in Cyrillic are read, and stand in the order of their alphabet (Ё with Е, not after Я)",
+              [(m["title"], m["year"]) for m in films] == [("Брат 2", 2000), ("Головоломка 2", 2024), ("Ёлки", 2010), ("Иван Васильевич меняет профессию", 1973),
+                                                           ("Побег из Шоушенка", 1994), ("Тёмный рыцарь", 2008), ("Яма", 1990)],
+              str([(m["title"], m["year"]) for m in films]))
+        shawshank = call("GET", f"/items/{film.get('Побег из Шоушенка', 0)}", headers=home)
+        check("a name that gives the title in two alphabets keeps the second as the original title", shawshank.get("original_title") == "The Shawshank Redemption",
+              str(shawshank.get("original_title")))
+        found = {q: [i["title"] for i in call("GET", "/items?kind=movie&q=" + urllib.parse.quote(q), headers=home)["items"]]
+                 for q in ["темный рыцарь", "ТЁМНЫЙ", "елки", "shawshank", "головоломка"]}
+        check("search finds them however the letters are typed or stored",
+              found == {"темный рыцарь": ["Тёмный рыцарь"], "ТЁМНЫЙ": ["Тёмный рыцарь"], "елки": ["Ёлки"], "shawshank": ["Побег из Шоушенка"],
+                        "головоломка": ["Головоломка 2"]}, str(found))
+        note = (lib["Фильмы"].get("scan") or {}).get("error") or ""
+        check("a name that is not UTF-8 is left out, and the library says so", not odd_name or ("not written in UTF-8" in note and "1 file or folder" in note), note)
+        brat = call("GET", f"/items/{film.get('Брат 2', 0)}", headers=home)
+        bfile = (brat.get("files") or [{}])[0]
+        labels = [x["label"] for x in bfile.get("subtitles", [])]
+        vtt = call("GET", f"/files/{bfile.get('id', 0)}/subtitles/s0.vtt", headers=home, raw=True)
+        check("subtitles: the language is told from the text when the name has none, the Субтитры folder is found, Windows-1251 is read",
+              labels == ["Russian", "English"] and vtt[0] == 200 and "мы русские" in vtt[2].decode("utf-8", "replace"), str(labels) + str(vtt[0]))
+        check("audio tracks carry the languages the file names", [a["label"] for a in bfile.get("audio", [])] == ["Russian — Дубляж (AAC Mono)", "English (AAC Mono)"],
+              str(bfile.get("audio")))
+        gfile = call("GET", f"/items/{film.get('Головоломка 2', 0)}", headers=home)["files"][0]
+        part = call("GET", f"/files/{gfile['id']}/stream", headers={**home, "Range": "bytes=0-99"}, raw=True)
+        check("a file with a Cyrillic name is served", part[0] == 206 and part[2] == open(inside_out, "rb").read(100), str(part[0]))
+        eps = {}
+        for show in call("GET", f"/items?kind=show&library={lib['Сериалы']['id']}", headers=home)["items"]:
+            eps[show["title"]] = sorted((e["season"], e["index"])
+                                        for e in call("GET", f"/items?root={show['id']}&kind=episode&limit=100", headers=home)["items"])
+        check("seasons and episodes named in Russian are read, in a show's folder and loose", eps == {"Во все тяжкие": [(1, 1), (1, 2), (1, 3)], "Чернобыль": [(1, 2)]}, str(eps))
+
+        def asked_for(prefix):
+            """The query of the last request the stand-in got for a path."""
+            for path, _ in reversed(StandIn.asked):
+                url = urllib.parse.urlparse(path)
+                if url.path == prefix:
+                    return {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            return {}
+
+        settings2 = call("GET", "/settings", headers=home)
+        check("the language of details starts on automatic", settings2.get("tmdb.language") == "auto" and {"tag": "ru-RU", "name": "Russian"} in settings2.get("tmdb.languages", []),
+              str(settings2.get("tmdb.language")))
+        gid = film.get("Головоломка 2", 0)
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{gid}/fetch/search", headers=home)
+        sent = asked_for("/3/search/movie")
+        first = (r.get("results") or [{}])[0]
+        check("a title named in Cyrillic is looked up in Russian",
+              (sent.get("query"), sent.get("language"), sent.get("year")) == ("Головоломка 2", "ru-RU", "2024")
+              and (r.get("language"), r.get("language_name"), r.get("language_auto")) == ("ru-RU", "Russian", True)
+              and (first.get("title"), first.get("original_title"), first.get("tmdb_id")) == ("Головоломка 2", "Inside Out 2", 1022789), str(sent) + str(r)[:300])
+        out = call("POST", f"/items/{gid}/fetch", {"tmdb_id": 1022789}, headers=home)
+        sent = asked_for("/3/movie/1022789")
+        d = call("GET", f"/items/{gid}", headers=home)
+        check("…and fetched in Russian: title, description, genres, the Russian logo before the English one",
+              (sent.get("language"), sent.get("include_image_language")) == ("ru-RU", "ru,en,null") and "translations" in sent.get("append_to_response", "")
+              and (out.get("language"), out.get("from_english")) == ("ru-RU", 0)
+              and (d["title"], d["original_title"], d["year"], d["tagline"]) == ("Головоломка 2", "Inside Out 2", 2024, "Освободи место для новых эмоций")
+              and d["overview"].startswith("Райли") and sorted(d["genres"]) == ["Комедия", "Мультфильм"]
+              and [c["name"] for c in d.get("collections", [])] == ["Головоломка (Коллекция)"]
+              and any(p.startswith("/t/p/w500/logo-ru.png") for p in StandIn.seen) and not any("logo-en" in p for p in StandIn.seen)
+              and out.get("images", 0) >= 3, str(sent) + str(out) + str({k: d.get(k) for k in ("title", "original_title", "overview", "genres", "collections")}))
+        both = [i["title"] for i in call("GET", "/items?kind=movie&q=inside%20out", headers=home)["items"]]
+        check("…and is found by its original title too", both == ["Головоломка 2"], str(both))
+        listing = call("GET", f"/items/{gid}/pull?refresh=1", headers=home)
+        sent = asked_for("/3/movie/1022789/videos")
+        check("its trailers are asked for in Russian and English, the Russian one first",
+              sent.get("include_video_language") == "ru,en,null" and [v["key"] for v in listing.get("videos", [])] == ["youtube:ruTrailerAA", "youtube:enTrailerAA"],
+              str(sent) + str(listing)[:300])
+        sid = film.get("Побег из Шоушенка", 0)
+        out = call("POST", f"/items/{sid}/fetch", {"tmdb_id": 278}, headers=home)
+        d = call("GET", f"/items/{sid}", headers=home)
+        check("what TMDB lacks in Russian is filled in from English, and nothing else is",
+              out.get("from_english") == 1 and (d["title"], d["overview"], d["tagline"]) == ("Побег из Шоушенка", "A banker is sent to Shawshank prison.", None),
+              str(out) + str((d["title"], d["overview"], d["tagline"])))
+        # A title someone changed by hand is still found by the name its file has.
+        yid = film.get("Ёлки", 0)
+        call("PUT", f"/items/{yid}", {"title": "Новогодняя комедия"}, headers=home)
+        r = call("GET", f"/items/{yid}/fetch/search", headers=home)
+        check("a title is also looked up by the name its file has", r.get("query") == "Ёлки" and [c["tmdb_id"] for c in r.get("results", [])] == [39420], str(r)[:300])
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{mid}/fetch/search", headers=home)
+        check("a title named in Latin letters is looked up in English", asked_for("/3/search/movie").get("language") == "en-US"
+              and (r.get("language"), r.get("language_auto")) == ("en-US", True), str(asked_for("/3/search/movie")) + str(r)[:200])
+        tv = [i for i in call("GET", f"/items?kind=show&library={lib['Сериалы']['id']}", headers=home)["items"] if i["title"] == "Во все тяжкие"][0]["id"]
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{tv}/fetch/search", headers=home)
+        out = call("POST", f"/items/{tv}/fetch", {"tmdb_id": 1396}, headers=home)
+        season_asks = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query)["language"][0] for p, _ in StandIn.asked if p.startswith("/3/tv/1396/season/1")]
+        episodes = sorted(call("GET", f"/items?root={tv}&kind=episode&limit=100", headers=home)["items"], key=lambda e: e["index"])
+        texts = [(e["title"], call("GET", f"/items/{e['id']}", headers=home)["overview"]) for e in episodes]
+        check("a show: episodes TMDB has in Russian stay Russian, the others get their English name and description, with one more request",
+              asked_for("/3/search/tv").get("language") == "ru-RU" and (r.get("results") or [{}])[0].get("title") == "Во все тяжкие"
+              and season_asks == ["ru-RU", "en-US"] and (out.get("episodes"), out.get("from_english")) == (3, 5)
+              and texts == [("Пилот", "Уолтер узнаёт диагноз."), ("Cat's in the Bag...", "They clean up."), ("...And the Bag's in the River", "A decision.")],
+              str(season_asks) + str(out) + str(texts))
+        r = call("PUT", "/settings", {"tmdb.language": "klingon"}, headers=home)
+        check("a language that is not one is refused", r.get("http_error") == 400 and "ru-RU" in r["body"], str(r)[:200])
+        call("PUT", "/settings", {"tmdb.language": "en"}, headers=home)
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{gid}/fetch/search", headers=home)
+        fixed = (call("GET", "/settings", headers=home).get("tmdb.language"), asked_for("/3/search/movie").get("language"), r.get("language_auto"),
+                 (r.get("results") or [{}])[0].get("title"))
+        r = call("GET", f"/items/{gid}/fetch/search?language=ru", headers=home)
+        once = (asked_for("/3/search/movie").get("language"), r.get("language"), r.get("language_auto"), (r.get("results") or [{}])[0].get("title"))
+        r = call("GET", f"/items/{gid}/fetch/search?language=no%26such", headers=home)
+        check("one language can be set for everything, and another asked for one fetch",
+              fixed == ("en-US", "en-US", False, "Inside Out 2") and once == ("ru-RU", "ru-RU", False, "Головоломка 2") and r.get("http_error") == 400,
+              str(fixed) + str(once) + str(r)[:120])
+        call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
         stand_in.shutdown()
         stand_in.server_close()
         r = call("GET", f"/items/{mid}/fetch/search", headers=home)

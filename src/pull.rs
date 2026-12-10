@@ -91,7 +91,8 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
-/// Turns TMDB's `/videos` answer into a tidy list, best trailer first.
+/// Turns TMDB's `/videos` answer into a tidy list, best trailer first. Among
+/// trailers, one in the title's own language comes before any other.
 pub fn video_refs(answer: &Value, language: &str) -> Vec<VideoRef> {
     let short = language.split('-').next().unwrap_or("en");
     let mut list: Vec<VideoRef> = answer["results"]
@@ -126,10 +127,10 @@ pub fn video_refs(answer: &Value, language: &str) -> Vec<VideoRef> {
         .collect();
     list.sort_by(|a, b| {
         let lang = |v: &VideoRef| v.language.as_deref() != Some(short);
-        (kind_rank(&a.kind), !a.official, lang(a), -a.height, std::cmp::Reverse(a.published.clone())).cmp(&(
+        (kind_rank(&a.kind), lang(a), !a.official, -a.height, std::cmp::Reverse(a.published.clone())).cmp(&(
             kind_rank(&b.kind),
-            !b.official,
             lang(b),
+            !b.official,
             -b.height,
             std::cmp::Reverse(b.published.clone()),
         ))
@@ -222,6 +223,7 @@ pub struct PullManager {
 struct ItemInfo {
     kind: Kind,
     title: String,
+    path: String,
     tmdb_id: Option<i64>,
     imdb_id: Option<String>,
 }
@@ -255,9 +257,9 @@ impl PullManager {
 
     fn item(&self, id: i64) -> Result<ItemInfo> {
         let c = self.db.get()?;
-        let (kind, title, tmdb_id, imdb_id): (String, String, Option<i64>, Option<String>) = c
-            .query_row("SELECT kind, title, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let (kind, title, path, tmdb_id, imdb_id): (String, String, String, Option<i64>, Option<String>) = c
+            .query_row("SELECT kind, title, path, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?
             .ok_or_else(|| AppError::not_found("item not found"))?;
@@ -266,7 +268,7 @@ impl PullManager {
             "show" => Kind::Tv,
             _ => return Err(AppError::bad("extras and music can be pulled for movies and shows")),
         };
-        Ok(ItemInfo { kind, title, tmdb_id, imdb_id })
+        Ok(ItemInfo { kind, title, path, tmdb_id, imdb_id })
     }
 
     /// What TMDB and ThemerrDB have for this title. Remembered for ten minutes.
@@ -286,7 +288,9 @@ impl PullManager {
         if info.tmdb_id.is_none() && info.imdb_id.is_none() {
             return Err(AppError::bad("fetch the details first, so the server knows which title this is"));
         }
-        match (info.tmdb_id, Tmdb::from_settings(&self.cfg, &self.db)) {
+        // Trailers in the language the title is named in (or the one Settings fix), then English ones.
+        let language = crate::lang::for_title(&crate::lang::stored(&self.db), &info.path, &info.title).tag;
+        match (info.tmdb_id, Tmdb::from_settings(&self.cfg, &self.db).map(|t| t.in_language(&language))) {
             (Some(id), Ok(tmdb)) => match tmdb.videos(info.kind, id) {
                 Ok(answer) => out.videos = video_refs(&answer, &tmdb.lang),
                 Err(e) => out.notes.push(format!("Trailers and extras could not be listed: {}", e.message())),
@@ -622,8 +626,8 @@ mod tests {
             keys,
             [
                 "youtube:ccccccccccc",
-                "youtube:ddddddddddd",
                 "youtube:bbbbbbbbbbb",
+                "youtube:ddddddddddd",
                 "vimeo:1234567",
                 "youtube:aaaaaaaaaaa",
                 "youtube:eeeeeeeeeee"
@@ -632,7 +636,8 @@ mod tests {
         assert_eq!(list[0].published.as_deref(), Some("2010-09-30"));
         assert_eq!((list[3].extra_type, list[3].name.as_str()), ("behindthescenes", "Making of"));
         assert_eq!((list[5].extra_type, list[5].name.as_str()), ("other", "Bloopers"));
-        // In a Russian library the Russian trailer comes first.
-        assert_eq!(video_refs(&answer, "ru-RU")[0].key, "youtube:ddddddddddd");
+        // For a title in Russian its Russian trailer comes first, whoever uploaded it; then the English ones, the official one ahead.
+        let ru: Vec<String> = video_refs(&answer, "ru-RU").into_iter().take(3).map(|v| v.key).collect();
+        assert_eq!(ru, ["youtube:ddddddddddd", "youtube:ccccccccccc", "youtube:bbbbbbbbbbb"]);
     }
 }

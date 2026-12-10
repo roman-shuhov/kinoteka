@@ -1,8 +1,14 @@
 //! Opt-in metadata fetch from The Movie Database (TMDB).
 //!
-//! Nothing here runs unless a person presses "Fetch" on an item, has entered
-//! their own TMDB API key in Settings, and the server is not in offline mode.
-//! Everything fetched is stored on disk, so it keeps working without internet.
+//! Nothing here runs unless a person presses "Fetch" on an item, a TMDB key
+//! is there (their own from Settings, or one that came with this copy), and
+//! the server is not in offline mode. Everything fetched is stored on disk,
+//! so it keeps working without internet.
+//!
+//! Every request names a language. Which one is decided per title (see
+//! `crate::lang`); TMDB then answers with the title, description, poster and
+//! trailers it has in that language. What it lacks there comes back empty,
+//! not in English, so the gaps are filled from English here.
 
 use crate::config::{Config, VERSION};
 use crate::db::Db;
@@ -11,12 +17,14 @@ use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
 
+#[derive(Clone)]
 pub struct Tmdb {
     api: String,
     img: String,
     key: String,
     /// The key came with this copy, not from Settings; decides what a refusal says.
     builtin: bool,
+    /// The language of every answer, as TMDB's tag: `ru-RU`.
     pub lang: String,
     agent: ureq::Agent,
 }
@@ -52,9 +60,23 @@ impl Tmdb {
             img: cfg.tmdb_img.trim_end_matches('/').to_string(),
             key,
             builtin,
-            lang: db.setting_or("tmdb.language", "en-US"),
+            lang: crate::lang::FALLBACK.to_string(),
             agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build(),
         })
+    }
+
+    /// The same connection, answering in another language.
+    pub fn in_language(mut self, tag: &str) -> Tmdb {
+        self.lang = tag.to_string();
+        self
+    }
+
+    /// Languages for artwork and trailers: the title's own, then English, then pictures without words.
+    fn with_english(&self) -> String {
+        match self.lang.split('-').next().unwrap_or("en") {
+            "en" => "en,null".to_string(),
+            short => format!("{short},en,null"),
+        }
     }
 
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
@@ -112,10 +134,13 @@ impl Tmdb {
     }
 
     pub fn details(&self, kind: Kind, id: i64) -> Result<Value> {
-        let short = self.lang.split('-').next().unwrap_or("en");
-        let langs = format!("{short},en,null");
-        let extra =
-            if kind == Kind::Movie { "credits,images,release_dates,external_ids" } else { "credits,images,content_ratings,external_ids" };
+        let langs = self.with_english();
+        // `translations` carries the text in every language TMDB has it in: the source for filling gaps.
+        let extra = if kind == Kind::Movie {
+            "credits,images,release_dates,external_ids,translations"
+        } else {
+            "credits,images,content_ratings,external_ids,translations"
+        };
         self.get(
             &format!("/{}/{id}", kind.path()),
             &[("language", &self.lang), ("append_to_response", extra), ("include_image_language", &langs)],
@@ -124,8 +149,7 @@ impl Tmdb {
 
     /// Trailers, featurettes and other clips TMDB knows for a title (links, not files).
     pub fn videos(&self, kind: Kind, id: i64) -> Result<Value> {
-        let short = self.lang.split('-').next().unwrap_or("en");
-        let langs = format!("{short},en,null");
+        let langs = self.with_english();
         self.get(&format!("/{}/{id}/videos", kind.path()), &[("language", &self.lang), ("include_video_language", &langs)])
     }
 
@@ -149,6 +173,69 @@ impl Tmdb {
         res.into_reader().take(40 * 1024 * 1024).read_to_end(&mut buf)?;
         Ok(buf)
     }
+}
+
+/// The English text of a title, from the translations that came with its details.
+pub fn english(details: &Value) -> Option<&Value> {
+    let all = details["translations"]["translations"].as_array()?;
+    let en = |t: &&Value| t["iso_639_1"].as_str() == Some("en");
+    all.iter().find(|t| en(t) && t["iso_3166_1"].as_str() == Some("US")).or_else(|| all.iter().find(en)).map(|t| &t["data"])
+}
+
+fn text(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// "Эпизод 3", "Episode 3", "Folge 3": the name TMDB makes up for an episode nobody has named in that language.
+fn made_up_name(name: &str, number: i64) -> bool {
+    let mut words = name.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some(word), Some(n), None) => word.chars().all(char::is_alphabetic) && n.trim_start_matches('#').parse::<i64>() == Ok(number),
+        _ => false,
+    }
+}
+
+/// Whether a season's episodes lack a name or a description in the language asked for.
+pub fn season_has_gaps(season: &Value) -> bool {
+    season["episodes"].as_array().is_some_and(|eps| {
+        eps.iter().any(|e| {
+            let number = e["episode_number"].as_i64().unwrap_or(-1);
+            text(&e["overview"]).is_none() || text(&e["name"]).is_none_or(|n| made_up_name(n, number))
+        })
+    })
+}
+
+/// Fills what a season lacks in its language from the same season in English:
+/// its own description, and each episode's name and description. Returns how
+/// many pieces of text were filled in.
+pub fn fill_season_gaps(season: &mut Value, english: &Value) -> usize {
+    let mut filled = 0;
+    if text(&season["overview"]).is_none() {
+        if let Some(o) = text(&english["overview"]) {
+            season["overview"] = Value::from(o);
+            filled += 1;
+        }
+    }
+    let Some(episodes) = season["episodes"].as_array_mut() else { return filled };
+    for e in episodes {
+        let Some(number) = e["episode_number"].as_i64() else { continue };
+        let Some(en) = english["episodes"].as_array().and_then(|a| a.iter().find(|x| x["episode_number"].as_i64() == Some(number))) else {
+            continue;
+        };
+        if text(&e["overview"]).is_none() {
+            if let Some(o) = text(&en["overview"]) {
+                e["overview"] = Value::from(o);
+                filled += 1;
+            }
+        }
+        if text(&e["name"]).is_none_or(|n| made_up_name(n, number)) {
+            if let Some(n) = text(&en["name"]).filter(|n| !made_up_name(n, number)) {
+                e["name"] = Value::from(n);
+                filled += 1;
+            }
+        }
+    }
+    filled
 }
 
 pub fn valid_image_path(path: &str) -> bool {
@@ -195,6 +282,46 @@ mod tests {
         assert!(!valid_image_path("http://evil/x.jpg"));
         assert!(!valid_image_path("/x.exe"));
         assert!(!valid_image_path("/x.jpg?y=1"));
+    }
+
+    #[test]
+    fn english_fills_what_a_language_lacks() {
+        let d = json!({ "overview": "", "translations": { "translations": [
+            { "iso_639_1": "en", "iso_3166_1": "GB", "data": { "overview": "British." } },
+            { "iso_639_1": "ru", "iso_3166_1": "RU", "data": { "overview": "" } },
+            { "iso_639_1": "en", "iso_3166_1": "US", "data": { "overview": "American." } }
+        ]}});
+        assert_eq!(english(&d).and_then(|e| e["overview"].as_str()), Some("American."));
+        assert!(english(&json!({})).is_none());
+
+        assert!(made_up_name("Эпизод 3", 3) && made_up_name("Episode 3", 3) && made_up_name("Folge 3", 3) && made_up_name("Серия #3", 3));
+        assert!(
+            !made_up_name("Эпизод 3", 4) && !made_up_name("Пилот", 1) && !made_up_name("Глава 1: Мандалорец", 1) && !made_up_name("33", 33)
+        );
+
+        let mut ru = json!({ "overview": "", "episodes": [
+            { "episode_number": 1, "name": "Пилот", "overview": "Уолтер узнаёт диагноз." },
+            { "episode_number": 2, "name": "Эпизод 2", "overview": "" },
+            { "episode_number": 3, "name": "", "overview": "Своё описание." },
+            { "episode_number": 4, "name": "Эпизод 4", "overview": "" }
+        ]});
+        let en = json!({ "overview": "The first season.", "episodes": [
+            { "episode_number": 1, "name": "Pilot", "overview": "Walter learns." },
+            { "episode_number": 2, "name": "Cat's in the Bag...", "overview": "They clean up." },
+            { "episode_number": 3, "name": "...And the Bag's in the River", "overview": "A decision." },
+            { "episode_number": 4, "name": "Episode 4", "overview": "" }
+        ]});
+        assert!(season_has_gaps(&ru));
+        assert_eq!(fill_season_gaps(&mut ru, &en), 4);
+        assert_eq!(ru["overview"], "The first season.");
+        let eps = ru["episodes"].as_array().unwrap();
+        // What was there in Russian stays.
+        assert_eq!((eps[0]["name"].as_str(), eps[0]["overview"].as_str()), (Some("Пилот"), Some("Уолтер узнаёт диагноз.")));
+        assert_eq!((eps[1]["name"].as_str(), eps[1]["overview"].as_str()), (Some("Cat's in the Bag..."), Some("They clean up.")));
+        assert_eq!((eps[2]["name"].as_str(), eps[2]["overview"].as_str()), (Some("...And the Bag's in the River"), Some("Своё описание.")));
+        // English has nothing better either: the made-up name stays as it came.
+        assert_eq!((eps[3]["name"].as_str(), eps[3]["overview"].as_str()), (Some("Эпизод 4"), Some("")));
+        assert!(!season_has_gaps(&json!({ "episodes": [{ "episode_number": 1, "name": "Пилот", "overview": "Есть." }] })));
     }
 
     #[test]

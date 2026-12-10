@@ -76,7 +76,7 @@ Events for one plugin are delivered one at a time, in the order they happened.
 |---|---|---|
 | `server.started` | The server is up | `version` |
 | `library.scan.started` | A scan begins | `library` |
-| `library.scan.finished` | A scan ends | `library`, `first_scan`, `added`, `removed`, `updated`, `missing_folders` |
+| `library.scan.finished` | A scan ends | `library`, `first_scan`, `added`, `removed`, `updated`, `missing_folders`, `empty_folders`, `unreadable_folders` (how many), `odd_names` (how many files and folders were left out because their names are not UTF-8) |
 | `item.added`, `item.removed` | A movie, show, episode, photo or video appears or disappears (not sent during a library's very first scan) | `item`, `library` |
 | `item.updated` | Details were edited or fetched, or an extra or theme was pulled or removed | `item`, `library` |
 | `playback.started`, `.paused`, `.resumed`, `.stopped` | A client plays something | `item`, `library`, `position`, `duration` |

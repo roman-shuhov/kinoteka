@@ -254,12 +254,20 @@ function deviceSection() {
           onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? 'Theme music on' : 'Theme music off'); } })))));
 }
 
+export const LANGUAGE_HINT = 'Automatic gives each title the language its file is named in: Russian for a name in Cyrillic, English for one in Latin letters. Whatever TMDB lacks in a language is filled in from English.';
+
+/** The language of fetched details: "auto", or one language for every title. */
+export function languageSelect(languages, current, attrs = {}) {
+  return h('select', attrs, h('option', { value: 'auto', selected: !current || current === 'auto' }, 'Automatic'),
+    (languages || []).map((l) => h('option', { value: l.tag, selected: current === l.tag }, l.name)));
+}
+
 function fetchSection(ctx, settings, info) {
   const key = h('input', { type: 'password', placeholder: settings['tmdb.api_key_set'] ? 'A key is saved — type to replace it'
     : settings['tmdb.builtin_key'] ? 'Your own key, if you prefer it' : 'TMDB API key or read access token', autocomplete: 'off' });
-  const lang = h('input', { type: 'text', value: settings['tmdb.language'] || 'en-US', placeholder: 'en-US', style: { maxWidth: '9rem' } });
+  const lang = languageSelect(settings['tmdb.languages'], settings['tmdb.language']);
   const save = h('button', { class: 'btn', type: 'button', onclick: () => run(save, async () => {
-    const body = { 'tmdb.language': lang.value.trim() || 'en-US' };
+    const body = { 'tmdb.language': lang.value };
     if (key.value.trim()) body['tmdb.api_key'] = key.value.trim();
     await api.put('/settings', body);
     toast('Saved changes');
@@ -274,7 +282,7 @@ function fetchSection(ctx, settings, info) {
           : 'Fetch button is available, with the TMDB key that came with this copy'),
     h('p', { class: `status ${info.tools.ytdlp ? 'on' : ''}`, style: { marginBottom: '.9rem', display: 'flex' } }, h('span', { class: 'dot' }),
       info.tools.ytdlp ? `Trailers and theme music can be pulled (yt-dlp ${info.tools.ytdlp})` : 'Trailers and theme music need yt-dlp on the server; it was not found'),
-    h('div', { class: 'cols' }, field('TMDB key', key), field('Language', lang, 'For example en-US or ru-RU')),
+    h('div', { class: 'cols' }, field('TMDB key', key), field('Language', lang, LANGUAGE_HINT)),
     h('div', { class: 'btn-row' }, save,
       settings['tmdb.api_key_set'] ? h('button', { class: 'btn quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
         await api.put('/settings', { 'tmdb.api_key': '' });

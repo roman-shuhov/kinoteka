@@ -21,12 +21,35 @@ pub fn kind_label(kind: &str) -> &'static str {
 pub fn kind_for_name(name: &str) -> Option<&'static str> {
     let n: String = name.trim().to_lowercase().chars().map(|c| if matches!(c, '_' | '-' | '.') { ' ' } else { c }).collect();
     Some(match n.as_str() {
-        "movies" | "movie" | "films" | "film" | "cinema" | "кино" | "фильмы" => "movies",
-        "shows" | "tv" | "tv shows" | "tvshows" | "series" | "tv series" | "serials" | "сериалы" => "shows",
-        "photos" | "photo" | "pictures" | "images" | "фото" | "фотографии" => "photos",
-        "home videos" | "homevideos" | "home video" | "homevideo" | "home movies" | "family videos" | "camera" | "домашнее видео" => {
-            "homevideos"
+        "movies" | "movie" | "films" | "film" | "cinema" | "кино" | "фильмы" | "фильм" | "мультфильмы" | "мультики" => {
+            "movies"
         }
+        "shows"
+        | "tv"
+        | "tv shows"
+        | "tvshows"
+        | "series"
+        | "tv series"
+        | "serials"
+        | "сериалы"
+        | "сериал"
+        | "мультсериалы"
+        | "тв"
+        | "тв шоу"
+        | "телешоу"
+        | "шоу"
+        | "передачи" => "shows",
+        "photos" | "photo" | "pictures" | "images" | "фото" | "фотографии" | "фотки" | "фотоархив" => "photos",
+        "home videos"
+        | "homevideos"
+        | "home video"
+        | "homevideo"
+        | "home movies"
+        | "family videos"
+        | "camera"
+        | "домашнее видео"
+        | "семейное видео"
+        | "семейный архив" => "homevideos",
         _ => return None,
     })
 }
@@ -114,7 +137,9 @@ fn kind_for_contents(dir: &Path, unsure: &'static str) -> &'static str {
                     && w[3] == b'e'
                     && w[4].is_ascii_digit()
                     && w[5].is_ascii_digit()
-            }) {
+            }) || crate::scan::names::parse_episode(&stem, false).is_some()
+            {
+                // …or "2 сезон 5 серия", "Сезон 2. Серия 5", "1x05".
                 episodes += 1;
             }
             if is_camera_name(&stem) {
@@ -127,7 +152,8 @@ fn kind_for_contents(dir: &Path, unsure: &'static str) -> &'static str {
                     dated += 1;
                 }
             }
-        } else if entry.file_type().is_dir() && (name.starts_with("season ") || name.starts_with("сезон ")) {
+        } else if entry.file_type().is_dir() && crate::scan::names::parse_season_dir(&name).is_some() {
+            // "Season 2", "Сезон 2", "2 сезон".
             episodes += 1;
         }
     }
@@ -314,7 +340,9 @@ pub fn state(cfg: &Config, db: &crate::db::Db) -> Result<Value> {
         "tmdb": {
             "own_key": db.setting("tmdb.api_key").is_some_and(|k| !k.trim().is_empty()),
             "builtin_key": cfg.tmdb_key.is_some(),
-            "language": db.setting_or("tmdb.language", "en-US"),
+            // "auto": each title in the language it is named in. Or one language for all, as a tag.
+            "language": crate::lang::stored(db),
+            "languages": crate::lang::choices_json(&crate::lang::stored(db)),
             "offline": cfg.offline,
         },
         "access": { "outside": modes.outside_str(), "home": modes.home_str(), "accounts": users, "min_password": crate::auth::MIN_PASSWORD },

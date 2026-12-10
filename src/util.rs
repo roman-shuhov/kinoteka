@@ -47,23 +47,69 @@ pub fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
     Ok(buf)
 }
 
+/// Text in Unicode's composed form (NFC). Names made on a Mac arrive taken
+/// apart: "й" as "и" and a separate breve, "ё" as "е" and two dots. Left like
+/// that, typing "й" would not find them, and neither would TMDB.
+pub fn nfc(text: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text).into_owned()
+}
+
+/// Lower-case text as searching and ordering see it: "ё" is "е", and Latin
+/// letters lose their accents ("Amélie" is found by "amelie" and stands with
+/// the other titles in A, not after Z). `for_order` also puts the Cyrillic
+/// letters Unicode keeps apart from the rest ("і", "ї", "є", "ґ", "ў") where
+/// their alphabets have them, near enough.
+fn fold(lower: &str, for_order: bool) -> String {
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.chars() {
+        match c {
+            'ё' => out.push('е'),
+            'є' if for_order => out.push('е'),
+            'і' | 'ї' if for_order => out.push('и'),
+            'ґ' if for_order => out.push('г'),
+            'ў' if for_order => out.push('у'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'đ' | 'ð' => out.push('d'),
+            'ı' => out.push('i'),
+            // What is left of a letter that lower-casing took apart.
+            '\u{0300}'..='\u{036F}' => {}
+            '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}' => {
+                let apart = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+                out.extend(apart.normalize(c.encode_utf8(&mut [0; 4])).chars().filter(|m| !('\u{0300}'..='\u{036F}').contains(m)));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Lower-cased title with a leading article removed, for alphabetical order.
 pub fn sort_key(title: &str) -> String {
-    let lower = title.trim().to_lowercase();
+    let lower = nfc(title.trim()).to_lowercase();
     let trimmed = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
     for article in ["the ", "a ", "an "] {
         if let Some(rest) = trimmed.strip_prefix(article) {
             if !rest.trim().is_empty() {
-                return rest.trim().to_string();
+                return fold(rest.trim(), true);
             }
         }
     }
-    trimmed.to_string()
+    fold(trimmed, true)
+}
+
+/// A sort key made by an earlier version, brought to today's rules. The
+/// article is already gone from it, and must not be looked for again.
+pub fn sort_key_again(key: &str) -> String {
+    fold(&nfc(key).to_lowercase(), true)
 }
 
 /// Case-folded text used for substring search (SQLite only folds ASCII).
 pub fn search_key(parts: &[Option<&str>]) -> String {
-    parts.iter().flatten().map(|p| p.to_lowercase().replace('ё', "е")).collect::<Vec<_>>().join(" ")
+    parts.iter().flatten().map(|p| fold(&nfc(p).to_lowercase(), false)).collect::<Vec<_>>().join(" ")
 }
 
 /// Letters and digits only, lower-cased; used to compare titles loosely.
@@ -145,9 +191,33 @@ mod tests {
         assert_eq!(sort_key("The Matrix"), "matrix");
         assert_eq!(sort_key("A Quiet Place"), "quiet place");
         assert_eq!(sort_key("An Education"), "education");
-        assert_eq!(sort_key("Amélie"), "amélie");
+        assert_eq!(sort_key("Amélie"), "amelie");
         assert_eq!(sort_key("Брат 2"), "брат 2");
         assert_eq!(sort_key("The"), "the");
+    }
+
+    #[test]
+    fn keys_for_names_that_are_not_english() {
+        // "Ё" stands with "Е", not after "Я" where Unicode has it; the same for the letters of Ukrainian and Belarusian.
+        let mut titles = vec!["Яма", "Ёлки", "Жара", "Елена", "Їжак", "Іван Васильевич", "Йога", "Ґудзик", "Гараж"];
+        titles.sort_by_key(|t| sort_key(t));
+        assert_eq!(titles, vec!["Гараж", "Ґудзик", "Елена", "Ёлки", "Жара", "Іван Васильевич", "Їжак", "Йога", "Яма"]);
+        let mut latin = vec!["Zebra", "Élan", "Über", "Amélie", "Øresund", "Łódź"];
+        latin.sort_by_key(|t| sort_key(t));
+        assert_eq!(latin, vec!["Amélie", "Élan", "Łódź", "Øresund", "Über", "Zebra"]);
+        assert_eq!(sort_key_again("ёлки"), "елки");
+        assert_eq!(sort_key_again("an education"), "an education");
+
+        // A name taken apart the way macOS stores it is the same name.
+        let apart = "Те\u{0308}мныи\u{0306} рыцарь";
+        assert_ne!(apart, "Тёмный рыцарь");
+        assert_eq!(nfc(apart), "Тёмный рыцарь");
+        assert_eq!(search_key(&[Some(apart)]), "темный рыцарь");
+        assert_eq!(search_key(&[Some("ТЁМНЫЙ рыцарь"), Some("The Dark Knight")]), "темный рыцарь the dark knight");
+        assert_eq!(search_key(&[Some("Amélie"), None]), "amelie");
+        assert_eq!(search_key(&[Some("Straße İstanbul")]), "strasse istanbul");
+        // "й" is a letter of its own and stays one.
+        assert_eq!(search_key(&[Some("Зелёный Йод")]), "зеленый йод");
     }
 
     #[test]

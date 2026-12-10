@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { h, run } from './ui.js';
 import { who, loadWho } from './auth.js';
-import { pickFolder, HOME_TEXT, OUTSIDE_TEXT } from './settings.js';
+import { pickFolder, languageSelect, LANGUAGE_HINT, HOME_TEXT, OUTSIDE_TEXT } from './settings.js';
 
 const KINDS = { movies: 'Movies', shows: 'TV shows', photos: 'Photos', homevideos: 'Home videos' };
 // What one library holds, for "18 movies": [one, many].
@@ -104,12 +104,12 @@ export async function setupWizard({ onDone }) {
   // ── 2. Details from the internet ───────────────────────────────────────
   function detailsStep() {
     const key = h('input', { type: 'password', autocomplete: 'off', value: details.key, placeholder: 'TMDB API key or read access token', oninput: (e) => { details.key = e.target.value; } });
-    const language = h('input', { type: 'text', value: details.language, placeholder: 'en-US', style: { maxWidth: '9rem' }, oninput: (e) => { details.language = e.target.value; } });
+    const language = languageSelect(d.tmdb.languages, details.language, { onchange: (e) => { details.language = e.target.value; } });
     const keyField = field('TMDB key', key, 'From themoviedb.org: your account’s settings, then API. Leave it empty to decide later.');
     const next = h('button', { class: 'btn primary', type: 'button', onclick: () => run(next, async () => {
       const body = {};
       if (details.key.trim()) body['tmdb.api_key'] = details.key.trim();
-      if ((details.language.trim() || 'en-US') !== d.tmdb.language) body['tmdb.language'] = details.language.trim() || 'en-US';
+      if (details.language !== d.tmdb.language) body['tmdb.language'] = details.language;
       if (Object.keys(body).length) await api.put('/settings', body);
       accessStep();
     }) }, 'Continue');
@@ -120,7 +120,7 @@ export async function setupWizard({ onDone }) {
           : d.tmdb.builtin_key ? [h('p', { class: 'status on', style: { marginBottom: '1rem' } }, h('span', { class: 'dot' }), 'This copy comes with a TMDB key, so the Fetch button works as it is.'),
             h('details', { class: 'fine', style: { marginTop: 0 } }, h('summary', {}, 'Use my own key instead'), keyField)]
             : keyField,
-      d.tmdb.offline ? null : field('Language', language, 'For titles and descriptions, for example en-US or ru-RU.')),
+      d.tmdb.offline ? null : field('Language', language, LANGUAGE_HINT)),
     [next, h('button', { class: 'btn', type: 'button', onclick: foldersStep }, 'Back'), skip()]);
   }
 

@@ -155,7 +155,23 @@ Photos/                               every folder is an album; the timeline use
 Home videos/                          every folder is an album; dates come from the recordings
 ```
 
-Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `Солярис.1972`, `1x07`, `2 сезон 5 серия` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
+Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `1x07` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
+
+### Names that are not in English
+
+Names in any alphabet work; Russian ones are read the way they are usually written:
+
+```
+Головоломка 2_2024_BDRip-AVC.mkv                              Головоломка 2, 2024
+Иван Васильевич меняет профессию 1973г HDRip.avi              the year as "1973г", "1973 г.", "(1973 год)"
+Побег из Шоушенка (The Shawshank Redemption) 1994.mkv         the second title is kept as the original title, and search finds both
+Кухня/Сезон 2/Кухня. Сезон 2. Серия 5.mkv                     also "2 сезон 5 серия", "5 серия", "3-я серия", "1-й сезон", "Спецвыпуски"
+Брат 2 (2000)/Субтитры/   Трейлеры/   Бонусы/   Саундтрек/    folders of subtitles, extras and music under their Russian names
+```
+
+- Search does not care about case, about "ё" and "е", or about accents ("amelie" finds "Amélie"), and titles stand in alphabetical order with "Ё" next to "Е". Names a Mac stored with letters and their marks apart ("й" as "и" and a breve) are read as the same names.
+- A subtitle file that does not name its language (`Брат 2.srt`) gets one from its text when the alphabet tells it, or when it is English. Audio and subtitle tracks inside a file carry the languages the file gives them.
+- A file or folder whose name is not UTF-8 text (bytes of Windows-1251 or KOI8-R that an old FTP or Windows client left as they were) is left out, and the library says how many and which one comes first. Rename them to bring them in.
 
 Kinoteka only reads your media folders. It never renames, moves or deletes media. Its own data (database, uploaded and fetched artwork, pulled extras and music, cache, plugins) lives in the data folder.
 
@@ -170,6 +186,10 @@ For every play request the client says what it can decode. If the file fits, it 
 ## Fetching details (optional)
 
 If a title has no description or artwork, **More → Fetch details from TMDB** on its page looks it up on [The Movie Database](https://www.themoviedb.org/) and saves text, artwork and cast photos into the data folder. Hand-edited fields are never overwritten; fetched fields survive rescans.
+
+**The language follows the title.** With the language left on *Automatic* (Settings, or the setup wizard), each title is fetched in the language its file or folder is named in: `Головоломка 2_2024_BDRip-AVC.mkv` gets its Russian title, description, genres, poster and logo, with "Inside Out 2" kept as the original title; `Inside.Out.2.2024.mkv` gets the English ones. The alphabet is what tells: Cyrillic means Russian unless letters only Ukrainian, Belarusian, Serbian, Macedonian or Kazakh have are in the name, and Greek, Hebrew, Arabic, Georgian, Armenian, Thai, Hindi, Japanese, Korean and Chinese names are recognised the same way. A name in Latin letters could be any of a hundred languages, so it means English. To have everything in one language whatever the files are called, choose that language instead of *Automatic*; the Fetch window also shows the language it is about to use and lets you change it for that one fetch.
+
+TMDB leaves empty what nobody has written in a language. Where that is a description, or the name or description of an episode, the English one is used, so a show with two episodes translated out of ten still gets all ten. Names of people stay as TMDB has them.
 
 Fetching needs a TMDB key. The server uses the first of these that exists:
 
@@ -187,7 +207,7 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 After a fetch, or any time from **More → Pull extras and music**, the server lists what exists for the title:
 
-- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them. The official trailer is ticked for you; tick whatever else you want.
+- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them, in the title's language and in English. A trailer in the title's language comes first and is ticked for you; tick whatever else you want.
 - **Theme music** from [ThemerrDB](https://github.com/Themerr/ThemerrDB), an open, community-kept database on GitHub that maps titles to a theme song.
 
 **Pull selected** downloads the ticked items one after another and shows progress. Videos are saved as H.264/AAC MP4 (up to 1080p) so they play everywhere without converting; music is saved as AAC. Everything lands in `<data>/metadata/items/<id>/`, appears on the title's page under **Extras** and **Music**, survives rescans, and can be removed again from the same window. Your media folders are not written to.
@@ -317,7 +337,7 @@ Limits worth knowing:
 ```sh
 cargo test                                   # unit tests
 scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
-python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, setup, updates
+python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, names and languages, setup, updates
 python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 ```
 
@@ -327,11 +347,11 @@ In debug builds the web client is read from `web/` at run time, so UI changes ne
 
 ## Status
 
-Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, and the published container image. 0.2 added access control, theme music and pulling extras.
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, and details fetched in the language each title is named in. 0.2 added access control, theme music and pulling extras.
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language is checked against a stand-in written from TMDB's documentation, not against TMDB itself. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

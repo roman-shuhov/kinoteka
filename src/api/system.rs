@@ -93,6 +93,12 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "update.repo" => {
                     m.insert(key.to_string(), json!(app.updater.repo()));
                 }
+                "tmdb.language" => {
+                    // "auto", or one language for every title; and what a client may offer to choose from.
+                    let stored = crate::lang::stored(&app.db);
+                    m.insert("tmdb.languages".into(), json!(crate::lang::choices_json(&stored)));
+                    m.insert(key.to_string(), json!(stored));
+                }
                 _ => {
                     m.insert(key.to_string(), json!(value));
                 }
@@ -140,6 +146,11 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                 (_, Value::Number(n)) => n.to_string(),
                 (_, Value::Null) => String::new(),
                 _ => return Err(AppError::bad(format!("setting \"{key}\" has the wrong type"))),
+            };
+            let text = match key.as_str() {
+                "tmdb.language" => crate::lang::setting(&text)
+                    .ok_or_else(|| AppError::bad("the language must be \"auto\" or a tag such as \"ru\" or \"ru-RU\""))?,
+                _ => text,
             };
             app.db.set_setting(key, &text)?;
         }

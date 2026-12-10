@@ -146,7 +146,7 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 | `PUT /images/{id}/select`, `DELETE /images/{id}` | Choose which artwork is shown / remove uploaded or fetched artwork |
 | `POST /collections` `{name, overview}`, `PUT`/`DELETE /collections/{id}` | Manage collections |
 | `POST /collections/{id}/items` `{item_id}`, `DELETE /collections/{id}/items/{item}` | Add / remove a title |
-| `GET /items/{id}/fetch/search?q=&year=`, `POST /items/{id}/fetch` `{tmdb_id}` | The opt-in TMDB fetch |
+| `GET /items/{id}/fetch/search?q=&year=&language=`, `POST /items/{id}/fetch` `{tmdb_id, language?}` | The opt-in TMDB fetch. Without `q` the title is looked up by its own name, then by its original title and by the name its file has. The search answers `query` (the name that found something), `year`, `results`, and the language in use: `language` (a tag such as `ru-RU`), `language_name`, `language_auto` (the title's own name decided it) and `languages` (`tag`, `name`) to choose from. `language` in the request sets one for this fetch only; otherwise the `tmdb.language` setting decides. The fetch answers `title`, `language`, `from_english` (pieces of text TMDB lacked in that language and that were taken in English), `images`, `people`, `episodes`, `warnings` |
 | `GET /items/{id}/pull` (`?refresh=1`) | What can be pulled for a movie or show: `videos` (`key`, `name`, `kind`, `extra_type`, `official`, `height`, `language`, `published`, `have`, `suggested`), `theme` (`key`, `have`) or `null`, `notes`, `downloader` (yt-dlp's version, or `null` when it is not installed) and this title's `jobs` |
 | `POST /items/{id}/pull` `{videos: [key…], theme: bool}` | Queue downloads of listed videos and/or the theme; answers `{queued: [job…]}` |
 | `GET /pulls` (`?item=`) | Download jobs: `id`, `item_id`, `what` (`video`, `theme`), `key`, `name`, `state` (`queued`, `running`, `done`, `failed`), `percent`, `error` |
@@ -164,12 +164,12 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
  "libraries": [],
  "suggestions": [{"path": "/srv/media/Movies", "kind": "movies", "entries": 19}],
  "kinds": [{"kind": "movies", "label": "Movies"}, {"kind": "shows", "label": "TV shows"}, {"kind": "photos", "label": "Photos"}, {"kind": "homevideos", "label": "Home videos"}],
- "tmdb": {"own_key": false, "builtin_key": true, "language": "en-US", "offline": false},
+ "tmdb": {"own_key": false, "builtin_key": true, "language": "auto", "languages": [{"tag": "ru-RU", "name": "Russian"}], "offline": false},
  "access": {"outside": "off", "home": "open", "accounts": 0, "min_password": 10},
  "runs_as": "kinoteka", "container": false}
 ```
 
-`suggestions` are media folders found in the usual places that are not in a library yet; `kind` is a guess from the folder's name (in a container, from its contents too) and `entries` is how many things are directly inside. `address` is where other devices at home reach the server. `tmdb.builtin_key` says a key came with this copy; no key is ever part of an answer. `runs_as` and `container` help explain a folder the server cannot see.
+`suggestions` are media folders found in the usual places that are not in a library yet; `kind` is a guess from the folder's name (in a container, from its contents too) and `entries` is how many things are directly inside. `address` is where other devices at home reach the server. `tmdb.builtin_key` says a key came with this copy; no key is ever part of an answer. `tmdb.language` is the `tmdb.language` setting and `tmdb.languages` the languages to offer for it. `runs_as` and `container` help explain a folder the server cannot see.
 
 `POST /setup/finish` records that setup was finished or skipped, so `setup_needed` stays false even with no library. A wizard that tightens the access switches should create the admin account, sign in, call this, and only then `PUT /access`: once sign-in is required, an anonymous client can no longer change anything.
 
@@ -181,7 +181,7 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
 | `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `signin`; `home`: `open`, `watch`, `signin`), the caller's address and zone, and the ranges, gateway and trusted proxies in effect |
 | `GET /users`, `POST /users` `{name, password, role}` | Accounts (`role`: `admin`, `viewer`; the first account is always an admin) |
 | `PUT /users/{id}` `{name?, password?, role?}`, `DELETE /users/{id}` | Change or remove an account. A new password signs it out everywhere |
-| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy) |
+| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy). `tmdb.language` is `auto` (each title in the language its file is named in; the default) or one language for everything, as a tag such as `ru` or `pt-BR`, stored in TMDB's form (`ru-RU`); `GET` adds `tmdb.languages`, the ones a client can offer by name |
 | `GET /plugins`, `PUT /plugins/{id}/enabled` | Installed plugins, recent runs; switch one on or off |
 | `GET /sessions` | Running conversions |
 | `GET /update`, `POST /update/check`, `POST /update/apply`, `POST /update/upload` | Update status, check GitHub, install the latest, install an uploaded bundle |

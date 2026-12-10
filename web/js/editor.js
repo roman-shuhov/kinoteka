@@ -138,10 +138,20 @@ export function fetchDetails(item) {
     const list = h('div', { class: 'pick-list' }, h('p', { class: 'hint' }, 'Searching…'));
     const q = h('input', { type: 'search', value: item.title, 'aria-label': 'Title to search for' });
     const year = h('input', { type: 'number', value: item.year || '', placeholder: 'Year', style: { maxWidth: '7rem' }, 'aria-label': 'Year' });
+    // The language comes from the title's name or from Settings; choosing one here holds for this fetch only.
+    let language = '';
+    let typed = false;
+    const languages = h('select', { 'aria-label': 'Language of the details', onchange: (e) => { language = e.target.value; search(typed); } });
+    const languageNote = h('span', {});
+    const languageRow = h('p', { class: 'hint fetch-language', hidden: true }, 'Details in', languages, languageNote);
     async function search(custom) {
+      typed = custom;
       list.replaceChildren(h('p', { class: 'hint' }, 'Searching…'));
       try {
-        const res = await api.get(`/items/${item.id}/fetch/search${custom ? api.query({ q: q.value, year: year.value }) : ''}`);
+        const res = await api.get(`/items/${item.id}/fetch/search${api.query(custom ? { q: q.value, year: year.value, language } : { language })}`);
+        languages.replaceChildren(...res.languages.map((l) => h('option', { value: l.tag, selected: l.tag === res.language }, l.name)));
+        languageNote.textContent = res.language_auto ? 'going by the name of this title' : '';
+        languageRow.hidden = false;
         if (!res.results.length) {
           list.replaceChildren(h('p', { class: 'note' }, 'Nothing matched. Try a different title, or leave the year empty.'));
           return;
@@ -150,7 +160,7 @@ export function fetchDetails(item) {
           class: 'pick', type: 'button',
           onclick: (e) => run(e.currentTarget, async () => {
             list.replaceChildren(h('p', { class: 'hint' }, `Downloading details and artwork for “${c.title}”…`));
-            const out = await api.post(`/items/${item.id}/fetch`, { tmdb_id: c.tmdb_id });
+            const out = await api.post(`/items/${item.id}/fetch`, language ? { tmdb_id: c.tmdb_id, language } : { tmdb_id: c.tmdb_id });
             toast(`Fetched “${out.title}”`);
             close(true);
           }),
@@ -171,6 +181,7 @@ export function fetchDetails(item) {
         h('p', { class: 'lede', style: { margin: '0 0 1rem' } }, 'This looks the title up on The Movie Database and saves the text, artwork and cast on this server. Nothing is sent unless you search here.'),
         h('form', { class: 'btn-row', style: { marginBottom: '1rem', flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); search(true); } },
           q, year, h('button', { class: 'btn', type: 'submit' }, 'Search')),
+        languageRow,
         list),
     };
   }, { large: true });

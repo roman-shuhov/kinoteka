@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -163,6 +163,24 @@ CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
 ALTER TABLE files ADD COLUMN origin TEXT;   -- e.g. youtube:<id> for a pulled trailer
 "#;
 
+/// Version 3 adds no tables. Titles are found and put in order by keys kept
+/// next to them, and the way those keys are made changed: accents and "ё" no
+/// longer stand in the way, and names a Mac stored letter-by-part are whole.
+/// Every key is made again, once.
+fn rekey_titles(tx: &Connection) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String, Option<String>, String)> = {
+        let mut stmt = tx.prepare("SELECT id, title, original_title, sort_title FROM items")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut update = tx.prepare("UPDATE items SET search=?1, sort_title=?2 WHERE id=?3")?;
+    for (id, title, original, sort) in rows {
+        let search = crate::util::search_key(&[Some(&title), original.as_deref()]);
+        update.execute(params![search, crate::util::sort_key_again(&sort), id])?;
+    }
+    Ok(())
+}
+
 pub struct Db {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
@@ -229,6 +247,9 @@ impl Db {
                     if version <= step as i64 {
                         tx.execute_batch(sql)?;
                     }
+                }
+                if (1..3).contains(&version) {
+                    rekey_titles(&tx)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;
@@ -304,6 +325,53 @@ mod tests {
         db.set_setting("server.name", "Living room").unwrap();
         drop(db);
         assert_eq!(Db::open(&path).unwrap().setting("server.name").as_deref(), Some("Living room"));
+    }
+
+    #[test]
+    fn an_older_database_gets_its_title_keys_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        // A database as version 2 left it, with keys made the old way.
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(SCHEMA_V2).unwrap();
+        old.execute_batch("PRAGMA user_version = 2").unwrap();
+        old.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0)", []).unwrap();
+        let apart = "Те\u{0308}мныи\u{0306} рыцарь";
+        for (n, (title, original, sort, search)) in [
+            ("Ёлки", None, "ёлки", "елки"),
+            (apart, Some("The Dark Knight"), "те\u{0308}мныи\u{0306} рыцарь", "те\u{0308}мныи\u{0306} рыцарь the dark knight"),
+            ("An Education", None, "education", "an education"),
+            ("Amélie", None, "amélie", "amélie"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            old.execute(
+                "INSERT INTO items(library_id, kind, path, title, original_title, sort_title, search, added_at, updated_at)
+                 VALUES(1, 'movie', ?1, ?2, ?3, ?4, ?5, 0, 0)",
+                params![format!("/m/{n}"), title, original, sort, search],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let db = Db::open(&path).unwrap();
+        let c = db.get().unwrap();
+        let keys: Vec<(String, String)> = c
+            .prepare("SELECT sort_title, search FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        let expect =
+            [("елки", "елки"), ("темный рыцарь", "темный рыцарь the dark knight"), ("education", "an education"), ("amelie", "amelie")];
+        assert_eq!(keys, expect.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        // Opened again, nothing is done twice.
+        drop(c);
+        drop(db);
+        assert!(Db::open(&path).is_ok());
     }
 
     #[test]

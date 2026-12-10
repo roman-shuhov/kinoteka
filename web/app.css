@@ -295,6 +295,10 @@ dialog .d-body { padding: .4rem 1.25rem 1rem; overflow: auto; }
 dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .6rem; padding: .8rem 1.25rem 1rem; border-top: 1px solid var(--line); }
 dialog footer .left { margin-right: auto; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 1rem; }
+.fetch-language { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .7rem; margin: -.2rem 0 .9rem; color: var(--ink-2); }
+.fetch-language[hidden] { display: none; }
+.fetch-language select { width: auto; min-height: 2.3rem; padding-top: .3rem; padding-bottom: .3rem; }
+.fetch-language span { color: var(--ink-3); }
 .pick-list { display: grid; gap: .25rem; }
 .pick { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); gap: .9rem; align-items: start; text-align: left; padding: .6rem; border-radius: 10px; background: none; border: 1px solid transparent; width: 100%; }
 .pick:hover { background: var(--raise); border-color: var(--line); }
