@@ -387,6 +387,28 @@ def main():
         check("…while existing sessions keep working", call("PUT", "/access", {"home": "open", "outside": "off"}, headers=owner).get("ok") is True)
         check("turning outside access off shuts out even signed-in sessions", call("GET", "/home", headers=owner).get("http_error") == 403 and get("/home").get("http_error") is None)
 
+        print("Right after a start")
+        server.terminate()
+        server.wait(timeout=10)
+        # An ffmpeg whose first answer takes two seconds, as on a cold or busy machine.
+        slow = os.path.join(tmp, "slow-ffmpeg")
+        with open(slow, "w") as f:
+            f.write('#!/bin/sh\ncase "$1" in -version) sleep 2 ;; esac\nexec ffmpeg "$@"\n')
+        os.chmod(slow, 0o755)
+        server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline", "--ffmpeg", slow], stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            try:
+                if get("/ping").get("product") == "kinoteka":
+                    break
+            except Exception:
+                time.sleep(0.1)
+        t = time.time()
+        p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB})
+        waited = time.time() - t
+        check("a film asked for while ffmpeg is still being looked at waits for the answer, and plays", p.get("method") == "hls" and waited > 0.5, f"{str(p)[:160]} after {waited:.1f}s")
+        if p.get("session"):
+            call("DELETE", f"/hls/{p['session']}")
+
         print("Pulling extras and music (second server, local stand-ins)")
         server.terminate()
         server.wait(timeout=10)

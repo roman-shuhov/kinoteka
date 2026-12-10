@@ -38,6 +38,8 @@ pub struct App {
     pub images: Images,
     pub hls: Arc<HlsManager>,
     pub tools: RwLock<Tools>,
+    /// Set once the start-up look at ffmpeg has finished; until then `tools` says nothing yet.
+    pub tools_probed: std::sync::atomic::AtomicBool,
     pub updater: Updater,
     /// Downloads of extras and theme music.
     pub pull: Arc<crate::pull::PullManager>,
@@ -48,6 +50,22 @@ pub struct App {
     /// Signalled when the process should restart itself (after an update).
     pub restart: tokio::sync::Notify,
     pub started_at: i64,
+}
+
+impl App {
+    /// What ffmpeg on this machine can do. Right after a start the look at it
+    /// may still be running (a cold disk, a busy machine, a hardware test
+    /// encode); a request that depends on the answer waits for it, for a
+    /// bounded time, instead of concluding that nothing can be transcoded.
+    pub async fn probed_tools(&self) -> Tools {
+        for _ in 0..300 {
+            if self.tools_probed.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        self.tools.read().unwrap().clone()
+    }
 }
 
 pub type AppState = Arc<App>;

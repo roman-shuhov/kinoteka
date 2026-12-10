@@ -460,6 +460,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         updater: update::Updater::new(cfg.clone(), db.clone()),
         pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),
         tools: RwLock::new(media::tools::Tools::default()),
+        tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         restart: tokio::sync::Notify::new(),
@@ -490,6 +491,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
                 tracing::warn!("ffprobe was not found: videos cannot be analysed");
             }
             *app.tools.write().unwrap() = tools;
+            app.tools_probed.store(true, std::sync::atomic::Ordering::Release);
         });
     }
 

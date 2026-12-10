@@ -53,10 +53,10 @@ def call(method, path, body=None, raw=False, timeout=60):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = r.read()
-            return (r.status, dict(r.headers), payload) if raw else (json.loads(payload) if payload else {})
+            return (r.status, r.headers, payload) if raw else (json.loads(payload) if payload else {})
     except urllib.error.HTTPError as e:
         payload = e.read()
-        return (e.code, dict(e.headers), payload) if raw else {"http_error": e.code, "body": payload.decode(errors="replace")}
+        return (e.code, e.headers, payload) if raw else {"http_error": e.code, "body": payload.decode(errors="replace")}
 
 
 def get(path):
@@ -163,7 +163,7 @@ def main():
         st, hd, body = call("GET", f"/files/{mfile['id']}/stream", raw=True)
         check("the file itself is served", st == 200 and len(body) > 10_000, f"{st} {len(body)}")
         play = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB})
-        check("HEVC with AC-3 is sent to a browser as HLS", play.get("mode") == "hls" and play.get("session"), str(play)[:200])
+        check("HEVC with AC-3 is sent to a browser as HLS", play.get("method") == "hls" and play.get("session"), str(play)[:200])
         if play.get("session"):
             st, hd, playlist = call("GET", f"/hls/{play['session']}/index.m3u8", raw=True)
             st2, hd2, segment = call("GET", f"/hls/{play['session']}/seg-0.ts", raw=True, timeout=120)
@@ -172,7 +172,7 @@ def main():
             call("DELETE", f"/hls/{play['session']}")
         photo = get("/items?kind=photo&limit=10")["items"][0]
         st, hd, body = call("GET", f"/items/{photo['id']}/thumb?w=320", raw=True)
-        check("photos get thumbnails", st == 200 and hd.get("Content-Type", "").startswith("image/") and len(body) > 500, f"{st} {hd.get('Content-Type')} {len(body)}")
+        check("photos get thumbnails", st == 200 and (hd.get("Content-Type") or "").startswith("image/") and len(body) > 500, f"{st} {hd.get('Content-Type')} {len(body)}")
 
         print("What else is in the image")
         tools = docker("exec", main_name, "sh", "-c", "yt-dlp --version && deno --version | head -1 && python3 --version", check_rc=False)
@@ -188,6 +188,10 @@ def main():
         check("after a restart the library is still there, and so is the user",
               back and len(get("/libraries").get("libraries", [])) == 3 and identity(main_name).get("Uid") == ["1000"] * 4
               and "now running as user 1000, who owns /data" in logs.stdout + logs.stderr, (logs.stdout + logs.stderr)[-400:])
+        if failures:
+            # What the server itself said, while the container still exists.
+            said = docker("logs", "--tail", "60", main_name, check_rc=False)
+            print("--- the server's last lines ---\n" + (said.stdout + said.stderr)[-6000:] + "--- end ---")
         docker("rm", "-f", main_name)
 
         print("Started with --user")

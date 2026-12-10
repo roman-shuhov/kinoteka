@@ -39,8 +39,8 @@ pub fn detect(ffmpeg: &Path, ffprobe: &Path, ytdlp: &Path) -> Tools {
         .and_then(|s| s.lines().next().map(|l| l.trim_start_matches("ffmpeg version ").split(' ').next().unwrap_or("").to_string()));
     let mut t = Tools { ffmpeg: ffmpeg_version, ..Default::default() };
     t.ffprobe = stdout_of(Command::new(ffprobe).arg("-version"), 10).is_some();
-    t.ytdlp = ytdlp_version(ytdlp);
     if t.ffmpeg.is_none() {
+        t.ytdlp = ytdlp_version(ytdlp);
         return t;
     }
     if let Some(enc) = stdout_of(Command::new(ffmpeg).args(["-hide_banner", "-encoders"]), 10) {
@@ -90,5 +90,8 @@ pub fn detect(ffmpeg: &Path, ffprobe: &Path, ytdlp: &Path) -> Tools {
             }
         }
     }
+    // Last, because playback waits for everything above and this one is
+    // optional and slow to start (a Python program).
+    t.ytdlp = ytdlp_version(ytdlp);
     t
 }

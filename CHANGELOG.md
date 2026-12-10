@@ -13,6 +13,10 @@
 - `scripts/install.sh container` notices a container of the same name or a taken port before it starts anything, and says how to replace the old one or run both (`--name`, `--port`).
 - The server refuses to open a database that another program made (the earlier Python Kinoteka used the same file name) instead of adding its tables to it.
 
+### Fixed
+
+- A film asked for in the first seconds after a start could be refused with "ffmpeg with H.264 encoding is not available": the server was still looking at what its ffmpeg can do. Playback now waits for that answer. Found by running the image as a real container.
+
 ### Changed
 
 - The Docker image no longer has a fixed user. It starts as root and drops to the owner of `/data` (or `KINOTEKA_RUN_AS`), so `mkdir data` and matching user ids are no longer needed. Start it with `--user` to choose the user yourself, as before.

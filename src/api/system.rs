@@ -24,7 +24,7 @@ pub async fn ping(State(app): State<AppState>, Extension(who): Extension<Who>) -
 }
 
 pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
-    let tools = app.tools.read().unwrap().clone();
+    let tools = app.probed_tools().await;
     let sessions = app.hls.list().await;
     let out = blocking(|| -> Result<Value> {
         let c = app.db.get()?;

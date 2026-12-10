@@ -66,7 +66,7 @@ pub async fn playback(State(app): State<AppState>, Path(id): Path<i64>, Json(req
     if !std::path::Path::new(&file.path).is_file() {
         return Err(AppError::not_found("the media file is missing on disk"));
     }
-    let tools = app.tools.read().unwrap().clone();
+    let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
 
@@ -195,7 +195,7 @@ pub async fn person_image(State(app): State<AppState>, Path(id): Path<i64>, Quer
 
 async fn frame_of(app: &AppState, file: &FileRow, w: u32) -> Result<Rendered> {
     let (duration, hdr) = file.probe.as_ref().map(|p| (p.duration, p.video.as_ref().is_some_and(|v| v.hdr))).unwrap_or((0.0, false));
-    let tonemap = hdr && app.tools.read().unwrap().tonemap;
+    let tonemap = hdr && app.probed_tools().await.tonemap;
     app.images.frame(std::path::Path::new(&file.path), duration, tonemap, w).await
 }
 
