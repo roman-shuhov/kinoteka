@@ -304,9 +304,11 @@ In debug builds the web client is read from `web/` at run time, so UI changes ne
 
 ## Status
 
-Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, and a TMDB key that can come with a build. 0.2 added access control, theme music and pulling extras.
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, and the published container image. 0.2 added access control, theme music and pulling extras.
 
-Verified on Linux x86-64 with software encoding and Chrome: unit tests, the end-to-end smoke test, and the web client driven in a real browser. Not yet run for real from the development environment, which has neither Docker nor systemd: the image build and `docker compose` (the install script was run against a stand-in for the `docker` command, and the Compose files were only checked as YAML), and `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`). TMDB, YouTube downloads through yt-dlp and GitHub releases were tested against local stand-ins; hardware encoding is implemented with automatic fallback but has not run on real hardware; the release workflow has not run. See [ROADMAP.md](ROADMAP.md) for what is next.
+Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
+
+Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 
