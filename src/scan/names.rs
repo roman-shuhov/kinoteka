@@ -127,6 +127,123 @@ fn tidy(s: &str) -> String {
     }
 }
 
+static ORDER_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})\s*(?:[.)]\s*|\s+[-–—]\s+)(\D.*)$").unwrap());
+
+/// A number put in front of a name to keep films in order: `04. Голодные
+/// игры`, `2) Brother`, `03 - Title`. Gives the number and the name without
+/// it. Whether it really is such a number is for [`numbering`] to say: on its
+/// own, "1. Mai" is a film.
+pub fn order_prefix(name: &str) -> Option<(u32, &str)> {
+    let c = ORDER_PREFIX.captures(name)?;
+    let rest = c.get(2)?.as_str();
+    if !rest.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    Some((c[1].parse().ok()?, rest))
+}
+
+/// The numbers the films of one folder are kept in order with, film by film,
+/// if that is what the numbers in front of their names are: at least two
+/// films carry one, no two carry the same, and at most half carry none.
+pub fn numbering(names: &[&str]) -> Vec<Option<u32>> {
+    let found: Vec<Option<u32>> = names.iter().map(|n| order_prefix(n).map(|(n, _)| n)).collect();
+    let numbers: Vec<u32> = found.iter().flatten().copied().collect();
+    let mut distinct = numbers.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if numbers.len() >= 2 && distinct.len() == numbers.len() && numbers.len() * 2 >= names.len() {
+        found
+    } else {
+        vec![None; names.len()]
+    }
+}
+
+/// Words that join a series' name to the rest of a title, and so are no part
+/// of the name: "Гарри Поттер и…", "The Lord of the Rings: The…". A name
+/// that would end in one of them ("Человек из…") is two films that begin
+/// alike, not a series.
+const JOINING_WORDS: &[&str] = &[
+    "и", "and", "the", "a", "an", "of", "в", "во", "на", "или", "or", "из", "с", "со", "к", "о", "об", "от", "для", "по", "за", "под",
+    "без", "у", "at", "in", "on", "to", "from", "with", "for", "by",
+];
+/// Words that count the parts of a series: "Kill Bill: Vol. 1", "Часть 2".
+const PART_WORDS: &[&str] = &["часть", "part", "vol", "volume", "глава", "chapter", "эпизод", "episode", "фильм", "film"];
+
+fn bare(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+/// A word that counts on from a series' name: a number ("2", "II"), "Часть", or nothing but punctuation ("-").
+fn counts_on(word: &str) -> bool {
+    let b = bare(word);
+    b.is_empty() || b.chars().all(|c| c.is_ascii_digit()) || b.chars().all(|c| "ivx".contains(c)) || PART_WORDS.contains(&b.as_str())
+}
+
+/// A word that is no part of the name in front of it.
+fn ends_a_name(word: &str) -> bool {
+    counts_on(word) || JOINING_WORDS.contains(&bare(word).as_str())
+}
+
+/// The series the films of one folder make, when they make one: they are
+/// numbered to keep their order, or their names all begin the same way
+/// (`Брат`, `Брат 2`; `Голодные игры`, `Голодные игры - И вспыхнет пламя`).
+/// The series is called what the names share, or else what the folder is called.
+pub fn series_name(folder: &str, titles: &[&str], numbered: bool) -> Option<String> {
+    if titles.len() < 2 {
+        return None;
+    }
+    let words: Vec<Vec<&str>> = titles.iter().map(|t| t.split_whitespace().collect()).collect();
+    let mut shared = 0;
+    while words.iter().all(|w| w.len() > shared && !bare(w[shared]).is_empty() && bare(w[shared]) == bare(words[0][shared])) {
+        shared += 1;
+    }
+    // "Гарри Поттер и": what joins the name to the rest is not part of it.
+    let mut kept = shared;
+    while kept > 0 && ends_a_name(words[0][kept - 1]) {
+        kept -= 1;
+    }
+    let name = words[0][..kept].join(" ").trim_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != '!' && c != '?').to_string();
+    let letters = name.chars().filter(|c| c.is_alphabetic()).count();
+    // After the one word a title is over, or counts on, or a subtitle begins: "Брат", "Брат 2", "Аватар: Путь воды".
+    let parts_at_once = |w: &Vec<&str>| w.len() == 1 || w[0].ends_with(':') || counts_on(w[1]);
+    let by_name = match kept {
+        0 => false,
+        // One shared word is a series only where every name parts ways at once, not "Мой сосед…", "Мой любимый…";
+        // or where three films and more share it and one of them is called just that: "Шрек", "Шрек Третий", "Шрек навсегда".
+        1 => {
+            letters >= 3 && (words.iter().all(parts_at_once) || (words.len() >= 3 && words.iter().any(|w| w.len() == 1 || counts_on(w[1]))))
+        }
+        _ => letters >= 4,
+    };
+    if by_name {
+        Some(name)
+    } else if numbered {
+        Some(folder.trim().to_string()).filter(|f| !f.is_empty())
+    } else {
+        None
+    }
+}
+
+/// The word TMDB ends (or begins) the name of a set of films with: "The Hunger Games Collection", "Голодные игры (Коллекция)".
+const SET_WORDS: &str = "collection|коллекция|колекція|калекцыя|colección|coleção|collezione|kolekcja|kolekce|filmreihe";
+static SET_WORD_LAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^(.+?)\s*(?:[-–—:,]\s*)?[(\[]?\s*(?:{SET_WORDS})\s*[)\]]?$")).unwrap());
+static SET_WORD_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r#"(?i)^(?:{SET_WORDS})\s*[:—–-]?\s+[«"„“]?(.+?)[»"“”]?$"#)).unwrap());
+
+/// What a set of films is called without the word that says it is a set:
+/// a series is shown among films, where "Голодные игры" says it all. A name
+/// in a language whose word for it is not known here stays as it is.
+pub fn set_plain(name: &str) -> String {
+    let name = name.trim();
+    let plain = SET_WORD_LAST.captures(name).or_else(|| SET_WORD_FIRST.captures(name)).map(|c| c[1].trim().to_string());
+    match plain {
+        // "The Collection" is a film, not the set of the films called "The".
+        Some(p) if p.chars().filter(|c| c.is_alphanumeric()).count() >= 2 && !["the", "a", "an"].contains(&p.to_lowercase().as_str()) => p,
+        _ => name.to_string(),
+    }
+}
+
 static IN_PARENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+?)\s*\(([^()]+)\)$").unwrap());
 static BETWEEN_TITLES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+[-–—/|]\s+").unwrap());
 
@@ -707,6 +824,108 @@ mod tests {
         assert_eq!(movie(&stem_of(&apart)), ("Тёмный рыцарь".into(), Some(2008)));
         let cut = parse_movie_name("Терминатор 2 Судный день (1991) Режиссёрская версия BDRip");
         assert_eq!((cut.title.as_str(), cut.edition.as_deref()), ("Терминатор 2 Судный день", Some("Режиссёрская версия")));
+    }
+
+    #[test]
+    fn numbers_that_keep_films_in_order() {
+        assert_eq!(
+            order_prefix("04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip"),
+            Some((4, "Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip"))
+        );
+        assert_eq!(order_prefix("2) Brother (2000)"), Some((2, "Brother (2000)")));
+        assert_eq!(order_prefix("03 - Return of the King"), Some((3, "Return of the King")));
+        assert_eq!(order_prefix("1.Матрица"), Some((1, "Матрица")));
+        for not_one in
+            ["2001 A Space Odyssey", "12 Angry Men", "300", "9 рота", "8.5 (1963)", "10.000 лет до н.э.", "1917 (2019)", "Se7en", "21"]
+        {
+            assert_eq!(order_prefix(not_one), None, "{not_one}");
+        }
+        // Only a run of them in one folder is a numbering.
+        let hunger = [
+            "01. Голодные игры (2012)",
+            "02. Голодные игры - И вспыхнет пламя (2013)",
+            "03. Голодные игры - Сойка-пересмешница. Часть 1 (2014)",
+        ];
+        assert_eq!(numbering(&hunger), vec![Some(1), Some(2), Some(3)]);
+        assert_eq!(numbering(&["1. Mai (2008)", "Heat (1995)", "Ronin (1998)"]), vec![None, None, None], "one numbered name is a title");
+        assert_eq!(numbering(&["1. A (2001)", "1. B (2002)"]), vec![None, None], "the same number twice is no order");
+        assert_eq!(numbering(&["1. A", "2. B", "Bonus film"]), vec![Some(1), Some(2), None]);
+        assert_eq!(numbering(&["1. A", "2. B", "C", "D", "E"]), vec![None; 5]);
+        assert_eq!(numbering(&[]), Vec::<Option<u32>>::new());
+    }
+
+    #[test]
+    fn a_set_of_films_by_its_plain_name() {
+        for (theirs, plain) in [
+            ("The Hunger Games Collection", "The Hunger Games"),
+            ("Голодные игры (Коллекция)", "Голодные игры"),
+            ("Назад в будущее - Коллекция", "Назад в будущее"),
+            ("Брат (коллекция)", "Брат"),
+            ("Коллекция «Брат»", "Брат"),
+            ("Голодні ігри (Колекція)", "Голодні ігри"),
+            ("Colección Los Juegos del Hambre", "Los Juegos del Hambre"),
+            ("Die Tribute von Panem Filmreihe", "Die Tribute von Panem"),
+            ("It Collection", "It"),
+            ("The Twilight Saga Collection", "The Twilight Saga"),
+            // Nothing to take away, or nothing left if it were taken.
+            ("Hunger Games - Saga", "Hunger Games - Saga"),
+            ("Collection", "Collection"),
+            ("The Collection", "The Collection"),
+            ("Коллекционер", "Коллекционер"),
+            ("  Alien Collection  ", "Alien"),
+        ] {
+            assert_eq!(set_plain(theirs), plain, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn films_that_make_a_series() {
+        let s = |folder: &str, titles: &[&str], numbered: bool| series_name(folder, titles, numbered);
+        let hunger = [
+            "Голодные игры",
+            "Голодные игры - И вспыхнет пламя",
+            "Голодные игры - Сойка-пересмешница. Часть 1",
+            "Голодные игры - Сойка-пересмешница. Часть 2",
+        ];
+        assert_eq!(s("The Hunger Games", &hunger, true).as_deref(), Some("Голодные игры"));
+        assert_eq!(s("The Hunger Games", &hunger, false).as_deref(), Some("Голодные игры"), "named alike is enough");
+        assert_eq!(s("x", &["Брат", "Брат 2"], false).as_deref(), Some("Брат"));
+        assert_eq!(s("x", &["Оно", "Оно 2"], false).as_deref(), Some("Оно"));
+        assert_eq!(s("x", &["Гарри Поттер и философский камень", "Гарри Поттер и Тайная комната"], false).as_deref(), Some("Гарри Поттер"));
+        assert_eq!(s("x", &["Kill Bill: Vol. 1", "Kill Bill: Vol. 2"], false).as_deref(), Some("Kill Bill"));
+        assert_eq!(
+            s("x", &["The Lord of the Rings: The Fellowship of the Ring", "The Lord of the Rings: The Two Towers"], false).as_deref(),
+            Some("The Lord of the Rings")
+        );
+        assert_eq!(s("x", &["Терминатор", "Терминатор 2: Судный день", "Терминатор 3"], false).as_deref(), Some("Терминатор"));
+        assert_eq!(s("x", &["Назад в будущее", "Назад в будущее 2", "Назад в будущее III"], false).as_deref(), Some("Назад в будущее"));
+        assert_eq!(s("x", &["Mission: Impossible", "Mission: Impossible 2"], false).as_deref(), Some("Mission: Impossible"));
+        assert_eq!(s("x", &["Один дома", "Один дома 2"], false).as_deref(), Some("Один дома"));
+        assert_eq!(
+            s("x", &["Пираты Карибского моря: На краю света", "Пираты Карибского моря: На странных берегах"], false).as_deref(),
+            Some("Пираты Карибского моря")
+        );
+        assert_eq!(
+            s("x", &["Star Wars: Episode IV – A New Hope", "Star Wars: Episode V – The Empire Strikes Back"], false).as_deref(),
+            Some("Star Wars")
+        );
+        // The names TMDB gives the same films: the series is named from them just the same.
+        let fetched = ["The Hunger Games", "The Hunger Games: Catching Fire", "The Hunger Games: Mockingjay - Part 1"];
+        assert_eq!(s("", &fetched, false).as_deref(), Some("The Hunger Games"));
+        // Films that only happen to start alike, or do not at all, are no series…
+        assert_eq!(s("x", &["Аватар", "Аватар: Путь воды"], false).as_deref(), Some("Аватар"));
+        assert_eq!(s("x", &["Шрек", "Шрек 2", "Шрек Третий", "Шрек навсегда"], false).as_deref(), Some("Шрек"));
+        assert_eq!(s("x", &["Человек из стали", "Человек из Ла-Манчи"], false), None);
+        assert_eq!(s("x", &["Человек из стали", "Человек из Ла-Манчи", "Человек дождя"], false), None);
+        assert_eq!(s("x", &["Шрек Третий", "Шрек навсегда"], false), None, "two films, and neither says what the series is");
+        assert_eq!(s("x", &["Die Hard", "Die Hard 2", "Die Hard: With a Vengeance", "Live Free or Die Hard"], false), None);
+        assert_eq!(s("Ghibli", &["Princess Mononoke", "Porco Rosso"], false), None);
+        assert_eq!(s("x", &["Мой сосед Тоторо", "Мой любимый марсианин"], false), None);
+        assert_eq!(s("x", &["The Matrix", "The Godfather"], false), None);
+        assert_eq!(s("x", &["Heat"], false), None);
+        // …unless someone numbered them: then the folder says what they are.
+        assert_eq!(s("Советские комедии", &["Бриллиантовая рука", "Кавказская пленница"], true).as_deref(), Some("Советские комедии"));
+        assert_eq!(s("Ghibli", &["Princess Mononoke", "Porco Rosso"], true).as_deref(), Some("Ghibli"));
     }
 
     #[test]

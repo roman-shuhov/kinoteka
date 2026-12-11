@@ -52,7 +52,12 @@ pub struct Scanner {
     pending: Mutex<HashMap<i64, Instant>>,
     watched: Mutex<Vec<(PathBuf, i64)>>,
     pool: rayon::ThreadPool,
+    /// Called with the library's id when a scan of it has ended well.
+    after_scan: Mutex<Option<AfterScan>>,
 }
+
+/// What is run when a scan ends: it is handed the library's id.
+type AfterScan = Box<dyn Fn(i64) + Send + Sync>;
 
 enum Probed {
     Video(Result<Box<probe::Probe>>),
@@ -72,6 +77,7 @@ impl Scanner {
             watcher: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             watched: Mutex::new(Vec::new()),
+            after_scan: Mutex::new(None),
             pool: rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("probe-{i}")).build().expect("probe pool"),
         });
 
@@ -88,7 +94,13 @@ impl Scanner {
                         q = worker.wake.wait(q).unwrap();
                     }
                 };
-                if let Err(e) = worker.scan_library(id) {
+                let scanned = worker.scan_library(id);
+                if scanned.is_ok() {
+                    if let Some(then) = worker.after_scan.lock().unwrap().as_ref() {
+                        then(id);
+                    }
+                }
+                if let Err(e) = scanned {
                     tracing::error!("scan of library {id} failed: {e:#}");
                     worker.update(id, |s| {
                         s.running = false;
@@ -159,6 +171,11 @@ impl Scanner {
         }
         self.update(id, |s| s.queued = true);
         self.wake.notify_one();
+    }
+
+    /// What to do each time a library has been scanned (the automatic fetch hangs on here).
+    pub fn after_each_scan(&self, then: impl Fn(i64) + Send + Sync + 'static) {
+        *self.after_scan.lock().unwrap() = Some(Box::new(then));
     }
 
     pub fn request_all(&self) {

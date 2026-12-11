@@ -7,8 +7,8 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 - **Your files are the source of truth.** Posters, backgrounds, descriptions, extras and subtitles that sit next to a movie are picked up as they are. Anything missing can be edited or uploaded by hand.
 - **Plays everywhere.** Files a device can play are sent untouched; everything else is converted on the fly to H.264/AAC HLS with full seeking, audio-track and subtitle selection.
 - **Four kinds of library:** movies, TV shows, photos (with videos), home videos.
-- **Collections**, built automatically from NFO sets or by hand.
-- **Everything about a title, on request.** One button pulls the description, cast, poster and backgrounds for a title; a second step pulls its trailer, other extras and theme music. All of it is stored on your server and works offline afterwards.
+- **Film series and collections.** Films kept together in a folder, numbered or named alike, are one card that opens to its films in order. NFO sets and the sets TMDB knows become collections too, and you can put together your own.
+- **Everything about a title, on request.** One button pulls the description, cast, poster and backgrounds for a title, in the language you choose; a switch does the same for every film and show. A second step pulls a title's trailer, other extras and theme music. All of it is stored on your server and works offline afterwards.
 - **Stays at home unless you say otherwise.** Connections from outside the home network are refused. Turn on outside access and they must sign in; accounts are either admins or viewers.
 - **Plugins and hooks:** drop a Python (or any) script into a folder to react to events or add buttons; send events to other apps such as Home Assistant.
 - **Sets itself up.** One command installs it as a container or as a systemd service; a wizard in the browser or the terminal does the rest.
@@ -17,11 +17,12 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 
 ## Network behaviour
 
-Kinoteka never contacts the internet on its own. These are the only places where the server itself makes an outbound connection, and each happens only when you ask for it:
+As installed, Kinoteka never contacts the internet on its own. These are the only places where the server itself makes an outbound connection; each happens when you ask for it, and one of them, if you switch it on, after every scan from then on:
 
 | What | When | Where |
 |---|---|---|
 | Fetch details for one title | You press **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
+| Fetch details for every film and show | Off as installed. You turn on **Fetch every film and show on its own** in Settings or the wizard, or press **Fetch them now**. With the switch on it runs after each scan and when you change the language. What is sent is each title's name and year | Same |
 | List a title's trailers and extras | You open **Pull extras and music** on its page | `api.themoviedb.org` |
 | Look up a title's theme music | Same | ThemerrDB on GitHub (`raw.githubusercontent.com`); if nothing is found there, its own site `themerr.lizardbyte.dev` |
 | Download what you ticked | You press **Pull selected** | YouTube or Vimeo, through `yt-dlp` |
@@ -94,7 +95,7 @@ Without `--data` the server keeps its files in `~/.local/share/kinoteka` (`$XDG_
 Open `http://<server>:8321` on a phone or laptop at home. A new server opens its setup wizard instead of an empty library:
 
 1. **Folders.** Media folders found in the usual places (`/media`, `/mnt`, `/srv`, home folders, NAS shares) are listed with a guess at what they hold; in a container, everything mounted under `/media` is listed. Tick, correct, or pick others.
-2. **Details from the internet.** Whether the Fetch button has a TMDB key, and the language for titles and descriptions. Nothing is fetched here.
+2. **Details from the internet.** Whether the Fetch button has a TMDB key, the language for titles and descriptions, and whether every film and show is fetched on its own (off unless you turn it on). Nothing is fetched here.
 3. **Who may open it.** As installed, the home network is open and the outside is refused. Give yourself an admin account to tighten that.
 
 The same wizard runs in a terminal: `kinoteka setup` (`docker exec -it kinoteka kinoteka setup` in a container). Every step can be left as it is, the whole thing can be skipped, and it can be run again from **Settings → About**. It is only offered to someone who may manage the server, and only until a library exists or it has been finished once.
@@ -157,6 +158,33 @@ Home videos/                          every folder is an album; dates come from 
 
 Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `1x07` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
 
+A film that has no poster is shown by a frame from the film itself, with its title on it. Under each film stand the languages it can be heard in (`RU` `EN`), as its audio tracks name them.
+
+### Film series
+
+Films kept together in a folder of their own are a series when they are numbered or named alike. The library shows a series as one card, which opens to its films in order; a search or a filter lists the films themselves.
+
+```
+Movies/
+  The Hunger Games/
+    01. Голодные игры (2012) BDRip 1080p.mkv                  "Голодные игры": the number keeps the order and is no part of the name
+    02. Голодные игры - И вспыхнет пламя (2013) BDRip.mkv     also "2) …" and "02 - …"
+  Назад в будущее/
+    Назад в будущее (1985).mkv                                named alike is enough; these stand in order of their years
+    Назад в будущее 2 (1989).mkv
+  Брат/
+    1. Брат (1997)/Брат.mkv                                   one film to a folder works the same
+    2. Брат 2 (2000)/Брат 2.mkv
+  Советские комедии/
+    1. Бриллиантовая рука (1968).mkv                          numbered films that share no name are a series called what their folder is
+    2. Кавказская пленница (1966).mkv
+```
+
+- The series is called what the names of its films share ("Голодные игры"), not what the folder is called, unless the names share nothing.
+- Numbers only count as an order when at least two films in the folder carry one, no two carry the same, and at most half carry none: "1. Mai" on its own stays "1. Mai".
+- Films that merely sit in one folder ("Ghibli", "Мультфильмы") are no series, and nothing in the library's own top folder is.
+- Once its films are fetched, a series takes the name TMDB has for it in that language (see below). Rename it under **Collections** and it keeps your name.
+
 ### Names that are not in English
 
 Names in any alphabet work; Russian ones are read the way they are usually written:
@@ -190,6 +218,20 @@ If a title has no description or artwork, **More → Fetch details from TMDB** o
 **The language follows the title.** With the language left on *Automatic* (Settings, or the setup wizard), each title is fetched in the language its file or folder is named in: `Головоломка 2_2024_BDRip-AVC.mkv` gets its Russian title, description, genres, poster and logo, with "Inside Out 2" kept as the original title; `Inside.Out.2.2024.mkv` gets the English ones. The alphabet is what tells: Cyrillic means Russian unless letters only Ukrainian, Belarusian, Serbian, Macedonian or Kazakh have are in the name, and Greek, Hebrew, Arabic, Georgian, Armenian, Thai, Hindi, Japanese, Korean and Chinese names are recognised the same way. A name in Latin letters could be any of a hundred languages, so it means English. To have everything in one language whatever the files are called, choose that language instead of *Automatic*; the Fetch window also shows the language it is about to use and lets you change it for that one fetch.
 
 TMDB leaves empty what nobody has written in a language. Where that is a description, or the name or description of an episode, the English one is used, so a show with two episodes translated out of ten still gets all ten. Names of people stay as TMDB has them.
+
+**A name does not have to be tidy to be found.** TMDB finds nothing under a name with one word too many, so the lookup tries the title, its original title and the file's name, and then each of them made plainer: without a number in front (`02. Голодные игры - И вспыхнет пламя`), without what stands in brackets, and by the part in front of the dash, with the year to tell the parts of a series apart. What you type or paste into the Fetch window is treated the same way, rip tags and all.
+
+### For every film and show
+
+**Settings → Fetching details → Fetch every film and show on its own** (also in the setup wizard) does the above without the pressing. It is off as installed. Switched on:
+
+- every film and show without details is looked up after each scan, and fetched in the language chosen there;
+- when you choose another language, everything is fetched again in it, except titles whose language you picked by hand in the Fetch window;
+- a series of films is then called what TMDB calls it in that language ("The Hunger Games", "Голодные игры"), and films TMDB keeps in one set are shown as a series even where they are not in one folder.
+
+A title is only fetched when it is plain which one it is: a TMDB title of the same name and year (a year either side counts when only one fits), or the one title of that year whose name begins with the film's or with the name of the series the film is kept in; without a year, the only title of that name. Anything else is left exactly as it is and listed under the switch with the reason, and **Find it** next to each opens the Fetch window for it. A wrong guess would put another film's poster and plot on a title where nobody would think to look, so the server does not guess.
+
+With the switch off, **Fetch them now** in the same place does one such run when you ask. Home and the library pages show a line while a run is going and fill in as titles arrive; **Stop** ends it after the title it is on. Three failures in a row (the key was rejected, TMDB cannot be reached) end a run with the reason.
 
 Fetching needs a TMDB key. The server uses the first of these that exists:
 
@@ -347,11 +389,11 @@ In debug builds the web client is read from `web/` at run time, so UI changes ne
 
 ## Status
 
-Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, and details fetched in the language each title is named in. 0.2 added access control, theme music and pulling extras.
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, details fetched in the language each title is named in, film series made from folders, and fetching for the whole library at a switch. 0.2 added access control, theme music and pulling extras.
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language is checked against a stand-in written from TMDB's documentation, not against TMDB itself. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

@@ -366,10 +366,13 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
 
 // ───────────────────────────── collections ─────────────────────────────
 
+/// The collections there are to show. One a scan or a fetch made is only a
+/// collection once it holds two titles: TMDB puts most films in some set, and
+/// a set of which the library has a single film says nothing.
 pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.name, c.overview, c.auto, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) AS n
-         FROM collections c ORDER BY c.name",
+         FROM collections c WHERE c.auto=0 OR n >= 2 ORDER BY c.name",
     )?;
     let rows: Vec<(i64, String, Option<String>, i64, i64)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;

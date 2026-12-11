@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { h, run } from './ui.js';
 import { who, loadWho } from './auth.js';
-import { pickFolder, languageSelect, LANGUAGE_HINT, HOME_TEXT, OUTSIDE_TEXT } from './settings.js';
+import { pickFolder, languageSelect, LANGUAGE_HINT, AUTO_FETCH_HINT, HOME_TEXT, OUTSIDE_TEXT } from './settings.js';
 
 const KINDS = { movies: 'Movies', shows: 'TV shows', photos: 'Photos', homevideos: 'Home videos' };
 // What one library holds, for "18 movies": [one, many].
@@ -29,7 +29,7 @@ export async function setupWizard({ onDone }) {
   const root = h('div', { class: 'setup' });
   // What the person has chosen so far. Kept across steps, so going back loses nothing.
   const folders = d.suggestions.map((s) => ({ path: s.path, kind: s.kind, on: true, entries: s.entries, added: false }));
-  const details = { key: '', language: d.tmdb.language };
+  const details = { key: '', language: d.tmdb.language, auto: !!d.tmdb.auto };
   const access = { name: '', password: '', home: d.access.home, outside: d.access.outside };
   let timer = 0;
 
@@ -103,24 +103,35 @@ export async function setupWizard({ onDone }) {
 
   // ── 2. Details from the internet ───────────────────────────────────────
   function detailsStep() {
-    const key = h('input', { type: 'password', autocomplete: 'off', value: details.key, placeholder: 'TMDB API key or read access token', oninput: (e) => { details.key = e.target.value; } });
+    // Looking titles up needs a key: one that is saved, one that came with this copy, or one typed here.
+    const hasKey = () => !!(d.tmdb.own_key || d.tmdb.builtin_key || details.key.trim());
+    const auto = h('input', { type: 'checkbox', checked: !!details.auto && hasKey(), disabled: !hasKey(), onchange: (e) => { details.auto = e.target.checked; } });
+    const key = h('input', { type: 'password', autocomplete: 'off', value: details.key, placeholder: 'TMDB API key or read access token', oninput: (e) => {
+      details.key = e.target.value;
+      auto.disabled = !hasKey();
+      if (auto.disabled) { auto.checked = false; details.auto = false; }
+    } });
     const language = languageSelect(d.tmdb.languages, details.language, { onchange: (e) => { details.language = e.target.value; } });
     const keyField = field('TMDB key', key, 'From themoviedb.org: your account’s settings, then API. Leave it empty to decide later.');
     const next = h('button', { class: 'btn primary', type: 'button', onclick: () => run(next, async () => {
       const body = {};
       if (details.key.trim()) body['tmdb.api_key'] = details.key.trim();
       if (details.language !== d.tmdb.language) body['tmdb.language'] = details.language;
+      if ((!!details.auto && hasKey()) !== !!d.tmdb.auto) body['fetch.auto'] = !!details.auto && hasKey();
       if (Object.keys(body).length) await api.put('/settings', body);
       accessStep();
     }) }, 'Continue');
     frame(2, 'Descriptions, posters and trailers', h('div', {},
-      h('p', { class: 'lede' }, 'The library is built from what is in your folders: file names, NFO files, artwork. For anything that is missing, a Fetch button on each title gets it from The Movie Database (TMDB) and keeps it on this server. Nothing is fetched until you press it.'),
+      h('p', { class: 'lede' }, 'The library is built from what is in your folders: file names, NFO files, artwork. For anything that is missing, a Fetch button on each title gets it from The Movie Database (TMDB) and keeps it on this server. Nothing is fetched until you press it, unless you turn on the switch below and have every film and show fetched.'),
       d.tmdb.offline ? h('p', { class: 'note warn' }, 'The server was started in offline mode, so nothing is ever fetched. This step has nothing to set.')
         : d.tmdb.own_key ? h('p', { class: 'status on', style: { marginBottom: '1rem' } }, h('span', { class: 'dot' }), 'A TMDB key is saved. The Fetch button is ready.')
           : d.tmdb.builtin_key ? [h('p', { class: 'status on', style: { marginBottom: '1rem' } }, h('span', { class: 'dot' }), 'This copy comes with a TMDB key, so the Fetch button works as it is.'),
             h('details', { class: 'fine', style: { marginTop: 0 } }, h('summary', {}, 'Use my own key instead'), keyField)]
             : keyField,
-      d.tmdb.offline ? null : field('Language', language, LANGUAGE_HINT)),
+      d.tmdb.offline ? null : field('Language', language, LANGUAGE_HINT),
+      d.tmdb.offline ? null : h('div', { class: 'field' },
+        h('label', { class: 'switch' }, auto, 'Fetch every film and show on its own'),
+        h('span', { class: 'hint' }, hasKey() ? AUTO_FETCH_HINT : `It needs a TMDB key. ${AUTO_FETCH_HINT}`))),
     [next, h('button', { class: 'btn', type: 'button', onclick: foldersStep }, 'Back'), skip()]);
   }
 

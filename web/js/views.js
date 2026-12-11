@@ -1,7 +1,7 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, cardFor, toast, run, infinite } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic } from './music.js';
@@ -25,8 +25,32 @@ function scanBanner(libraries) {
   return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
 }
 
+/**
+ * A line that says details are being fetched, while they are. On a page that
+ * is cheap to draw again (`redraw`) the whole page follows along, so posters
+ * appear as they arrive; elsewhere only the line counts, and the page is
+ * drawn again once at the end.
+ */
+async function fetchBanner(ctx, redraw) {
+  let p;
+  try { p = await api.get('/fetch/progress'); } catch { return null; }
+  if (!p.running) return null;
+  const text = h('span', {});
+  const say = () => { text.textContent = `Fetching details: ${p.done} of ${p.total}`; };
+  say();
+  const again = () => ctx.later(async () => {
+    if (redraw) { ctx.refresh(); return; }
+    try { p = await api.get('/fetch/progress'); } catch { return; }
+    if (!p.running) { ctx.refresh(); return; }
+    say();
+    again();
+  }, 3000);
+  again();
+  return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
+}
+
 export async function homeView(ctx) {
-  const data = await api.get('/home');
+  const [data, fetching] = await Promise.all([api.get('/home'), fetchBanner(ctx, true)]);
   if (!data.libraries.length) {
     return h('div', { class: 'empty' },
       h('h1', {}, 'Nothing on the shelves yet'),
@@ -37,15 +61,16 @@ export async function homeView(ctx) {
   const banner = scanBanner(data.libraries);
   if (banner) {
     page.append(banner);
-    ctx.later(() => ctx.refresh(), 3000);
+    if (!fetching) ctx.later(() => ctx.refresh(), 3000);
   }
+  if (fetching) page.append(fetching);
   const playCard = (it) => wideCard(it, { play: true, onclick: () => play(it, { onClose: ctx.refresh }) });
   if (data.resume.length) page.append(row('Continue watching', data.resume.map(playCard)));
   if (data.next_up.length) page.append(row('Next up', data.next_up.map(playCard)));
   for (const r of data.rows) {
     const lib = r.library;
     const n = lib.item_count;
-    page.append(row(lib.name, r.items.map((it) => cardFor(it)), `#/library/${lib.id}`, `See all ${n}`));
+    page.append(row(lib.name, r.items.map((it) => cardFor(it, { series: r.grouped })), `#/library/${lib.id}`, `See all ${n}`));
   }
   if (data.collections.length) page.append(row('Collections', data.collections.map(collectionCard), '#/collections', 'See all'));
   if (!data.rows.length && !banner) {
@@ -88,14 +113,18 @@ export async function libraryView(ctx, id) {
           Object.entries(SORTS).map(([k, label]) => h('option', { value: k, selected: sort === k }, label))),
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: q.get('unwatched') === '1', onchange: (e) => setQuery({ unwatched: e.target.checked ? '1' : '' }) }), 'Unwatched')));
     const grid = h('div', { class: 'grid' });
+    const fetching = await fetchBanner(ctx, false);
+    if (fetching) page.append(fetching);
     page.append(head, grid);
     let offset = 0;
     const load = async () => {
+      // A series of films is one card here; a filter lists the films themselves.
       const res = await api.get(`/items${api.query({
         library: id, kind, sort, order: sort === 'title' ? 'asc' : 'desc', genre: q.get('genre'), unplayed: q.get('unwatched') === '1' ? 'true' : '', limit: 60, offset,
+        group: kind === 'movie' ? 'series' : '',
       })}`);
       head.querySelector('.count').textContent = String(res.total);
-      grid.append(...res.items.map((it) => posterCard(it)));
+      grid.append(...res.items.map((it) => posterCard(it, { series: res.grouped })));
       offset += res.items.length;
       if (!res.total) grid.replaceWith(h('p', { class: 'lede' }, q.get('genre') || q.get('unwatched') ? 'Nothing matches these filters.' : 'Nothing was found in this library’s folders yet.'));
       return offset < res.total;
@@ -199,7 +228,7 @@ function hero(item, { kicker, body, wide }) {
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
       posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
-        : h('div', { class: 'poster' }, h('div', { class: 'blank' }, item.title)),
+        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw')),
       h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
 }
 
@@ -286,7 +315,7 @@ function titlePage(ctx, item) {
       body: [
         item.tagline ? h('p', { class: 'tagline' }, item.tagline) : null,
         facts([['Year', item.kind === 'video' ? null : item.year], ['Length', fmt.duration(item.duration)], ['Rated', item.content_rating],
-          ['Score', item.rating ? item.rating.toFixed(1) : null], ['Edition', item.edition]]),
+          ['Score', item.rating ? item.rating.toFixed(1) : null], ['Edition', item.edition], ['Audio', languageBoxes(item, 6)]]),
         h('div', { class: 'btn-row' }, playButtons(item, ctx),
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, 'Trailer') : null,
           watchedButton(item, ctx), moreButton(item, ctx)),

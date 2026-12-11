@@ -19,6 +19,12 @@
 - A name that gives the title in two alphabets, `Побег из Шоушенка (The Shawshank Redemption)` or `Брат - Brother`, is split: the first is the title, the second the original title, and search finds both.
 - A subtitle file that does not name its language gets one from its text when the alphabet tells it (Russian, Ukrainian, Greek…) or when it is English.
 - When a search for a title finds nothing, Fetch tries the title's other names: its original title and what its file is called.
+- **Film series.** Films kept together in a folder of their own are one series when they are numbered (`01. Голодные игры`, `02. Голодные игры - И вспыхнет пламя`) or named alike (`Брат`, `Брат 2`), one film to a file or one to a folder. A library shows a series as one card that opens to its films in order; search and filters list the films. A series is called what the names of its films share, or what its folder is called when they share nothing. Films TMDB keeps in one set are shown as a series the same way once they are fetched.
+- **Fetching for the whole library, at a switch.** *Settings → Fetching details → Fetch every film and show on its own*, also in the setup wizard, and off unless you turn it on. Switched on, every film and show without details is looked up after each scan and fetched in the chosen language, and fetched again when you choose another language (a title whose language you picked by hand keeps it). A title is fetched only when one TMDB title is plainly it, by name and year; the others stay as they are and are listed under the switch with the reason and a **Find it** button. **Fetch them now** does one run with the switch off, **Stop** ends a run, and Home and the library pages show a line while one is going and fill in as titles arrive.
+- **A series is named in the language of its films**: once two of its films are fetched and TMDB keeps them in one set, the series takes TMDB's name for the set ("The Hunger Games", "Голодные игры"), and follows when the language changes. A series you renamed keeps your name.
+- **Lookups that do not need a tidy name.** A title is also searched without a number in front of it, without what stands in brackets, and by the part in front of a dash or colon, with the year to tell the parts of a series apart. A name typed or pasted into the Fetch window gets the same treatment, rip tags and year included.
+- **Cards say more.** A film without a poster is shown by a frame from the film with its title on it, instead of an empty card. Under each film stand the languages of its audio tracks (`RU` `EN`), and a film's page lists them.
+- A series comes first among the recently added when a new film joins it.
 
 ### Fixed
 
@@ -27,6 +33,7 @@
 - **Search and alphabetical order with letters beyond A to Z.** Names a Mac stored with letters and their marks apart ("й" as "и" and a breve) were not found by typing them; "Ёлки" stood after "Яма", and "Élan" after "Zebra"; "amelie" did not find "Amélie". Titles are now brought to one form, "ё" counts as "е", and accents no longer stand in the way. Existing libraries are re-keyed once at the first start.
 - A title that ended in brackets lost the closing one (`Побег из Шоушенка (The Shawshank Redemption`), and one that began with them lost the opening one (`500) Days of Summer`). A cut named in brackets, `Blade Runner (Final Cut)`, is now read as the cut.
 - A file whose name is not UTF-8 text (Windows-1251 or KOI8-R bytes left by an old FTP or Windows client) became a title made of question marks that could not be played. Such files are left out, and the library says how many there are and which comes first.
+- **A number put in front of a film to keep a series in order was taken for part of its name** (`04. Голодные игры - Сойка-пересмешница. Часть 2`), and TMDB found nothing under such a name. The number is now read as the film's place in its series, where at least two films of a folder carry one. A lone `1. Mai` keeps its name.
 
 ### Changed
 
@@ -36,7 +43,10 @@
 - `packaging/kinoteka.service` is now exactly the unit `kinoteka install` writes (data in `/var/lib/kinoteka` through `StateDirectory`, settings from `/etc/kinoteka/kinoteka.env`).
 - The `tmdb.language` setting is `auto` unless set, and takes `auto` or a language tag (`ru`, `ru-RU`, `pt-BR`); anything else is refused. It used to be `en-US` and took any text.
 - Among a title's trailers, one in the title's language now comes before an official one in another language.
-- The database moves to schema version 3 (the re-keying above). A database opened by this version can no longer be opened by an older one.
+- The database moves to schema version 4 (the re-keying above, and what series and the automatic fetch remember). A database opened by this version can no longer be opened by an older one.
+- The first scan after this update reads every title's name again, so numbers in front of films go and series form. Titles you edited or fetched keep what they have.
+- The set TMDB keeps a fetched film in is now called by its plain name ("The Matrix", not "The Matrix Collection"), and a collection a scan or a fetch made is listed once it holds two titles, not one. A film already in a series by its folder or its NFO file is not put into TMDB's set as well.
+- `GET /items` takes `group=series` and answers `grouped`; item summaries carry `series` and `languages`; `GET /home` marks rows of films as `grouped`. New: `GET /fetch`, `GET /fetch/progress`, `POST /fetch/run`, `POST /fetch/stop`, the setting `fetch.auto` and the event `fetch.finished`.
 
 ## 0.2.0
 

@@ -4,7 +4,7 @@ use super::items::{add_image, item_event};
 use super::AppState;
 use crate::error::{AppError, Result};
 use crate::lang;
-use crate::scan::sync::{person_id, set_collection, set_genres};
+use crate::scan::sync::{in_scanned_collection, person_id, set_collection, set_genres};
 use crate::tmdb::{self, movie_certification, tv_certification, valid_image_path, Kind, Tmdb};
 use crate::util::{now, search_key, sort_key};
 use axum::body::Body;
@@ -18,18 +18,20 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-struct ItemInfo {
-    kind: Kind,
-    title: String,
-    original_title: Option<String>,
+pub(crate) struct ItemInfo {
+    pub kind: Kind,
+    pub title: String,
+    pub original_title: Option<String>,
     /// Where the title is in its library: the folder or file it was read from.
-    path: String,
-    year: Option<i32>,
-    tmdb_id: Option<i64>,
-    imdb_id: Option<String>,
+    pub path: String,
+    pub year: Option<i32>,
+    pub tmdb_id: Option<i64>,
+    pub imdb_id: Option<String>,
+    /// What the series is called that the film's folder puts it in: as the scan named it, and as it is named now.
+    pub series: Vec<String>,
 }
 
-fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
+pub(crate) fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
     type Row = (String, String, Option<String>, String, Option<i32>, Option<i64>, Option<String>);
     let (kind, title, original_title, path, year, tmdb_id, imdb_id): Row = conn
         .query_row("SELECT kind, title, original_title, path, year, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
@@ -42,7 +44,17 @@ fn item_info(conn: &Connection, id: i64) -> Result<ItemInfo> {
         "show" => Kind::Tv,
         _ => return Err(AppError::bad("only movies and shows can be fetched")),
     };
-    Ok(ItemInfo { kind, title, original_title, path, year, tmdb_id, imdb_id })
+    let mut series: Vec<String> = Vec::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.scan_name, c.name FROM collection_items ci JOIN collections c ON c.id=ci.collection_id WHERE ci.item_id=?1 AND ci.source='folder'",
+    )?;
+    for row in stmt.query_map([id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))? {
+        let (scan_name, name) = row?;
+        for name in [scan_name, Some(name)].into_iter().flatten() {
+            push_new(&mut series, &name);
+        }
+    }
+    Ok(ItemInfo { kind, title, original_title, path, year, tmdb_id, imdb_id, series })
 }
 
 /// The language this title's details come in: one asked for by hand for this
@@ -55,27 +67,94 @@ fn language_for(app: &AppState, info: &ItemInfo, asked: Option<&str>) -> Result<
     }
 }
 
-/// What to look a title up by, best first: the title it has, then the other
-/// names it is known by — its original title, and what its file is called
-/// (a title someone changed by hand may no longer be what TMDB knows).
-fn search_names(info: &ItemInfo) -> Vec<String> {
-    let mut names: Vec<String> = vec![info.title.clone()];
-    names.extend(info.original_title.clone());
-    let on_disk = lang::parsed_name_on_disk(&info.path);
-    names.push(on_disk.title);
-    names.extend(on_disk.alt);
-    // "Матрица (HD)": the part in front of the brackets.
-    if let Some((front, _)) = info.title.split_once('(') {
-        names.push(front.to_string());
+/// The names a title goes by here.
+pub(crate) struct Names {
+    /// Its names in full: the title it has, its original title, and what its
+    /// file is called (a title someone changed by hand may no longer be what
+    /// TMDB knows); then the same without what is no part of a name, a
+    /// number put in front ("02. Голодные игры - И вспыхнет пламя") or words
+    /// in brackets behind ("Матрица (HD)").
+    pub own: Vec<String>,
+    /// The part of each in front of a dash or a colon ("Голодные игры"):
+    /// most often a series' name. Something to search under, when TMDB
+    /// spells the rest of the title another way; not a name of the title.
+    pub fronts: Vec<String>,
+    /// The series the film's folder puts it in. A TMDB title that begins
+    /// with it, of the film's year, is a part of that series.
+    pub series: Vec<String>,
+}
+
+impl Names {
+    /// What to search TMDB under, best first. TMDB finds nothing under a
+    /// name with one word too many, so the plainer forms come after the full.
+    pub fn to_search(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for name in self.own.iter().chain(&self.series).chain(&self.fronts) {
+            push_new(&mut out, name);
+        }
+        out.truncate(6);
+        out
     }
-    let mut out: Vec<String> = Vec::new();
-    for n in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-        if !out.iter().any(|o| o.to_lowercase() == n.to_lowercase()) {
-            out.push(n.to_string());
+}
+
+fn push_new(list: &mut Vec<String>, name: &str) {
+    let name = name.trim();
+    if !name.is_empty() && !list.iter().any(|o| o.to_lowercase() == name.to_lowercase()) {
+        list.push(name.to_string());
+    }
+}
+
+/// One name without a number put in front of it to keep a series in order,
+/// and without what follows it in brackets.
+fn plainer(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let unnumbered = crate::scan::names::order_prefix(name.trim()).map(|(_, rest)| rest).unwrap_or(name.trim());
+    push_new(&mut out, unnumbered);
+    if let Some((front, _)) = unnumbered.split_once(['(', '[']) {
+        if front.chars().filter(|c| c.is_alphabetic()).count() >= 2 {
+            push_new(&mut out, front);
         }
     }
-    out.truncate(4);
+    out.retain(|o| o.to_lowercase() != name.trim().to_lowercase());
     out
+}
+
+/// The part of a name in front of what divides a title from its subtitle.
+fn front_of(name: &str) -> Option<String> {
+    let at = [" - ", " – ", " — ", ": ", ". "].iter().filter_map(|sep| name.find(sep)).min()?;
+    let front = name[..at].trim();
+    (front.chars().filter(|c| c.is_alphabetic()).count() >= 4).then(|| front.to_string())
+}
+
+pub(crate) fn names_of(info: &ItemInfo) -> Names {
+    let on_disk = lang::parsed_name_on_disk(&info.path);
+    let mut own: Vec<String> = Vec::new();
+    push_new(&mut own, &info.title);
+    if let Some(original) = &info.original_title {
+        push_new(&mut own, original);
+    }
+    for name in [Some(on_disk.title), on_disk.alt].into_iter().flatten() {
+        // What a scan already took a number off is searched without it only: under "04. …" TMDB finds nothing.
+        let numbered_form_of_title = crate::scan::names::order_prefix(name.trim())
+            .is_some_and(|(_, rest)| rest.trim().to_lowercase() == info.title.trim().to_lowercase());
+        if !numbered_form_of_title {
+            push_new(&mut own, &name);
+        }
+    }
+    for name in own.clone() {
+        for plain in plainer(&name) {
+            push_new(&mut own, &plain);
+        }
+    }
+    let mut fronts: Vec<String> = Vec::new();
+    for name in &own {
+        if let Some(front) = front_of(name) {
+            if !own.iter().any(|o| o.to_lowercase() == front.to_lowercase()) {
+                push_new(&mut fronts, &front);
+            }
+        }
+    }
+    Names { own, fronts, series: info.series.clone() }
 }
 
 fn s(v: &Value) -> Option<String> {
@@ -118,20 +197,42 @@ pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): 
         let year = if custom.is_some() { asked_year } else { asked_year.or(info.year) };
         // TMDB finds a title by its name in any language; the language asked
         // for only decides which language the answers are written in.
-        let (query, found) = match custom {
-            Some(text) => (text.to_string(), tmdb.search(info.kind, text, year)?),
-            None => {
-                let mut tried = (info.title.clone(), Vec::new());
-                for name in search_names(&info) {
-                    let found = tmdb.search(info.kind, &name, year)?;
-                    if !found.is_empty() {
-                        tried = (name, found);
-                        break;
+        let (first, tries, year) = match custom {
+            // What was typed, and then the same made plainer: a pasted file
+            // name ("02. Голодные игры - И вспыхнет пламя (2013) BDRip") finds its film too.
+            Some(text) => {
+                let parsed = crate::scan::names::parse_movie_name(text);
+                let mut tries: Vec<String> = Vec::new();
+                push_new(&mut tries, text);
+                for name in [Some(parsed.title), parsed.alt].into_iter().flatten() {
+                    push_new(&mut tries, &name);
+                }
+                for name in tries.clone() {
+                    for plain in plainer(&name) {
+                        push_new(&mut tries, &plain);
                     }
                 }
-                tried
+                for name in tries.clone() {
+                    if let Some(front) = front_of(&name) {
+                        push_new(&mut tries, &front);
+                    }
+                }
+                tries.truncate(6);
+                (text.to_string(), tries, year.or(parsed.year))
             }
+            None => (info.title.clone(), names_of(&info).to_search(), year),
         };
+        let mut tried = (first, Vec::new());
+        for (n, name) in tries.iter().enumerate() {
+            // A year read out of what was typed belongs to the cleaned-up forms, not to the text as typed.
+            let with_year = if custom.is_some() && n == 0 { asked_year } else { year };
+            let found = tmdb.search(info.kind, name, with_year)?;
+            if !found.is_empty() {
+                tried = (name.clone(), found);
+                break;
+            }
+        }
+        let (query, found) = tried;
         let mut list: Vec<Value> = found.iter().map(|r| candidate(info.kind, r, false)).collect();
 
         // Ids from an NFO file or a `{tmdb-123}` folder tag beat any search.
@@ -195,6 +296,57 @@ pub async fn proxy_image(State(app): State<AppState>, Query(q): Query<ImageProxy
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
     Ok(res)
+}
+
+/// Where fetching on its own stands: the switch, a run in progress or the
+/// last one, and the titles a run left for a person to place.
+pub async fn auto_status(State(app): State<AppState>) -> Result<Json<Value>> {
+    let run = app.autofetch.status();
+    let out = super::blocking(|| -> Result<Value> {
+        let c = app.db.get()?;
+        let waiting = crate::autofetch::waiting(&c, &lang::stored(&app.db))?;
+        Ok(json!({
+            "auto": app.db.setting_bool("fetch.auto", false),
+            // Whether a run could start at all: not offline, and a TMDB key is there.
+            "possible": crate::autofetch::possible(&app),
+            "run": run,
+            // Films and shows without details that no run has looked up yet…
+            "waiting": waiting.0,
+            // …and those whose details are in another language than is wanted now.
+            "other_language": waiting.1,
+            "needs_a_look": crate::autofetch::needs_a_look(&c)?,
+        }))
+    })?;
+    Ok(Json(out))
+}
+
+/// Whether details are being fetched right now and how far that is, for the
+/// line the library pages show meanwhile. Open to whoever may watch; it
+/// names no title.
+pub async fn auto_progress(State(app): State<AppState>) -> Json<Value> {
+    let run = app.autofetch.status();
+    Json(json!({ "running": run.running, "done": run.done, "total": run.total }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct RunBody {
+    /// Also take the titles an earlier run could not place.
+    #[serde(default)]
+    again: bool,
+}
+
+/// "Fetch now": one run over every film and show, whatever the switch says.
+pub async fn auto_run(State(app): State<AppState>, body: Option<Json<RunBody>>) -> Result<Json<Value>> {
+    // Says why not, when it cannot: offline, or no key.
+    super::blocking(|| Tmdb::from_settings(&app.cfg, &app.db).map(|_| ()))?;
+    let scope = if body.is_some_and(|b| b.again) { crate::autofetch::Scope::Again } else { crate::autofetch::Scope::New };
+    let started = app.autofetch.start(&app, scope);
+    Ok(Json(json!({ "ok": true, "started": started })))
+}
+
+pub async fn auto_stop(State(app): State<AppState>) -> Json<Value> {
+    app.autofetch.stop();
+    Json(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
@@ -265,7 +417,7 @@ fn capitalised(name: String) -> String {
     }
 }
 
-fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>) -> Result<Value> {
+pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>) -> Result<Value> {
     let info = item_info(&*app.db.get()?, id)?;
     let pick = language_for(app, &info, asked_language)?;
     let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&pick.tag);
@@ -426,7 +578,14 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str
         tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'tmdb') WHERE id=?1", [id])?;
     }
     if movie {
-        set_collection(&tx, id, "tmdb", d["belongs_to_collection"]["name"].as_str())?;
+        // The set TMDB puts the film in. It is shown as a series among films, so by its plain
+        // name ("The Hunger Games"); a film already kept in a series by its folder or its NFO
+        // stays in that one alone, and that series takes the name further down.
+        let set = &d["belongs_to_collection"];
+        let name = s(&set["name"]);
+        tx.execute("UPDATE items SET set_tmdb=?2, set_name=?3 WHERE id=?1", params![id, set["id"].as_i64(), name])?;
+        let theirs = name.map(|n| crate::scan::names::set_plain(&n)).filter(|_| !in_scanned_collection(&tx, id).unwrap_or(false));
+        set_collection(&tx, id, "tmdb", theirs.as_deref())?;
     }
     // Replace artwork from an earlier fetch; uploads and local files stay.
     if !art.is_empty() {
@@ -482,6 +641,23 @@ fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str
         }
     }
     crate::scan::sync::prune_collections(&tx)?;
+    // Which language the details are in now. One asked for by hand for this
+    // title is marked, so that a later automatic run does not fetch it again
+    // in the language everything else has.
+    let by_hand = asked_language.map(str::trim).is_some_and(|a| !a.is_empty());
+    tx.execute(
+        "UPDATE items SET meta_lang=?2, fetch_tried=?3, fetch_note=NULL, meta_lang_chosen=?4 WHERE id=?1",
+        params![id, pick.tag, now(), by_hand],
+    )?;
+    // A series the film's folder makes is called what its films are now called.
+    let series: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT collection_id FROM collection_items WHERE item_id=?1 AND source='folder'")?;
+        let rows = stmt.query_map([id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for collection in series {
+        crate::scan::sync::name_series(&tx, collection)?;
+    }
     tx.commit()?;
     for f in stale_files {
         if std::path::Path::new(&f).starts_with(app.cfg.meta_dir()) {

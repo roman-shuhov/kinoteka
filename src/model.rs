@@ -28,7 +28,12 @@ pub fn item_cols() -> String {
            WHEN 'season' THEN (SELECT COUNT(*) FROM items e LEFT JOIN playstate ep ON ep.item_id=e.id
                                WHERE e.parent_id=i.id AND COALESCE(ep.played,0)=0)
          END AS unplayed,
-         r.title AS root_title",
+         r.title AS root_title,
+         sc.id AS series_id, sc.name AS series_name,
+         CASE WHEN sc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM {SERIES_FILMS}) END AS series_count,
+         (SELECT group_concat(json_extract(a.value, '$.language')) FROM files f,
+                 json_each(CASE WHEN json_valid(f.probe) THEN f.probe ELSE '{{}}' END, '$.audio') a
+          WHERE f.item_id=i.id AND f.role='main') AS audio_langs",
         img("i.id", "poster", "poster"),
         img("i.id", "backdrop", "backdrop"),
         img("i.id", "thumb", "thumb"),
@@ -38,7 +43,43 @@ pub fn item_cols() -> String {
     )
 }
 
-pub const ITEM_FROM: &str = "FROM items i LEFT JOIN playstate p ON p.item_id=i.id LEFT JOIN items r ON r.id=i.root_id";
+/// `sc` is the series a film belongs to: a collection a scan or a fetch put
+/// it in (never one it was added to by hand), the one from its folder first.
+pub const ITEM_FROM: &str = "FROM items i LEFT JOIN playstate p ON p.item_id=i.id LEFT JOIN items r ON r.id=i.root_id
+     LEFT JOIN collections sc ON i.kind='movie' AND sc.id=(
+       SELECT ci.collection_id FROM collection_items ci
+       WHERE ci.item_id=i.id AND ci.source IN ('folder', 'nfo', 'tmdb')
+       ORDER BY (ci.source='folder') DESC, (ci.source='nfo') DESC, ci.collection_id LIMIT 1)";
+
+/// The films of the series `sc` that stand in the same library as film `i`.
+const SERIES_FILMS: &str = "collection_items x JOIN items xi ON xi.id=x.item_id
+     WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie'";
+
+/// True for every film that is no part of a series, and for the first film
+/// of each series: a list filtered by this shows a series once.
+pub fn one_per_series() -> String {
+    format!(
+        "(sc.id IS NULL OR (SELECT COUNT(*) FROM {SERIES_FILMS}) < 2
+          OR i.id=(SELECT xi.id FROM {SERIES_FILMS} ORDER BY x.ord, xi.year IS NULL, xi.year, xi.sort_title, xi.id LIMIT 1))"
+    )
+}
+
+/// When the series film `i` stands for last gained a film; for any other
+/// film, when it was added. A series comes forward among the recently added
+/// when a new part of it arrives.
+pub fn newest_in_series() -> String {
+    format!("COALESCE((SELECT MAX(xi.added_at) FROM {SERIES_FILMS}), i.added_at)")
+}
+
+/// A series of films, as the card of its first film carries it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Series {
+    /// The collection's id: `/collections/{id}` lists the films in order.
+    pub id: i64,
+    pub name: String,
+    /// How many of its films this library has.
+    pub count: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Images {
@@ -84,6 +125,22 @@ pub struct ItemSummary {
     pub children: i64,
     pub unplayed: Option<i64>,
     pub root_title: Option<String>,
+    /// The series a film is part of, when the library has two or more of its films.
+    pub series: Option<Series>,
+    /// The languages of a film's audio tracks, as two-letter codes where known: `["ru", "en"]`.
+    pub languages: Vec<String>,
+}
+
+/// "rus,eng,rus" as the file names its tracks, to `["ru", "en"]`.
+fn language_codes(tracks: Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tracks.as_deref().unwrap_or("").split(',').map(str::trim).filter(|t| !t.is_empty() && *t != "und") {
+        let code = crate::scan::names::lang_code(tag).map(str::to_string).unwrap_or_else(|| tag.to_lowercase());
+        if !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
 }
 
 fn image_url(id: Option<i64>) -> Option<String> {
@@ -140,6 +197,11 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
         children: r.get("children")?,
         unplayed: r.get("unplayed")?,
         root_title: r.get("root_title")?,
+        series: match (r.get::<_, Option<i64>>("series_id")?, r.get::<_, i64>("series_count")?) {
+            (Some(id), count) if count >= 2 => Some(Series { id, name: r.get("series_name")?, count }),
+            _ => None,
+        },
+        languages: language_codes(r.get("audio_langs")?),
     })
 }
 
@@ -160,6 +222,9 @@ pub struct ItemQuery {
     pub order: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// `series`: a series of films is listed once, by its first film. Only for
+    /// a plain list of a library; a search or a filter lists every film.
+    pub group: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -168,6 +233,8 @@ pub struct ItemPage {
     pub total: i64,
     pub offset: i64,
     pub limit: i64,
+    /// Each series of films is in the list once: the item that carries `series` stands for all of them.
+    pub grouped: bool,
 }
 
 pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
@@ -217,10 +284,23 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
         Some(false) => wh.push("p.played=1".into()),
         None => {}
     }
+    let narrowed = q.parent.is_some()
+        || q.root.is_some()
+        || q.collection.is_some()
+        || q.person.is_some()
+        || q.year.is_some()
+        || q.unplayed.is_some()
+        || q.genre.as_deref().is_some_and(|g| !g.is_empty())
+        || q.q.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let grouped = q.group.as_deref() == Some("series") && !narrowed;
+    if grouped {
+        wh.push(one_per_series());
+    }
     let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
     let desc = q.order.as_deref() == Some("desc");
     let dir = if desc { "DESC" } else { "ASC" };
     let order = match q.sort.as_deref().unwrap_or("title") {
+        "added" if grouped => format!("{} {dir}, i.id {dir}", newest_in_series()),
         "added" => format!("i.added_at {dir}, i.id {dir}"),
         "year" => format!("i.year IS NULL, i.year {dir}, i.sort_title"),
         "rating" => format!("i.rating IS NULL, i.rating {dir}, i.sort_title"),
@@ -237,7 +317,7 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
     let sql = format!("SELECT {} {ITEM_FROM} {where_sql} ORDER BY {order} LIMIT {limit} OFFSET {offset}", item_cols());
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt.query_map(params_from_iter(args.iter()), summary_from_row)?.collect::<rusqlite::Result<_>>()?;
-    Ok(ItemPage { items, total, offset, limit })
+    Ok(ItemPage { items, total, offset, limit, grouped })
 }
 
 /// Runs an arbitrary summary query (`tail` is everything after the FROM clause).
@@ -445,7 +525,8 @@ pub fn credits_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_js
 
 pub fn collections_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT c.id, c.name FROM collections c JOIN collection_items ci ON ci.collection_id=c.id WHERE ci.item_id=?1 ORDER BY c.name",
+        "SELECT c.id, c.name FROM collections c JOIN collection_items ci ON ci.collection_id=c.id
+         WHERE ci.item_id=?1 AND (c.auto=0 OR (SELECT COUNT(*) FROM collection_items n WHERE n.collection_id=c.id) >= 2) ORDER BY c.name",
     )?;
     let rows = stmt.query_map([item], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?;
     rows.collect()

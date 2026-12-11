@@ -62,6 +62,7 @@ const SETTINGS: &[&str] = &[
     "server.name",
     "tmdb.api_key",
     "tmdb.language",
+    "fetch.auto",
     "update.repo",
     "update.auto_check",
     "transcode.hwaccel",
@@ -93,6 +94,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "update.repo" => {
                     m.insert(key.to_string(), json!(app.updater.repo()));
                 }
+                "fetch.auto" => {
+                    // Off unless switched on: whether titles are looked up without anyone pressing Fetch.
+                    m.insert(key.to_string(), json!(app.db.setting_bool("fetch.auto", false)));
+                }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
                     let stored = crate::lang::stored(&app.db);
@@ -110,6 +115,7 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
 }
 
 pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>> {
+    let before = blocking(|| (app.db.setting_bool("fetch.auto", false), crate::lang::stored(&app.db)));
     blocking(|| -> Result<()> {
         for (key, value) in &body {
             if !SETTINGS.contains(&key.as_str()) {
@@ -156,6 +162,12 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
         }
         Ok(())
     })?;
+    // Fetching on its own was just switched on, or while it is on the language changed or a
+    // key was put in: look for the titles that now want details, or want them in another language.
+    let after = blocking(|| (app.db.setting_bool("fetch.auto", false), crate::lang::stored(&app.db)));
+    if after.0 && (after != before || body.contains_key("tmdb.api_key")) && blocking(|| crate::autofetch::possible(&app)) {
+        app.autofetch.start(&app, crate::autofetch::Scope::New);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

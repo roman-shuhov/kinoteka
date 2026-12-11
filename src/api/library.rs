@@ -217,10 +217,16 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
             &[],
         )?;
         let mut rows = Vec::new();
+        let movies_tail = format!(
+            "WHERE i.library_id=? AND i.kind='movie' AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",
+            crate::model::one_per_series(),
+            crate::model::newest_in_series()
+        );
         for lib in &libraries {
             let id = lib["id"].as_i64().unwrap_or(0);
             let (title, tail) = match lib["kind"].as_str().unwrap_or("") {
-                "movies" => ("Recently added", "WHERE i.library_id=? AND i.kind='movie' ORDER BY i.added_at DESC, i.id DESC LIMIT 24"),
+                // A series of films takes one place in the row, not one for each film.
+                "movies" => ("Recently added", movies_tail.as_str()),
                 "shows" => (
                     "Recently updated",
                     "WHERE i.library_id=? AND i.kind='show'
@@ -234,7 +240,8 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
             };
             let items = select_items(&c, tail, &[id.into()])?;
             if !items.is_empty() {
-                rows.push(json!({ "library": lib, "title": title, "items": items }));
+                // In a row of films, an item that carries `series` stands for the whole series.
+                rows.push(json!({ "library": lib, "title": title, "items": items, "grouped": lib["kind"] == "movies" }));
             }
         }
         // Next episode after the most recently finished one, per show.

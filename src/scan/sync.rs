@@ -100,8 +100,18 @@ fn default_title(f: &FoundItem) -> String {
 
 fn meta_sig(f: &FoundItem) -> String {
     let raw = format!(
-        "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-        f.name.title, f.name.year, f.name.edition, f.name.tmdb_id, f.name.imdb_id, f.alt_title, f.index, f.index_end, f.season, f.nfo
+        "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        f.name.title,
+        f.name.year,
+        f.name.edition,
+        f.name.tmdb_id,
+        f.name.imdb_id,
+        f.alt_title,
+        f.index,
+        f.index_end,
+        f.season,
+        f.nfo,
+        f.series
     );
     sha256_hex(raw.as_bytes())[..20].to_string()
 }
@@ -184,6 +194,102 @@ pub fn set_collection(tx: &Connection, item: i64, source: &str, name: Option<&st
         )?;
     }
     Ok(())
+}
+
+/// Puts a film into the series its folder makes, at its place in it, or takes
+/// it out again. What the owner arranged on disk goes before the collection
+/// TMDB would put the film in, so one series is not shown twice.
+///
+/// The series is found again by the name the scan gave it (`scan_name`), so
+/// it may be called something else by now: renamed by its owner, or named in
+/// the language its films were fetched in.
+pub fn set_series(tx: &Connection, item: i64, series: Option<&(String, i32)>) -> rusqlite::Result<()> {
+    let was: Vec<i64> = {
+        let mut stmt = tx.prepare_cached("SELECT collection_id FROM collection_items WHERE item_id=?1 AND source='folder'")?;
+        let rows = stmt.query_map([item], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    tx.execute("DELETE FROM collection_items WHERE item_id=?1 AND source='folder'", [item])?;
+    let mut now_in = None;
+    if let Some((name, place)) = series.map(|(name, place)| (name.trim(), place)).filter(|(name, _)| !name.is_empty()) {
+        let known: Option<i64> =
+            tx.query_row("SELECT id FROM collections WHERE scan_name=?1 ORDER BY id LIMIT 1", [name], |r| r.get(0)).optional()?;
+        let id = match known {
+            Some(id) => id,
+            None => {
+                // A collection that already has this name is the same series: the scan takes it on.
+                tx.execute(
+                    "INSERT INTO collections(name, scan_name, auto, created_at) VALUES(?1, ?1, 1, ?2)
+                     ON CONFLICT(name) DO UPDATE SET scan_name=COALESCE(scan_name, excluded.scan_name)",
+                    params![name, now()],
+                )?;
+                tx.query_row("SELECT id FROM collections WHERE name=?1", [name], |r| r.get(0))?
+            }
+        };
+        tx.execute(
+            "INSERT INTO collection_items(collection_id, item_id, source, ord) VALUES(?1, ?2, 'folder', ?3)
+             ON CONFLICT(collection_id, item_id) DO UPDATE SET source='folder', ord=excluded.ord",
+            params![id, item, place],
+        )?;
+        tx.execute("DELETE FROM collection_items WHERE item_id=?1 AND source='tmdb'", [item])?;
+        now_in = Some(id);
+    }
+    for id in was.into_iter().chain(now_in) {
+        name_series(tx, id)?;
+    }
+    Ok(())
+}
+
+/// Gives a series a scan made the best name known for it:
+///
+/// 1. what TMDB calls the set its films are, once two or more of them are
+///    fetched and TMDB puts them all in one set, in the language of the
+///    latest fetch ("The Hunger Games", "Голодные игры"), unless TMDB has
+///    no name for the set in that language and answered in English;
+/// 2. or what the names of its films share, as they are now;
+/// 3. or what the scan called it.
+///
+/// A series its owner renamed or added to is theirs, and keeps its name.
+pub fn name_series(tx: &Connection, collection: i64) -> rusqlite::Result<()> {
+    let row: Option<(String, String)> = tx
+        .query_row("SELECT name, scan_name FROM collections WHERE id=?1 AND auto=1 AND scan_name IS NOT NULL", [collection], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((name, scan_name)) = row else { return Ok(()) };
+    // A film of the series: its title, the set TMDB keeps it in (id and name), the language it was fetched in, and when.
+    type Film = (String, Option<i64>, Option<String>, Option<String>, i64);
+    let films: Vec<Film> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT i.title, i.set_tmdb, i.set_name, i.meta_lang, COALESCE(i.fetch_tried, 0)
+             FROM collection_items ci JOIN items i ON i.id=ci.item_id WHERE ci.collection_id=?1 AND ci.source='folder' ORDER BY ci.ord, i.id",
+        )?;
+        let rows = stmt.query_map([collection], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let fetched: Vec<&Film> = films.iter().filter(|f| f.3.is_some()).collect();
+    let one_set = fetched.len() >= 2 && fetched[0].1.is_some() && fetched.iter().all(|f| f.1 == fetched[0].1);
+    let theirs = fetched
+        .iter()
+        .max_by_key(|f| f.4)
+        .filter(|_| one_set)
+        .and_then(|f| Some((f.3.as_deref()?, super::names::set_plain(f.2.as_deref()?))))
+        .filter(|(language, name)| !name.is_empty() && crate::lang::written_like(language, name))
+        .map(|(_, name)| name);
+    let titles: Vec<&str> = films.iter().map(|f| f.0.as_str()).collect();
+    let shared = super::names::series_name("", &titles, false);
+    for candidate in [theirs, shared, Some(scan_name)].into_iter().flatten() {
+        // No two collections share a name: where another one has the best name, the next best is taken.
+        if candidate == name || tx.execute("UPDATE OR IGNORE collections SET name=?1 WHERE id=?2", params![candidate, collection])? > 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the scanner has already put this title into a collection (its folder's series, or the set its NFO names).
+pub fn in_scanned_collection(tx: &Connection, item: i64) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM collection_items WHERE item_id=?1 AND source IN ('folder', 'nfo'))", [item], |r| r.get(0))
 }
 
 /// Drops automatically created collections that no longer have members.
@@ -280,6 +386,7 @@ impl Ctx<'_> {
                 set_genres(self.tx, id, &m.genres)?;
                 self.set_credits(id, &m)?;
                 set_collection(self.tx, id, "nfo", m.set.as_deref())?;
+                set_series(self.tx, id, f.series.as_ref())?;
                 if matches!(f.kind, "movie" | "show" | "episode" | "photo" | "video") {
                     self.res.added.push(ItemRef {
                         id,
@@ -353,6 +460,7 @@ impl Ctx<'_> {
             self.set_credits(id, &m)?;
         }
         set_collection(self.tx, id, "nfo", m.set.as_deref())?;
+        set_series(self.tx, id, f.series.as_ref())?;
         Ok(())
     }
 
@@ -573,6 +681,106 @@ mod tests {
         db.get().unwrap().execute("UPDATE libraries SET paths=?1 WHERE id=1", [&only_a]).unwrap();
         scan(&db, &[&a]);
         assert!(films(&db).is_empty());
+    }
+
+    #[test]
+    fn a_series_keeps_its_films_whatever_it_is_called() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (lib, saga) = (tmp.path().join("lib"), tmp.path().join("lib").join("Saga"));
+        std::fs::create_dir_all(&saga).unwrap();
+        for name in ["01. Сага - Начало (2001).mkv", "02. Сага - Конец (2002).mkv"] {
+            std::fs::write(saga.join(name), b"not really a film").unwrap();
+        }
+        let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
+        let paths = serde_json::to_string(&[lib.to_string_lossy()]).unwrap();
+        db.get()
+            .unwrap()
+            .execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', ?1, 0)", [&paths])
+            .unwrap();
+        let series = |db: &crate::db::Db| -> Vec<(i64, String, i64)> {
+            let conn = db.get().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT c.id, c.name, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) FROM collections c ORDER BY c.id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.flatten().collect()
+        };
+        // What a fetch leaves on a film: its name and language, and the set TMDB puts it in.
+        let when = std::cell::Cell::new(0);
+        let fetched_in = |db: &crate::db::Db, language: &str, like: &str, title: &str, set: i64, set_name: &str| {
+            let conn = db.get().unwrap();
+            when.set(when.get() + 1);
+            let changed = conn
+                .execute(
+                    "UPDATE items SET title=?2, meta_lang=?6, set_tmdb=?3, set_name=?4, fetch_tried=?5, locks='{\"title\":\"tmdb\"}' WHERE title LIKE ?1",
+                    params![like, title, set, set_name, when.get(), language],
+                )
+                .unwrap();
+            assert_eq!(changed, 1, "{like}");
+            let id: i64 = conn.query_row("SELECT id FROM collections WHERE scan_name='Сага'", [], |r| r.get(0)).unwrap();
+            name_series(&conn, id).unwrap();
+        };
+        let fetched =
+            |db: &crate::db::Db, like: &str, title: &str, set: i64, set_name: &str| fetched_in(db, "en-US", like, title, set, set_name);
+
+        scan(&db, &[&lib]);
+        assert_eq!(films(&db), ["Сага - Конец", "Сага - Начало"]);
+        let id = series(&db)[0].0;
+        assert_eq!(series(&db), [(id, "Сага".to_string(), 2)]);
+
+        // One film fetched says nothing yet; two that TMDB keeps in one set name the series, in the language of the later fetch.
+        fetched(&db, "%Начало", "The Beginning", 77, "Saga Collection");
+        assert_eq!(series(&db), [(id, "Сага".to_string(), 2)]);
+        fetched(&db, "%Конец", "The End", 77, "Saga Collection");
+        assert_eq!(series(&db), [(id, "Saga".to_string(), 2)]);
+        fetched_in(&db, "ru-RU", "%Beginning", "Начало", 77, "Сага (Коллекция)");
+        assert_eq!(series(&db), [(id, "Сага".to_string(), 2)]);
+        // Where TMDB has no name for the set in the language and answers in English, that is no name for it:
+        // what the films' names share is, and failing that what the scan called it.
+        fetched_in(&db, "ru-RU", "%End", "Сказание: Конец", 77, "Saga Collection");
+        fetched_in(&db, "ru-RU", "Начало", "Сказание: Начало", 77, "Saga Collection");
+        assert_eq!(series(&db), [(id, "Сказание".to_string(), 2)]);
+        fetched(&db, "%Начало", "Saga: The Beginning", 77, "Saga Collection");
+        fetched(&db, "%Конец", "Saga: The End", 77, "Saga Collection");
+        assert_eq!(series(&db), [(id, "Saga".to_string(), 2)]);
+
+        // A film that joins the folder later joins the series, though the scan knows it by another name than it has now.
+        std::fs::write(saga.join("03. Сага - Потом (2003).mkv"), b"not really a film").unwrap();
+        scan(&db, &[&lib]);
+        assert_eq!(series(&db), [(id, "Saga".to_string(), 3)]);
+        let order: Vec<String> = {
+            let conn = db.get().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT i.title FROM collection_items ci JOIN items i ON i.id=ci.item_id WHERE ci.collection_id=?1 ORDER BY ci.ord",
+                )
+                .unwrap();
+            let rows = stmt.query_map([id], |r| r.get(0)).unwrap();
+            rows.flatten().collect()
+        };
+        assert_eq!(order, ["Saga: The Beginning", "Saga: The End", "Сага - Потом"]);
+
+        // TMDB keeps the third film in another set: the series is the owner's own. It is called
+        // what its films' names share, and failing that what the scan called it.
+        fetched(&db, "%Потом", "Later", 78, "Later Collection");
+        assert_eq!(series(&db), [(id, "Сага".to_string(), 3)]);
+        fetched(&db, "Later", "Saga: After", 78, "Later Collection");
+        assert_eq!(series(&db), [(id, "Saga".to_string(), 3)]);
+
+        // A name another collection has is not taken from it.
+        db.get().unwrap().execute("INSERT INTO collections(name, auto, created_at) VALUES('Saga Forever', 0, 0)", []).unwrap();
+        fetched(&db, "%After", "Saga Forever", 78, "Later Collection");
+        fetched(&db, "%Beginning", "Saga Forever: The Beginning", 77, "Saga Collection");
+        fetched(&db, "%End", "Saga Forever: The End", 77, "Saga Collection");
+        assert_eq!(series(&db)[0], (id, "Сага".to_string(), 3));
+
+        // Renamed by its owner, it keeps that name through fetches and scans, and still takes in what the folder gains and loses.
+        db.get().unwrap().execute("UPDATE collections SET name='Моя сага', auto=0 WHERE id=?1", [id]).unwrap();
+        fetched(&db, "%End", "Saga: The End", 77, "Saga Collection");
+        std::fs::write(saga.join("04. Сага - Ещё (2004).mkv"), b"not really a film").unwrap();
+        std::fs::remove_file(saga.join("01. Сага - Начало (2001).mkv")).unwrap();
+        scan(&db, &[&lib]);
+        assert_eq!(series(&db)[0], (id, "Моя сага".to_string(), 3));
     }
 
     #[test]

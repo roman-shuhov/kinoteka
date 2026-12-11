@@ -343,6 +343,8 @@ pub fn state(cfg: &Config, db: &crate::db::Db) -> Result<Value> {
             // "auto": each title in the language it is named in. Or one language for all, as a tag.
             "language": crate::lang::stored(db),
             "languages": crate::lang::choices_json(&crate::lang::stored(db)),
+            // Whether films and shows are looked up without anyone pressing Fetch. Off unless switched on.
+            "auto": db.setting_bool("fetch.auto", false),
             "offline": cfg.offline,
         },
         "access": { "outside": modes.outside_str(), "home": modes.home_str(), "accounts": users, "min_password": crate::auth::MIN_PASSWORD },

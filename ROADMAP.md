@@ -12,6 +12,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 ## Playback
 
+- **Casting to a TV** from the web client: AirPlay from Safari and Cast from Chrome, through what the browsers offer themselves, with no script loaded from anyone.
 - **Stream copy**: when only the container or the audio is the problem (H.264 in MKV with DTS), remux instead of re-encoding the video.
 - HEVC output (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is.
 - Burn-in of image-based subtitles (PGS, VobSub).
@@ -23,6 +24,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 - Watch history per account (sign-in exists; progress is still shared by everyone).
 - Limiting an account to some libraries.
 - Pulling extras and theme music for many titles in one go, and a choice of quality.
+- A series' own poster and description from TMDB, and series sorted by their own name.
 - Multi-part movies (`cd1`/`cd2`), disc folders, date-based episodes.
 - Music libraries (albums and artists; theme music and soundtracks of films are already there).
 - Saving fetched artwork, pulled extras and NFO files next to the media, to keep libraries portable.

@@ -52,6 +52,9 @@ pub struct FoundItem {
     pub files: Vec<FoundFile>,
     pub images: Vec<FoundImage>,
     pub children: Vec<FoundItem>,
+    /// The film series this film is part of, going by the folder it is kept
+    /// in with the others, and its place in it (0 when the names give none).
+    pub series: Option<(String, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -272,13 +275,46 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         mains = tagged.drain(..).map(|t| t.0).collect();
     }
     if mains.is_empty() {
+        // Perhaps a series kept one film to a folder: "The Hunger Games/01. Голодные игры (2012)/…".
+        let mut films: Vec<usize> = Vec::new();
         for (sub, _) in &l.dirs {
+            let before = out.len();
             visit_movie_dir(sub, false, depth + 1, out);
+            if out.len() == before + 1 && out[before].kind == "movie" && out[before].key == path_str(sub) {
+                films.push(before);
+            }
+        }
+        let titles: Vec<String> = films.iter().map(|i| out[*i].name.title.clone()).collect();
+        let numbers = numbering(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        for (n, i) in films.iter().enumerate() {
+            if let (Some(_), Some((_, rest))) = (numbers[n], order_prefix(&titles[n])) {
+                out[*i].name.title = rest.trim().to_string();
+            }
+        }
+        if !is_root {
+            let clean: Vec<String> = films.iter().map(|i| out[*i].name.title.clone()).collect();
+            let folder = parse_movie_name(&name_of(dir)).title;
+            if let Some(series) =
+                series_name(&folder, &clean.iter().map(String::as_str).collect::<Vec<_>>(), numbers.iter().any(Option::is_some))
+            {
+                for (n, i) in films.iter().enumerate() {
+                    out[*i].series = Some((series.clone(), numbers[n].map(|n| n as i32).unwrap_or(0)));
+                }
+            }
         }
         return;
     }
 
-    let parsed: Vec<ParsedName> = mains.iter().map(|f| parse_movie_name(&f.stem)).collect();
+    // "01. Голодные игры (2012)", "02. …": numbers that keep a series in order are not part of the names.
+    let numbers = numbering(&mains.iter().map(|f| f.stem.as_str()).collect::<Vec<_>>());
+    let parsed: Vec<ParsedName> = mains
+        .iter()
+        .zip(&numbers)
+        .map(|(f, number)| match (number, order_prefix(&f.stem)) {
+            (Some(_), Some((_, rest))) => parse_movie_name(rest),
+            _ => parse_movie_name(&f.stem),
+        })
+        .collect();
     let same_movie = parsed.iter().all(|p| norm_title(&p.title) == norm_title(&parsed[0].title) && p.year == parsed[0].year);
     let subs: Vec<&Entry> = l.files.iter().filter(|f| is_subtitle_ext(&f.ext)).collect();
     let images: Vec<&Entry> = l.files.iter().filter(|f| is_image_ext(&f.ext)).collect();
@@ -353,11 +389,17 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         }
         out.push(item);
     } else {
-        // A folder of loose movies: every file stands on its own.
+        // A folder of loose movies: every file stands on its own. Kept in a folder
+        // of their own and numbered or named alike, they are a series.
+        let titles: Vec<&str> = parsed.iter().map(|p| p.title.as_str()).collect();
+        let series =
+            if is_root { None } else { series_name(&parse_movie_name(&name_of(dir)).title, &titles, numbers.iter().any(Option::is_some)) };
         for (i, f) in mains.iter().enumerate() {
             let stem = f.stem.to_lowercase();
             let alt_title = parsed[i].alt.clone();
-            let mut item = FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), alt_title, ..Default::default() };
+            let series = series.clone().map(|name| (name, numbers[i].map(|n| n as i32).unwrap_or(0)));
+            let mut item =
+                FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), alt_title, series, ..Default::default() };
             let mut file = f.file(None, None);
             file.sidecars = sidecars_for(&f.stem, &subs, false);
             item.files.push(file);
@@ -725,6 +767,73 @@ mod tests {
             ("Во все тяжкие", Some(2008), vec![(1, 1), (1, 2), (2, 3)])
         );
         assert_eq!((shows[1].name.title.as_str(), episodes(&shows[1])), ("Чернобыль", vec![(1, 1), (1, 2)]));
+    }
+
+    #[test]
+    fn films_kept_together_are_a_series_without_their_numbers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            // Loose in one folder, numbered: the layout of the library this was written for.
+            "The Hunger Games/01. Голодные игры (2012) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/02. Голодные игры - И вспыхнет пламя (2013) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/03. Голодные игры - Сойка-пересмешница. Часть 1(2014) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip 1080p [HEVC] 10 bit.ru.srt",
+            // One film to a folder, numbered.
+            "Брат/1. Брат (1997)/Брат.mkv",
+            "Брат/2. Брат 2 (2000)/Брат 2.mkv",
+            // Named alike, no numbers.
+            "Назад в будущее/Назад в будущее (1985).mkv",
+            "Назад в будущее/Назад в будущее 2 (1989).mkv",
+            "Назад в будущее/Назад в будущее 3 (1990).mkv",
+            // Films that only share a folder.
+            "Ghibli/Princess Mononoke (1997).mkv",
+            "Ghibli/Porco Rosso (1992).mkv",
+            // Numbered, but not a series by name: the folder says what they are.
+            "Советские комедии/1. Бриллиантовая рука (1968).mkv",
+            "Советские комедии/2. Кавказская пленница (1966).mkv",
+            // One numbered name among others is a title.
+            "Разное/1. Mai (2008).mkv",
+            "Разное/Heat (1995).mkv",
+            // In the library's own folder numbers go, and nothing is a series.
+            "001. Сталкер (1979).mkv",
+            "002. Солярис (1972).mkv",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        // A film as the walk found it: its title, its year, and the series it is in with its place there.
+        type Seen = (String, Option<i32>, Option<(String, i32)>);
+        let mut seen: Vec<Seen> = out.iter().map(|i| (i.name.title.clone(), i.name.year, i.series.clone())).collect();
+        seen.sort();
+        let series = |name: &str, place: i32| Some((name.to_string(), place));
+        let film = |title: &str, year: i32, series: Option<(String, i32)>| -> Seen { (title.to_string(), Some(year), series) };
+        let mut expect: Vec<Seen> = vec![
+            film("1. Mai", 2008, None),
+            film("Heat", 1995, None),
+            film("Porco Rosso", 1992, None),
+            film("Princess Mononoke", 1997, None),
+            film("Бриллиантовая рука", 1968, series("Советские комедии", 1)),
+            film("Брат", 1997, series("Брат", 1)),
+            film("Брат 2", 2000, series("Брат", 2)),
+            film("Голодные игры", 2012, series("Голодные игры", 1)),
+            film("Голодные игры - И вспыхнет пламя", 2013, series("Голодные игры", 2)),
+            film("Голодные игры - Сойка-пересмешница. Часть 1", 2014, series("Голодные игры", 3)),
+            film("Голодные игры - Сойка-пересмешница. Часть 2", 2015, series("Голодные игры", 4)),
+            film("Кавказская пленница", 1966, series("Советские комедии", 2)),
+            film("Назад в будущее", 1985, series("Назад в будущее", 0)),
+            film("Назад в будущее 2", 1989, series("Назад в будущее", 0)),
+            film("Назад в будущее 3", 1990, series("Назад в будущее", 0)),
+            film("Солярис", 1972, None),
+            film("Сталкер", 1979, None),
+        ];
+        expect.sort();
+        assert_eq!(seen, expect);
+        // The subtitle next to a numbered film is still found by the file's whole name.
+        let part2 = out.iter().find(|i| i.name.title.ends_with("Часть 2")).unwrap();
+        assert_eq!(part2.files[0].sidecars.len(), 1);
     }
 
     #[test]

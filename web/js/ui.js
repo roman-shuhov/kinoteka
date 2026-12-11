@@ -122,13 +122,45 @@ function progressBar(it) {
   return h('span', { class: 'progress' }, h('i', { style: { width: `${Math.min(100, (s.position / s.duration) * 100)}%` } }));
 }
 
-/** Poster card for movies, shows, seasons, collections. */
+/** What stands where a poster would: a still from the film itself with its name on it. */
+export function noPoster(it, title = it.title, sizes = '(max-width: 700px) 30vw, 13vw') {
+  if (!it.images || !it.images.thumb) return h('div', { class: 'blank' }, title);
+  const still = img(it.images.thumb, { widths: [320, 480, 780], sizes });
+  const card = h('div', { class: 'blank still' }, still, h('span', {}, title));
+  // No still to be had (the file is out of reach): the plain index card, as before.
+  still.addEventListener('error', () => { still.remove(); card.classList.remove('still'); });
+  return card;
+}
+
+const languageName = (() => {
+  try {
+    const names = new Intl.DisplayNames(['en'], { type: 'language' });
+    return (code) => { try { return names.of(code) || code; } catch { return code; } };
+  } catch { return (code) => code; }
+})();
+
+/** Small boxes with the languages a film can be heard in: RU EN. */
+export function languageBoxes(it, max = 3) {
+  const langs = (it.languages || []).filter(Boolean);
+  if (!langs.length) return null;
+  const label = `Audio in ${langs.map(languageName).join(', ')}`;
+  return h('span', { class: 'langs', title: label, 'aria-label': label },
+    langs.slice(0, max).map((l) => h('b', {}, l.toUpperCase())), langs.length > max ? h('b', {}, `+${langs.length - max}`) : null);
+}
+
+/** Poster card for movies, shows and seasons. With `opts.series`, the first film of a series stands for all of them and opens the series. */
 export function posterCard(it, opts = {}) {
+  const series = opts.series && it.series ? it.series : null;
+  const title = series ? series.name : it.title;
   const art = h('div', { class: 'art' },
-    it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : h('div', { class: 'blank' }, it.title),
-    progressBar(it), playedMark(it));
-  const sub = opts.sub !== undefined ? opts.sub : (it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '');
-  return h('a', { class: 'card', href: opts.href || `#/item/${it.id}`, title: it.title }, art, h('div', { class: 'title' }, it.title), sub ? h('div', { class: 'sub' }, sub) : null);
+    it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
+    series ? null : progressBar(it), series ? null : playedMark(it));
+  const sub = opts.sub !== undefined ? opts.sub
+    : series ? `${series.count} films`
+      : it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '';
+  const boxes = series || opts.sub !== undefined ? null : languageBoxes(it);
+  return h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
+    h('div', { class: 'title' }, title), sub || boxes ? h('div', { class: 'sub' }, sub ? h('span', {}, sub) : null, boxes) : null);
 }
 
 /** Landscape card for episodes, home videos, extras and albums. */

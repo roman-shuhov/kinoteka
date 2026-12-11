@@ -12,6 +12,21 @@ pub const AUTO: &str = "auto";
 /// What "auto" falls back on when a name is in Latin letters, which say nothing.
 pub const FALLBACK: &str = "en-US";
 
+/// Languages that are not written in Latin letters, among those TMDB has.
+const NOT_LATIN: &[&str] = &[
+    "ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg", "el", "hy", "he", "ar", "fa", "ur", "hi", "bn", "ta", "te", "th", "ka",
+    "ko", "ja", "zh", "cn",
+];
+
+/// Whether `text` could be in the language `tag` names, going by its
+/// letters alone: Latin letters for a language written in them, other letters
+/// for one that is not. TMDB answers in English where nobody has translated
+/// a name; this tells such a name from a translated one.
+pub fn written_like(tag: &str, text: &str) -> bool {
+    let code = tag.split(['-', '_']).next().unwrap_or(tag).to_lowercase();
+    of_script(text).is_some() == NOT_LATIN.contains(&code.as_str())
+}
+
 /// The language a piece of text is written in, as far as its letters tell:
 /// "ru" for Cyrillic (unless letters that only Ukrainian, Belarusian, Serbian,
 /// Macedonian or Kazakh have say otherwise), "ja" for kana, and so on. Latin

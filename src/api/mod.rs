@@ -43,6 +43,8 @@ pub struct App {
     pub updater: Updater,
     /// Downloads of extras and theme music.
     pub pull: Arc<crate::pull::PullManager>,
+    /// Looking titles up on its own, when the owner has asked for that.
+    pub autofetch: crate::autofetch::AutoFetch,
     /// Decides whether a connection comes from the home network.
     pub access: Access,
     /// Accounts, sessions and the access switches.
@@ -166,6 +168,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/people/{id}/image"
         | "/collections"
         | "/collections/{id}"
+        | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
@@ -375,6 +378,10 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}/photo", get(play::item_photo))
         .route("/items/{id}/fetch/search", get(fetch::search))
         .route("/items/{id}/fetch", post(fetch::apply))
+        .route("/fetch", get(fetch::auto_status))
+        .route("/fetch/progress", get(fetch::auto_progress))
+        .route("/fetch/run", post(fetch::auto_run))
+        .route("/fetch/stop", post(fetch::auto_stop))
         .route("/items/{id}/pull", get(fetch::pull_list).post(fetch::pull_start))
         .route("/pulls", get(fetch::pull_jobs))
         .route("/files/{id}", delete(fetch::pull_remove))

@@ -8,6 +8,7 @@
 mod access;
 mod api;
 mod auth;
+mod autofetch;
 mod config;
 mod datadir;
 mod db;
@@ -460,6 +461,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         images: images::Images::new(cfg.clone()),
         updater: update::Updater::new(cfg.clone(), db.clone()),
         pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),
+        autofetch: autofetch::AutoFetch::default(),
         tools: RwLock::new(media::tools::Tools::default()),
         tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
@@ -473,6 +475,18 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         plugins: plugin_host,
         hls: hls.clone(),
     });
+
+    // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
+    {
+        let app = Arc::downgrade(&app);
+        scanner.after_each_scan(move |_library| {
+            if let Some(app) = app.upgrade() {
+                if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {
+                    app.autofetch.start(&app, autofetch::Scope::New);
+                }
+            }
+        });
+    }
 
     // Probe ffmpeg in the background; the server is usable meanwhile.
     {

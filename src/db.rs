@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -163,6 +163,20 @@ CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
 ALTER TABLE files ADD COLUMN origin TEXT;   -- e.g. youtube:<id> for a pulled trailer
 "#;
 
+/// Version 4: what the automatic fetch needs to remember about a title, what
+/// a series of films needs to keep its name in step with them, and a quicker
+/// way from a film to the series it is in.
+const SCHEMA_V4: &str = r#"
+ALTER TABLE items ADD COLUMN meta_lang TEXT;        -- the language its fetched details are in, as TMDB's tag (ru-RU)
+ALTER TABLE items ADD COLUMN meta_lang_chosen INTEGER NOT NULL DEFAULT 0;  -- 1: someone chose that language for this title by hand
+ALTER TABLE items ADD COLUMN fetch_tried INTEGER;   -- when it was last looked up or fetched
+ALTER TABLE items ADD COLUMN fetch_note TEXT;       -- why the automatic fetch left it alone; NULL once details are fetched
+ALTER TABLE items ADD COLUMN set_tmdb INTEGER;      -- the set of films TMDB puts a fetched film in, by TMDB's id
+ALTER TABLE items ADD COLUMN set_name TEXT;         -- and what TMDB calls that set, in the language of the fetch
+ALTER TABLE collections ADD COLUMN scan_name TEXT;  -- what a scan calls a series it made from a folder; `name` may change, this finds it again
+CREATE INDEX idx_collection_items_item ON collection_items(item_id);
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -250,6 +264,9 @@ impl Db {
                 }
                 if (1..3).contains(&version) {
                     rekey_titles(&tx)?;
+                }
+                if version < 4 {
+                    tx.execute_batch(SCHEMA_V4)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
 import { who, loadWho, signOut } from './auth.js';
 import { themePref } from './music.js';
+import { fetchDetails } from './editor.js';
 
 const KINDS = { movies: 'Movies', shows: 'TV shows', photos: 'Photos', homevideos: 'Home videos' };
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
@@ -262,6 +263,61 @@ export function languageSelect(languages, current, attrs = {}) {
     (languages || []).map((l) => h('option', { value: l.tag, selected: current === l.tag }, l.name)));
 }
 
+export const AUTO_FETCH_HINT = 'On, each film and show is looked up after a scan and fetched in the language chosen here, and again when you change the language. A title that cannot be placed with certainty is left as it is and listed for you. Off, nothing is contacted until you press Fetch on a title.';
+
+/** Where fetching on its own stands, kept up to date while a run is going. */
+function fetchRun(ctx) {
+  const box = h('div', { class: 'fetch-run' });
+  let timer = null;
+  let gone = false;
+  ctx.cleanup(() => { gone = true; clearTimeout(timer); });
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const act = (path, body) => (e) => run(e.currentTarget, async () => { await api.post(path, body); await draw(); });
+  async function draw() {
+    let f;
+    try { f = await api.get('/fetch'); } catch { return; }
+    if (gone) return;
+    const r = f.run;
+    const parts = [];
+    if (r.running) {
+      parts.push(h('p', { class: 'status busy' }, h('span', { class: 'dot' }),
+        `Fetching details: ${r.done} of ${r.total}${r.current ? `, now “${r.current}”` : ''}`),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: act('/fetch/stop') }, 'Stop')));
+    } else {
+      if (r.finished_at && (r.total || r.error)) {
+        const tally = [`${r.fetched} fetched`, r.unsure ? `${r.unsure} left for you to place` : null, r.failed ? `${r.failed} failed` : null].filter(Boolean).join(', ');
+        parts.push(h('p', { class: r.error ? 'note warn' : 'hint' }, `Last run: ${tally}.`, r.stopped ? ' You stopped it before its end.' : '',
+          r.error ? ` It ended early: ${r.error.replace(/\.$/, '')}.` : ''));
+      }
+      if (f.possible && (f.waiting || f.other_language)) {
+        const both = f.waiting && f.other_language;
+        parts.push(h('p', { class: 'hint' },
+          f.waiting ? `${count(f.waiting, 'film or show has', 'films and shows have')} no details yet` : '',
+          both ? ', and ' : '',
+          f.other_language ? `${count(f.other_language, both ? 'has' : 'film or show has', both ? 'have' : 'films and shows have')} ${both ? 'them' : 'details'} in another language than the one chosen here` : '',
+          '.'),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: act('/fetch/run', {}) },
+          f.waiting + f.other_language === 1 ? 'Fetch it now' : 'Fetch them now')));
+      }
+    }
+    const left = f.needs_a_look;
+    if (left.length) {
+      parts.push(h('details', { class: 'fine', open: left.length <= 8 },
+        h('summary', {}, `${count(left.length, 'title', 'titles')} left for you to place`),
+        h('ul', { class: 'list' }, left.map((t) => h('li', {},
+          h('div', { class: 'main' }, h('a', { href: `#/item/${t.id}` }, h('b', {}, t.title, t.year ? ` (${t.year})` : '')), h('span', {}, t.why)),
+          f.possible ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await fetchDetails(t)) draw(); } }, 'Find it') : null))),
+        f.possible && !r.running ? h('div', { class: 'btn-row', style: { marginTop: '.7rem' } },
+          h('button', { class: 'btn quiet', type: 'button', onclick: act('/fetch/run', { again: true }) }, left.length === 1 ? 'Look it up again' : 'Look them up again')) : null));
+    }
+    box.replaceChildren(...parts);
+    clearTimeout(timer);
+    if (r.running) timer = setTimeout(draw, 1500);
+  }
+  draw();
+  return box;
+}
+
 function fetchSection(ctx, settings, info) {
   const key = h('input', { type: 'password', placeholder: settings['tmdb.api_key_set'] ? 'A key is saved — type to replace it'
     : settings['tmdb.builtin_key'] ? 'Your own key, if you prefer it' : 'TMDB API key or read access token', autocomplete: 'off' });
@@ -273,8 +329,14 @@ function fetchSection(ctx, settings, info) {
     toast('Saved changes');
     ctx.refresh();
   }) }, 'Save');
+  const auto = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!settings['fetch.auto'], disabled: !info.fetch_enabled && !settings['fetch.auto'],
+    onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'fetch.auto': e.target.checked });
+      toast(e.target.checked ? 'Films and shows are now fetched on their own' : 'Fetching on its own is off');
+      ctx.refresh();
+    }) }), 'Fetch every film and show on its own');
   return h('section', {}, h('h2', {}, 'Fetching details'),
-    h('p', { class: 'lede' }, 'Kinoteka builds your library from what is in your folders. If you want descriptions, cast and artwork for a title you do not have them for, the Fetch button on its page gets them from The Movie Database (TMDB) and stores them here. It is off until you add your own free TMDB key, and only runs when you press it.'),
+    h('p', { class: 'lede' }, 'Kinoteka builds your library from what is in your folders. Descriptions, cast, posters and names in your language come from The Movie Database (TMDB), and only when you say so: with the Fetch button on a title’s page, or for every film and show with the switch below. What is fetched is stored here and needs no internet afterwards.'),
     info.offline ? h('p', { class: 'note warn', style: { marginBottom: '1rem' } }, 'The server was started in offline mode, so fetching is disabled no matter what is entered here.') : null,
     h('p', { class: `status ${info.fetch_enabled ? 'on' : ''}`, style: { marginBottom: '.9rem' } }, h('span', { class: 'dot' }),
       !info.fetch_enabled ? 'Fetch button is off: no TMDB key yet'
@@ -288,7 +350,10 @@ function fetchSection(ctx, settings, info) {
         await api.put('/settings', { 'tmdb.api_key': '' });
         toast('Key removed');
         ctx.refresh();
-      }) }, 'Remove the key') : null));
+      }) }, 'Remove the key') : null),
+    // The switch takes effect as it is flipped, so it stands apart from what Save saves.
+    h('div', { class: 'field fetch-auto' }, auto, h('span', { class: 'hint' }, AUTO_FETCH_HINT)),
+    info.fetch_enabled ? fetchRun(ctx) : null);
 }
 
 function playbackSection(ctx, settings, info) {
