@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -183,6 +183,11 @@ const SCHEMA_V5: &str = r#"
 ALTER TABLE items ADD COLUMN media_kinds TEXT;      -- "trailer,theme": the kinds a run has been through for this title; NULL: none yet
 "#;
 
+/// Version 6: two copies of one film are found by the film TMDB knows them as.
+const SCHEMA_V6: &str = r#"
+CREATE INDEX items_tmdb ON items(tmdb_id) WHERE tmdb_id IS NOT NULL;
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -276,6 +281,9 @@ impl Db {
                 }
                 if version < 5 {
                     tx.execute_batch(SCHEMA_V5)?;
+                }
+                if version < 6 {
+                    tx.execute_batch(SCHEMA_V6)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

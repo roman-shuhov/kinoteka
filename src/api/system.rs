@@ -33,6 +33,9 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
             "product": "kinoteka",
             "name": app.db.setting_or("server.name", APP_NAME),
             "version": VERSION,
+            // Which build this is: the version number is the same for every build between two releases.
+            "built_at": crate::config::BUILT.parse::<i64>().unwrap_or(0),
+            "commit": Some(crate::config::COMMIT).filter(|c| !c.is_empty()),
             "id": app.db.setting("server.id"),
             "started_at": app.started_at,
             "offline": app.cfg.offline,

@@ -1008,14 +1008,22 @@ def main():
         joined = call("GET", f"/items/{loose[0]['id']}", headers=home) if loose else {}
         check("a copy of a film outside the folder of its series joins that series when it is fetched",
               one.get("fetched") is True and joined.get("tmdb_id") == 101299 and joined.get("title") == "Голодные игры: И вспыхнет пламя"
-              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "The Hunger Games")]
-              and series_cards() == [(series["id"], "The Hunger Games", 5, "The Hunger Games")], str(one)[:200] + str(joined.get("collections")) + str(series_cards()))
+              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "The Hunger Games")], str(one)[:200] + str(joined.get("collections")))
+        # Two copies of one film are shown once: the lists leave the second out, and the film's page has both to play.
+        listed = lambda extra="": {i["id"]: i["title"] for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100{extra}", headers=home)["items"]}
+        second = [i for i, title in listed().items() if title == "The Hunger Games: Catching Fire"]
+        shown = call("GET", f"/items/{second[0]}", headers=home) if len(second) == 1 else {"files": []}
+        check("a second copy of a film is left out of the lists, and is a version on the film's page",
+              loose[0]["id"] not in listed() and len(second) == 1 and loose[0]["id"] in listed("&copies=true")
+              and series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
+              and [f.get("copy_item") for f in shown["files"]] == [None, loose[0]["id"]] and shown.get("copies") == [loose[0]["id"]]
+              and [f.get("copy_item") for f in joined["files"]] == [None] + second, str(listed()) + str(series_cards()) + str([f.get("copy_item") for f in shown["files"]]))
         call("POST", "/fetch/run", {}, headers=home)
         fetch_done()
         in_series = [i["title"] for i in call("GET", f"/collections/{series['id']}", headers=home)["items"]]
-        check("…and the series still takes its name in that language, with the copy next to the film it is a copy of",
-              series_cards() == [(series["id"], "Голодные игры", 5, "Голодные игры")]
-              and in_series == ["Голодные игры", "Голодные игры: И вспыхнет пламя", "Голодные игры: И вспыхнет пламя",
+        check("…and the series still takes its name in that language, and shows each of its films once",
+              series_cards() == [(series["id"], "Голодные игры", 4, "Голодные игры")]
+              and in_series == ["Голодные игры", "Голодные игры: И вспыхнет пламя",
                                 "Голодные игры: Сойка-пересмешница. Часть I", "Голодные игры: Сойка-пересмешница. Часть II"]
               and [c["name"] for c in call("GET", "/collections", headers=home)["collections"]].count("Голодные игры") == 1, str(series_cards()) + str(in_series))
         # The copy goes again, and everything is as it was: English, fetched on its own.

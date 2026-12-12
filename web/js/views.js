@@ -6,7 +6,7 @@ import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
-import { moreActions, editCollection, fetchDetails, mediaCost } from './editor.js';
+import { moreActions, editCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -393,11 +393,23 @@ function fileSection(item) {
     h('table', { class: 'spec' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))));
 }
 
+/**
+ * The versions of a film: its own files, and the files of its other copies
+ * in the library, which the lists leave out so that the film shows once.
+ */
 function versionsSection(item, ctx) {
   if (item.files.length < 2) return null;
+  const plain = (f) => f.label || (f.video ? `${f.video.height}p` : 'Version');
+  // Two that would be called the same are told apart by their size.
+  const names = item.files.map(plain);
+  const label = (f, n) => (names.indexOf(names[n]) !== names.lastIndexOf(names[n]) ? `${names[n]}, ${fmt.bytes(f.size)}` : names[n]);
   return h('section', { class: 'section' }, h('h2', {}, 'Versions'),
-    h('div', { class: 'btn-row' }, item.files.map((f) => h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
-      icon('play'), f.label || (f.video ? `${f.video.height}p` : 'Play')))));
+    h('div', { class: 'btn-row' }, item.files.map((f, n) => h('button', { class: 'btn', type: 'button', title: f.path, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
+      icon('play'), label(f, n)))),
+    // Another copy of the film is a title of its own on disk, and can go from there where deleting is switched on.
+    who.can_delete && item.files.some((f) => f.copy_item) ? h('div', { class: 'btn-row', style: { marginTop: '.6rem' } }, item.files.map((f, n) => (f.copy_item
+      ? h('button', { class: 'btn small danger', type: 'button', title: f.path, onclick: async () => { if (await deleteFromDisk({ id: f.copy_item, title: `${item.title} (${label(f, n)})` })) ctx.refresh(); } },
+        `Delete the ${label(f, n)} copy…`) : null))) : null);
 }
 
 /** Music of a title, and its theme played softly when this device wants that. */

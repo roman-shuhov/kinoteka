@@ -64,6 +64,8 @@ A session ends after thirty days without use. Viewers may use everything under *
 
 `group=series` lists a series of films once, by its first film, which carries `series`; `total` counts cards, not films, and `sort=added` puts a series where its newest film belongs. It applies to a plain list of a library (`library`, `kind`, sorting, paging). With `parent`, `root`, `collection`, `person`, `genre`, `year`, `q` or `unplayed` every film is listed, and the answer's `grouped` says which of the two it was. Show `series.name` and `series.count` on such a card and open `/collections/{series.id}` from it.
 
+Two films in one library that TMDB knows as the same film (the same `tmdb_id`) are copies of one film. Lists leave out all but the copy with the largest file; `copies=true` lists them all. A film's detail carries the ids of its other copies in `copies`, and their files after its own in `files`, each with `copy_item`: the title that file belongs to on disk.
+
 An item summary:
 
 ```json
@@ -211,7 +213,7 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
 
 | Request | Returns |
 |---|---|
-| `GET /system/info` | Version, ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
+| `GET /system/info` | Version (with `built_at`, when this build was made, and `commit` where the build knew it), ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
 | `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `signin`; `home`: `open`, `watch`, `signin`), the caller's address and zone, and the ranges, gateway and trusted proxies in effect |
 | `GET /users`, `POST /users` `{name, password, role}` | Accounts (`role`: `admin`, `viewer`; the first account is always an admin) |
 | `PUT /users/{id}` `{name?, password?, role?}`, `DELETE /users/{id}` | Change or remove an account. A new password signs it out everywhere |

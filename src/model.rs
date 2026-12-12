@@ -30,7 +30,7 @@ pub fn item_cols() -> String {
          END AS unplayed,
          r.title AS root_title,
          sc.id AS series_id, sc.name AS series_name,
-         CASE WHEN sc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM {SERIES_FILMS}) END AS series_count,
+         CASE WHEN sc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM {series_films}) END AS series_count,
          (SELECT group_concat(json_extract(a.value, '$.language')) FROM files f,
                  json_each(CASE WHEN json_valid(f.probe) THEN f.probe ELSE '{{}}' END, '$.audio') a
           WHERE f.item_id=i.id AND f.role='main') AS audio_langs",
@@ -40,6 +40,7 @@ pub fn item_cols() -> String {
         img("i.id", "logo", "logo"),
         img("i.root_id", "poster", "root_poster"),
         img("i.root_id", "backdrop", "root_backdrop"),
+        series_films = series_films(),
     )
 }
 
@@ -51,16 +52,51 @@ pub const ITEM_FROM: &str = "FROM items i LEFT JOIN playstate p ON p.item_id=i.i
        WHERE ci.item_id=i.id AND ci.source IN ('folder', 'nfo', 'tmdb')
        ORDER BY (ci.source='folder') DESC, (ci.source='nfo') DESC, ci.collection_id LIMIT 1)";
 
-/// The films of the series `sc` that stand in the same library as film `i`.
-const SERIES_FILMS: &str = "collection_items x JOIN items xi ON xi.id=x.item_id
-     WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie'";
+/// How much of a film there is on disk: the size of its largest file.
+fn film_size(alias: &str) -> String {
+    format!("COALESCE((SELECT MAX(f.size) FROM files f WHERE f.item_id={alias}.id AND f.role='main'), 0)")
+}
+
+/// True for every title but the second copies of a film. Two films in one
+/// library that TMDB knows as one film are two copies of it: the one with
+/// the largest file is shown (the earlier one where they are as large), and
+/// the others are reached from its page, as versions of it. A film TMDB does
+/// not know yet is a copy of nothing.
+pub fn not_a_copy(alias: &str) -> String {
+    let (mine, theirs) = (film_size(alias), film_size("o"));
+    format!(
+        "NOT ({alias}.kind='movie' AND {alias}.tmdb_id IS NOT NULL AND EXISTS (
+           SELECT 1 FROM items o WHERE o.tmdb_id={alias}.tmdb_id AND o.kind='movie' AND o.library_id={alias}.library_id AND o.id<>{alias}.id
+             AND ({theirs} > {mine} OR ({theirs} = {mine} AND o.id < {alias}.id))))"
+    )
+}
+
+/// The other copies of a film: the films of its library that TMDB knows as the same film.
+pub fn copies_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT o.id FROM items i JOIN items o ON o.tmdb_id=i.tmdb_id AND o.kind='movie' AND o.library_id=i.library_id AND o.id<>i.id
+         WHERE i.id=?1 AND i.kind='movie' AND i.tmdb_id IS NOT NULL ORDER BY o.id",
+    )?;
+    let rows = stmt.query_map([item], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// The films of the series `sc` that stand in the same library as film `i`, each film once.
+fn series_films() -> String {
+    format!(
+        "collection_items x JOIN items xi ON xi.id=x.item_id
+         WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND {}",
+        not_a_copy("xi")
+    )
+}
 
 /// True for every film that is no part of a series, and for the first film
 /// of each series: a list filtered by this shows a series once.
 pub fn one_per_series() -> String {
+    let series_films = series_films();
     format!(
-        "(sc.id IS NULL OR (SELECT COUNT(*) FROM {SERIES_FILMS}) < 2
-          OR i.id=(SELECT xi.id FROM {SERIES_FILMS} ORDER BY x.ord, xi.year IS NULL, xi.year, xi.sort_title, xi.id LIMIT 1))"
+        "(sc.id IS NULL OR (SELECT COUNT(*) FROM {series_films}) < 2
+          OR i.id=(SELECT xi.id FROM {series_films} ORDER BY x.ord, xi.year IS NULL, xi.year, xi.sort_title, xi.id LIMIT 1))"
     )
 }
 
@@ -68,7 +104,7 @@ pub fn one_per_series() -> String {
 /// film, when it was added. A series comes forward among the recently added
 /// when a new part of it arrives.
 pub fn newest_in_series() -> String {
-    format!("COALESCE((SELECT MAX(xi.added_at) FROM {SERIES_FILMS}), i.added_at)")
+    format!("COALESCE((SELECT MAX(xi.added_at) FROM {}), i.added_at)", series_films())
 }
 
 /// A series of films, as the card of its first film carries it.
@@ -228,6 +264,8 @@ pub struct ItemQuery {
     /// `series`: a series of films is listed once, by its first film. Only for
     /// a plain list of a library; a search or a filter lists every film.
     pub group: Option<String>,
+    /// `true` lists the second copies of a film as well; they are left out otherwise.
+    pub copies: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -286,6 +324,9 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
         Some(true) => wh.push("COALESCE(p.played,0)=0".into()),
         Some(false) => wh.push("p.played=1".into()),
         None => {}
+    }
+    if q.copies != Some(true) {
+        wh.push(not_a_copy("i"));
     }
     let narrowed = q.parent.is_some()
         || q.root.is_some()

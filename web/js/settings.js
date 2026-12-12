@@ -501,7 +501,7 @@ function aboutSection(info) {
   const c = info.counts;
   return h('section', {}, h('h2', {}, 'About this server'),
     h('table', { class: 'spec' }, h('tbody', {},
-      [['Version', info.version], ['Running since', fmt.ago(info.started_at)],
+      [['Version', `${info.version}${info.commit ? ` (${info.commit})` : ''}${info.built_at ? `, built ${fmt.dateTime(info.built_at)}` : ''}`], ['Running since', fmt.ago(info.started_at)],
         ['Library', `${c.movies} movies, ${c.shows} shows (${c.episodes} episodes), ${c.photos} photos, ${c.videos} videos`],
         ['Data folder', info.data_dir],
         ['Network', info.offline ? 'Offline mode: no connection is ever made to the internet.' : 'Contacts the internet only when you press Fetch or pull extras on a title, or check for updates.']]

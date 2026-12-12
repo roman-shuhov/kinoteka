@@ -41,6 +41,7 @@ jobs:
           tags: kinoteka:test
           build-args: |
             KINOTEKA_UPDATE_REPO=${{ github.repository }}
+            KINOTEKA_COMMIT=${{ github.sha }}
             KINOTEKA_BUILD_TMDB_KEY=${{ secrets.KINOTEKA_TMDB_KEY }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -106,6 +107,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             KINOTEKA_UPDATE_REPO=${{ github.repository }}
+            KINOTEKA_COMMIT=${{ github.sha }}
             KINOTEKA_BUILD_TMDB_KEY=${{ secrets.KINOTEKA_TMDB_KEY }}
           cache-from: type=gha
           # No build record attached to the image: it would list the build arguments, the key among them.
