@@ -57,7 +57,12 @@ export async function playItem(item, opts = {}) {
   }
 
   const video = h('video', { playsinline: true, preload: 'auto' });
-  const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null };
+  const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null, onTv: false };
+  // Safari, and every browser on an iPhone or iPad, can hand what plays here to a television over AirPlay.
+  // The television then fetches it by itself, so in those browsers the element is always given an address
+  // to play (the file, or the converted stream) and never a stream fed to it from memory, which nothing
+  // else can fetch.
+  const airplay = typeof video.webkitShowPlaybackTargetPicker === 'function';
 
   // ── chrome ──
   const title = h('b', {});
@@ -72,12 +77,17 @@ export async function playItem(item, opts = {}) {
   const playBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Play', onclick: () => toggle() }, icon('play'));
   const nextBtn = h('button', { class: 'text-btn', type: 'button', hidden: true, onclick: () => playNext() }, icon('skip'), h('span', { class: 'hide-narrow' }, 'Next episode'));
   const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu() }, icon('gear'), h('span', { class: 'hide-narrow' }, 'Audio and subtitles'));
+  // Shown once a television is found; the browser's own list of them opens.
+  const tvBtn = h('button', { class: 'icon-btn', type: 'button', hidden: true, 'aria-label': 'Play on a television', title: 'Play on a television', onclick: () => video.webkitShowPlaybackTargetPicker() }, icon('tv'));
+  const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), 'Playing on a television');
   const root = h('div', { class: 'player' },
     video,
     h('div', { class: 'chrome' },
       h('div', { class: 'p-top' },
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close player', onclick: () => close() }, icon('back')),
-        h('div', { class: 'what' }, title, subtitle)),
+        h('div', { class: 'what' }, title, subtitle),
+        h('span', { class: 'grow' }),
+        onTv),
       mid,
       h('div', { class: 'p-bottom' },
         seek,
@@ -88,8 +98,18 @@ export async function playItem(item, opts = {}) {
           time,
           h('span', { class: 'grow' }),
           nextBtn,
+          tvBtn,
           optionsBtn,
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Full screen', onclick: () => fullscreen() }, icon('full'))))));
+  if (airplay) {
+    video.addEventListener('webkitplaybacktargetavailabilitychanged', (e) => { tvBtn.hidden = e.availability !== 'available'; });
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
+      st.onTv = !!video.webkitCurrentPlaybackTargetIsWireless;
+      onTv.hidden = !st.onTv;
+      tvBtn.classList.toggle('on', st.onTv);
+      wake();
+    });
+  }
 
   function describe() {
     if (isExtra) {
@@ -147,7 +167,8 @@ export async function playItem(item, opts = {}) {
     seek.setAttribute('aria-valuemax', String(Math.round(st.duration)));
     const startAt = () => { if (at > 0) video.currentTime = at; };
 
-    if (info.method === 'direct') {
+    if (info.method === 'direct' || (airplay && video.canPlayType('application/vnd.apple.mpegurl'))) {
+      // The file as it is; or, in Safari, the converted stream by its address, which Safari plays by itself.
       video.src = info.url;
       video.addEventListener('loadedmetadata', startAt, { once: true });
     } else if (window.Hls && window.Hls.isSupported()) {
@@ -290,7 +311,7 @@ export async function playItem(item, opts = {}) {
     root.classList.remove('idle');
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (!video.paused && !st.menu && st.seeking === null && !mid.querySelector('.notice')) root.classList.add('idle');
+      if (!video.paused && !st.menu && st.seeking === null && !st.onTv && !mid.querySelector('.notice')) root.classList.add('idle');
     }, 3500);
   }
   root.addEventListener('pointermove', wake);

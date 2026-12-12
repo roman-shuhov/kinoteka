@@ -534,6 +534,24 @@ impl AutoFetch {
     }
 }
 
+/// The rules a title is looked up by, numbered. 2: searched for in the
+/// language its file is named in.
+const LOOKUP_RULES: u32 = 2;
+
+/// Titles an earlier run could not place are worth another look once the
+/// rules change: one of them may be plain now. This marks them as never
+/// looked up, once per change, and says how many there were. Fetch all, or
+/// the run after the next scan, then takes them like any new title.
+pub fn look_again_after_new_rules(db: &crate::db::Db) -> Result<usize> {
+    if db.setting("fetch.rules").and_then(|v| v.parse::<u32>().ok()).unwrap_or(1) >= LOOKUP_RULES {
+        return Ok(0);
+    }
+    let again =
+        db.get()?.execute("UPDATE items SET fetch_tried=NULL, fetch_note=NULL WHERE meta_lang IS NULL AND fetch_tried IS NOT NULL", [])?;
+    db.set_setting("fetch.rules", &LOOKUP_RULES.to_string())?;
+    Ok(again)
+}
+
 /// The languages to search TMDB in for a title, in turn. TMDB answers a
 /// search with each film's name in the language asked for, and it is those
 /// names that are held against the title's own. So the first is the language
@@ -667,6 +685,40 @@ mod tests {
 
     fn film(id: i64, title: &str, original: &str, date: &str) -> Value {
         json!({ "id": id, "title": title, "original_title": original, "release_date": date })
+    }
+
+    #[test]
+    fn new_rules_give_unplaced_titles_another_look_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
+        {
+            let conn = db.get().unwrap();
+            conn.execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', '[]', 0)", []).unwrap();
+            // One a run could not place, one that was fetched, one never looked up.
+            for (title, tried, language) in [("Left", Some(5), None), ("Fetched", Some(5), Some("en-US")), ("New", None, None)] {
+                conn.execute(
+                    "INSERT INTO items(library_id, kind, title, sort_title, search, path, added_at, updated_at, fetch_tried, fetch_note, meta_lang)
+                     VALUES (1, 'movie', ?1, ?1, ?1, ?1, 0, 0, ?2, ?3, ?4)",
+                    params![title, tried, tried.map(|_| "a note"), language],
+                )
+                .unwrap();
+            }
+        }
+        let tried = |db: &crate::db::Db| -> Vec<(String, Option<i64>, Option<String>)> {
+            let conn = db.get().unwrap();
+            let mut stmt = conn.prepare("SELECT title, fetch_tried, fetch_note FROM items ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.flatten().collect()
+        };
+        assert_eq!(look_again_after_new_rules(&db).unwrap(), 1);
+        assert_eq!(
+            tried(&db),
+            [("Left".into(), None, None), ("Fetched".into(), Some(5), Some("a note".into())), ("New".into(), None, None)]
+        );
+        // Once: a title left unplaced under these rules stays so until they change again.
+        db.get().unwrap().execute("UPDATE items SET fetch_tried=9, fetch_note='still unsure' WHERE title='Left'", []).unwrap();
+        assert_eq!(look_again_after_new_rules(&db).unwrap(), 0);
+        assert_eq!(tried(&db)[0], ("Left".into(), Some(9), Some("still unsure".into())));
     }
 
     #[test]

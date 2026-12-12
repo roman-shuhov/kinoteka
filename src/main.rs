@@ -476,6 +476,13 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         hls: hls.clone(),
     });
 
+    // Titles a run left unplaced under older rules count as never looked up again.
+    match autofetch::look_again_after_new_rules(&db) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("{n} titles an earlier run could not place will be looked up again: the rules have changed"),
+        Err(e) => tracing::warn!("could not mark unplaced titles for another look: {}", e.message()),
+    }
+
     // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
     {
         let app = Arc::downgrade(&app);

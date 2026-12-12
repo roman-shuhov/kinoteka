@@ -269,6 +269,10 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .player .p-top .what { min-width: 0; }
 .player .p-top .what b { display: block; font-weight: 500; font-size: 1.125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player .p-top .what span { color: rgb(255 255 255 / .7); font-size: .875rem; }
+.player .on-tv { display: inline-flex; align-items: center; gap: .45rem; flex: none; padding: .3rem .75rem; border-radius: 99px; background: rgb(255 255 255 / .16); font-size: .875rem; white-space: nowrap; }
+.player .on-tv[hidden] { display: none; }
+.player .on-tv svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.player .icon-btn.on { color: var(--brass); }
 .player .p-mid { display: grid; place-items: center; }
 .player .p-mid .big { width: 5rem; height: 5rem; border-radius: 50%; background: rgb(0 0 0 / .45); border: 0; color: #fff; display: grid; place-items: center; }
 .player .p-mid .big svg { width: 2.4rem; height: 2.4rem; fill: currentColor; }
@@ -287,7 +291,7 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .player .seek .tip { position: absolute; bottom: 1.7rem; translate: -50% 0; background: rgb(0 0 0 / .85); padding: .1rem .5rem; border-radius: 6px; font-size: .875rem; white-space: nowrap; pointer-events: none; }
 .player .p-row { display: flex; align-items: center; gap: .3rem; margin-top: .15rem; }
 .player .p-row .time { font-size: .9375rem; margin: 0 .6rem; white-space: nowrap; }
-.player .p-row .grow { flex: 1; }
+.player .p-row .grow, .player .p-top .grow { flex: 1; }
 .player .icon-btn { color: #fff; width: 2.7rem; height: 2.7rem; }
 .player .icon-btn:hover { background: rgb(255 255 255 / .14); }
 .player .icon-btn svg { width: 1.5rem; height: 1.5rem; }
