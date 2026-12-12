@@ -212,7 +212,12 @@ For every play request the client says what it can decode. If the file fits, it 
 - HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
 - Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
 
-**On a television, over AirPlay.** In Safari, on a Mac, an iPhone or an iPad, the player shows a television button once it finds an Apple TV or a television with AirPlay on the network. The button opens the system's own list of them. The television then fetches the film from the server by itself, the file or the converted stream, so it has to be able to reach the server's address, and it carries no sign-in: this works where the home network is let in without one, which is how Kinoteka is installed. While the film plays there, the page is its remote control. Chromecast is on the [roadmap](ROADMAP.md).
+**On a television.** The player has a television button in the browsers that can send a film to one. It opens the browser's own list of televisions, and while the film plays there the page is its remote control.
+
+- **AirPlay**, in Safari on a Mac, an iPhone or an iPad: the Apple TV (or a television with AirPlay) fetches the film from the server by itself, the file or the converted stream. So it has to be able to reach the server's address, and it carries no sign-in: this works where the home network is let in without one, which is how Kinoteka is installed.
+- **Chromecast**, in Chrome and Edge on a computer: the browser sends what it is playing to the Chromecast, so the computer stays on and the page stays open. Chrome on an Android phone can only pass on an address, and may refuse a film that is being converted.
+
+A Chromecast driven by the server itself, with any browser as the remote, is on the [roadmap](ROADMAP.md).
 
 ## Fetching details (optional)
 
@@ -400,7 +405,7 @@ Version 0.3 adds the two install paths (container, systemd service), the setup w
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: AirPlay (the player does what WebKit documents, and was checked in a browser made to look like Safari; no Apple device has played a film from it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: sending a film to a television (the player does what WebKit and the Remote Playback API document, and was checked in a browser with both made up; no Apple TV or Chromecast has played a film from it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

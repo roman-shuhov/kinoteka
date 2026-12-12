@@ -12,7 +12,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 ## Playback
 
-- **Chromecast**: the server finds the devices on the home network and tells one what to play, and any browser is the remote control. (AirPlay from Safari is there.)
+- **Chromecast from any browser**: the server finds the devices on the home network and tells one what to play, and the page is only the remote control. (Safari can already send a film to an AirPlay device, and Chrome or Edge on a computer to a Chromecast.)
 - **Stream copy**: when only the container or the audio is the problem (H.264 in MKV with DTS), remux instead of re-encoding the video.
 - HEVC output (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is.
 - Burn-in of image-based subtitles (PGS, VobSub).
