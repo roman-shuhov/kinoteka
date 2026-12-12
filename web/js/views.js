@@ -316,17 +316,17 @@ function facts(pairs) {
 }
 
 function playButtons(item, ctx, target) {
-  const t = target || item;
-  const s = t.state;
+  const what = target || item;
+  const s = what.state;
   const inProgress = s && !s.played && s.position > 20;
   const done = () => ctx.refresh();
   const out = [];
   if (inProgress) {
-    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(t, { onClose: done }) }, icon('play'), `Resume from ${fmt.clock(s.position)}`),
-      h('button', { class: 'btn', type: 'button', onclick: () => play(t, { start: 0, onClose: done }) }, 'Start over'));
+    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { onClose: done }) }, icon('play'), `Resume from ${fmt.clock(s.position)}`),
+      h('button', { class: 'btn', type: 'button', onclick: () => play(what, { start: 0, onClose: done }) }, 'Start over'));
   } else {
-    const label = t !== item ? `Play ${fmt.episode(t)}` : 'Play';
-    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(t, { start: 0, onClose: done }) }, icon('play'), label));
+    const label = what !== item ? `Play ${fmt.episode(what)}` : 'Play';
+    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { start: 0, onClose: done }) }, icon('play'), label));
   }
   return out;
 }

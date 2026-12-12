@@ -584,6 +584,78 @@ def main():
         check("plugins keep full access through their own token", probes[-2:] == ["403", "200"], str(probes))
         call("PUT", "/access", {"home": "signin"}, headers=owner)
         check("sign-in mode: home connections must sign in too", get("/home").get("http_error") == 401)
+        print("Playing on a television")
+        # The stand-in Chromecast speaks the Cast protocol over TLS, fetches what it is handed and reports that it plays.
+        tv_log = os.path.join(tmp, "television.jsonl")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            tv_port = s.getsockname()[1]
+        fake_tv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-chromecast.py"), "--bind", "127.0.0.1", "--port", str(tv_port),
+                                    "--log", tv_log, "--name", "Smoke TV"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        fake_tv.stdout.readline()
+
+        def tv_heard():
+            try:
+                return [json.loads(line) for line in open(tv_log)]
+            except FileNotFoundError:
+                return []
+
+        def tv_now(headers):
+            for t in call("GET", "/cast", headers=headers).get("tvs", []):
+                if t["name"] == "Smoke TV":
+                    return t.get("playing") or {}
+            return {}
+
+        def tv_until(headers, want, seconds=20):
+            end = time.time() + seconds
+            while time.time() < end:
+                now = tv_now(headers)
+                if now.get("state") == want:
+                    return now
+                time.sleep(0.25)
+            return tv_now(headers)
+
+        try:
+            added = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{tv_port}", "name": "Smoke TV"}, headers=owner)
+            refused = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{port}"}, headers=owner)
+            check("a television is added by its address once it answers as one; a web server is not one",
+                  added.get("tv", {}).get("name") == "Smoke TV" and refused.get("http_error") == 400, str([added, refused])[:300])
+            tv_id = added.get("tv", {}).get("id")
+            # Home connections must sign in by now: the television, which cannot, gets in with the key in its address.
+            # Who asks it to play is a viewer, signed in.
+            at_home = guest
+            started = call("POST", "/cast/play", {"tv": tv_id, "file": mfile["id"], "start": 6}, headers=at_home)
+            playing = tv_until(at_home, "playing")
+            fetched = {e["kind"]: e for e in tv_heard() if e["event"] == "fetched"}
+            check("a film that needs converting plays on the television, which fetches it without signing in, open to the page it plays in",
+                  started.get("state") == "starting" and playing.get("converted") is True and playing.get("by") == "guest"
+                  and all(fetched.get(k, {}).get("status") == 200 and fetched[k].get("cors") == "*" for k in ("master", "index", "segment")),
+                  str([started, playing, fetched])[:600])
+            call("POST", "/cast/control", {"tv": tv_id, "action": "pause"}, headers=at_home)
+            paused = tv_until(at_home, "paused", 5)
+            call("POST", "/cast/control", {"tv": tv_id, "action": "seek", "position": 40}, headers=at_home)
+            time.sleep(0.6)
+            check("the remote pauses and seeks it", paused.get("state") == "paused" and abs(tv_now(at_home).get("position", 0) - 40) < 1, str([paused, tv_now(at_home)]))
+            call("POST", f"/cast/play", {"tv": tv_id, "file": bunny["id"], "start": 0}, headers=at_home)
+            direct = tv_until(at_home, "playing")
+            files = [e for e in tv_heard() if e["event"] == "fetched" and e["kind"] == "file"]
+            check("a film the television plays as it is goes as it is, over the same connection",
+                  direct.get("converted") is False and files and files[-1]["status"] == 206 and len([e for e in tv_heard() if e["event"] == "connected"]) == 2,
+                  str([direct, files])[:400])
+            call("POST", "/cast/control", {"tv": tv_id, "action": "stop"}, headers=at_home)
+            stopped = tv_until(at_home, "stopped", 8)
+            time.sleep(1.5)
+            gone = call("GET", "/cast/media/" + fetched.get("master", {}).get("url", "x/x/x/x/x/x/x").split("/cast/media/")[-1], raw=True)[0]
+            seen = open(events_file).read().splitlines() if os.path.exists(events_file) else []
+            check("stopped from here, the television closes its player, the address it had stops working, and plugins hear of it",
+                  stopped.get("state") == "stopped" and ("media", "STOP") in [(e.get("ns"), e.get("type")) for e in tv_heard()] and gone == 404
+                  and "playback.started The Matrix" in seen and "playback.stopped Big Buck Bunny" in seen, str([stopped, gone, seen[-6:]]))
+            call("DELETE", f"/cast/tvs/{tv_id}", headers=owner)
+            check("a television added by hand can be removed", not any(t["name"] == "Smoke TV" for t in call("GET", "/cast", headers=owner).get("tvs", [])))
+        finally:
+            fake_tv.terminate()
+            fake_tv.wait(timeout=10)
+
         r = call("POST", "/auth/password", {"current": "watching films only", "new": "a brand new passphrase"}, headers=guest)
         second = call("POST", "/auth/login", {"name": "guest", "password": "a brand new passphrase"}, headers=outside, raw=True)
         check("a viewer can change their own password", r.get("ok") is True and second[0] == 200, str(r)[:120])

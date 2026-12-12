@@ -22,9 +22,9 @@ const SVG = {
 };
 
 export function icon(name) {
-  const t = document.createElement('template');
-  t.innerHTML = SVG[name] || '';
-  const el = t.content.firstChild;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = SVG[name] || '';
+  const el = tpl.content.firstChild;
   if (el) el.setAttribute('aria-hidden', 'true');
   return el;
 }

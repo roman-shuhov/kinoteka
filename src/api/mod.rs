@@ -2,6 +2,7 @@
 //! client. Native apps use exactly the same API as the web client.
 
 pub mod auth;
+pub mod cast;
 pub mod disk;
 pub mod fetch;
 pub mod items;
@@ -48,6 +49,8 @@ pub struct App {
     pub autofetch: crate::autofetch::AutoFetch,
     /// Decides whether a connection comes from the home network.
     pub access: Access,
+    /// Televisions, and what plays on them.
+    pub cast: Arc<crate::cast::Cast>,
     /// Accounts, sessions and the access switches.
     pub auth: Auth,
     /// Signalled when the process should restart itself (after an update).
@@ -179,7 +182,12 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         {
             Need::Viewer
         }
-        "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" if *method == Method::POST => Need::Viewer,
+        "/cast" if read => Need::Viewer,
+        "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" | "/cast/play" | "/cast/control" if *method == Method::POST => {
+            Need::Viewer
+        }
+        // A television has nobody signed in: the key in the address is what lets it in.
+        "/cast/media/{key}/{file}" => Need::Anyone,
         "/items/{id}/played" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/hls/{sid}" | "/auth/sessions/{id}" if *method == Method::DELETE => Need::Viewer,
         _ => Need::Admin,
@@ -235,8 +243,10 @@ fn harden(res: &mut Response) {
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    // Other sites cannot embed our images or video, even without reading them.
-    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    // Other sites cannot embed our images or video, even without reading them; what is handed to a television says otherwise.
+    if !h.contains_key("cross-origin-resource-policy") {
+        h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    }
 }
 
 /// Every request passes here first. In order: where does it come from, is
@@ -405,6 +415,12 @@ pub fn router(state: AppState) -> Router {
         .route("/hls/{sid}/{file}", get(play::hls_file))
         .route("/hls/{sid}", delete(play::hls_close))
         .route("/sessions", get(play::sessions))
+        .route("/cast", get(cast::list))
+        .route("/cast/play", post(cast::play_on))
+        .route("/cast/control", post(cast::control))
+        .route("/cast/tvs", post(cast::add))
+        .route("/cast/tvs/{id}", delete(cast::remove))
+        .route("/cast/media/{key}/{file}", get(cast::media).options(cast::media))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
         .route("/tmdb/image", get(fetch::proxy_image))

@@ -308,6 +308,29 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .player .menu button[aria-checked="true"] { color: var(--brass); }
 .player .menu button[disabled] { color: var(--ink-3); cursor: default; }
 .player .menu button::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; flex: none; }
+.player .menu button .grow { flex: 1; min-width: 0; }
+.player .menu button small { color: var(--ink-3); font-size: .8rem; text-align: right; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .menu .note { color: var(--ink-3); font-size: .875rem; padding: .4rem .7rem .6rem; }
+.player .p-mid .tv-card { display: grid; justify-items: center; gap: .55rem; text-align: center; padding: 1.4rem 1.6rem; border-radius: 16px; background: rgb(11 22 18 / .82); max-width: min(30rem, 90vw); }
+.player .p-mid .tv-card > svg { width: 3rem; height: 3rem; fill: none; stroke: var(--brass); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.player .p-mid .tv-card b { font-size: 1.25rem; font-weight: 500; }
+.player .p-mid .tv-card .tv-what { color: var(--ink-2); margin-bottom: .5rem; }
+.castbar { position: fixed; left: 50%; translate: -50% 0; bottom: calc(.8rem + env(safe-area-inset-bottom)); z-index: 80; width: min(34rem, calc(100vw - 1.6rem));
+  display: grid; gap: .4rem; }
+.castbar[hidden] { display: none; }
+.castbar .cast-row { display: flex; align-items: center; gap: .7rem; padding: .55rem .6rem .55rem .9rem; border-radius: 14px; background: var(--raise); border: 1px solid var(--line);
+  box-shadow: 0 12px 34px rgb(0 0 0 / .5); }
+.castbar .cast-row > svg { width: 1.5rem; height: 1.5rem; flex: none; fill: none; stroke: var(--brass); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.castbar .what { flex: 1; min-width: 0; display: grid; }
+.castbar .what a { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.castbar .what a:hover { text-decoration: underline; }
+.castbar .what span { color: var(--ink-2); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.castbar .icon-btn { color: var(--ink); }
+body.has-castbar main { padding-bottom: 6rem; }
+body.has-castbar #toasts { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
+.settings .tv-add { display: flex; flex-wrap: wrap; gap: 0 .8rem; align-items: end; }
+.settings .tv-add .field input { width: 14rem; max-width: 100%; }
+.settings .tv-add .btn { margin-bottom: .9rem; }
 .player .menu button[aria-checked="true"]::before { background: var(--brass); }
 .player .up-next { position: absolute; right: 1rem; bottom: 6rem; }
 

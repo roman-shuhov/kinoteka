@@ -17,7 +17,7 @@ audio.addEventListener('ended', () => {
 audio.addEventListener('error', () => { if (index >= 0) stopMusic(); });
 
 const urlOf = (track) => `/api/v1/files/${track.id}/stream`;
-const nameOf = (t) => (t.extra_type === 'theme' && (!t.label || t.label === 'Theme') ? 'Theme music' : t.label || t.extra_label);
+const nameOf = (track) => (track.extra_type === 'theme' && (!track.label || track.label === 'Theme') ? 'Theme music' : track.label || track.extra_label);
 
 function start(i, volume) {
   clearInterval(fade);
@@ -60,7 +60,7 @@ export const themePref = {
 
 /** Starts the theme softly, if this device asked for that and the browser allows sound. */
 export function playThemeQuietly(tracks) {
-  const i = tracks.findIndex((t) => t.extra_type === 'theme');
+  const i = tracks.findIndex((track) => track.extra_type === 'theme');
   if (i < 0 || !themePref.on || (queue[index] && queue[index].id === tracks[i].id)) return;
   queue = [tracks[i]];
   const target = 0.35;
@@ -75,24 +75,24 @@ export function playThemeQuietly(tracks) {
 /** The "Music" section of a title page. Returns [element, cleanup]. */
 export function musicSection(tracks) {
   if (!tracks.length) return [null, () => {}];
-  const rows = tracks.map((t, i) => {
+  const rows = tracks.map((track, i) => {
     const glyph = h('span', { class: 'glyph' });
     const bar = h('i');
     const row = h('button', { class: 'track', type: 'button', onclick: () => toggle(tracks, i) },
       glyph,
-      h('span', { class: 'what' }, h('b', {}, nameOf(t)),
-        h('span', {}, `${t.extra_type === 'theme' ? 'Theme' : 'Soundtrack'}, ${t.pulled ? 'pulled for this title' : 'from your library'}`)),
-      h('span', { class: 'len' }, t.duration ? fmt.clock(t.duration) : ''),
+      h('span', { class: 'what' }, h('b', {}, nameOf(track)),
+        h('span', {}, `${track.extra_type === 'theme' ? 'Theme' : 'Soundtrack'}, ${track.pulled ? 'pulled for this title' : 'from your library'}`)),
+      h('span', { class: 'len' }, track.duration ? fmt.clock(track.duration) : ''),
       h('span', { class: 'meter' }, bar));
-    return { t, row, glyph, bar };
+    return { track, row, glyph, bar };
   });
   const paint = () => {
     for (const r of rows) {
-      const mine = queue[index] && queue[index].id === r.t.id;
+      const mine = queue[index] && queue[index].id === r.track.id;
       const playing = mine && !audio.paused;
       r.row.classList.toggle('on', !!mine);
       r.row.setAttribute('aria-pressed', String(playing));
-      r.row.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${nameOf(r.t)}`);
+      r.row.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${nameOf(r.track)}`);
       r.glyph.replaceChildren(icon(playing ? 'pause' : mine ? 'play' : 'note'));
       r.bar.style.width = mine && audio.duration ? `${(audio.currentTime / audio.duration) * 100}%` : '0';
     }

@@ -31,6 +31,8 @@ As installed, Kinoteka never contacts the internet on its own. These are the onl
 
 `--offline` (or `KINOTEKA_OFFLINE=1`) disables all of them for good; updates are then installed from a file.
 
+Inside the home network, when someone opens the list of televisions the server starts listening for Chromecasts by mDNS, and when asked to play on one it connects to it on port 8009. The television then fetches the film from the server. (A Chromecast loads Google's player for the film from Google: that is the television's own connection, not the server's.)
+
 Two more things can make connections, and both are yours: **hooks** post events to addresses you enter, and **plugins** are scripts you install and can do whatever you wrote them to do.
 
 The web client loads nothing from other origins (fonts and the player library are embedded), and a Content-Security-Policy enforces that.
@@ -224,12 +226,12 @@ For every play request the client says what it can decode. If the file fits, it 
 - HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
 - Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
 
-**On a television.** The player has a television button in the browsers that can send a film to one. It opens the browser's own list of televisions, and while the film plays there the page is its remote control.
+**On a television.** The television button in the player lists the Chromecasts and televisions with Google Cast that the server knows, and AirPlay in Safari.
 
+- **Chromecast and Google Cast**, from any browser: the server plays on the television itself, and the page is only the remote. It finds televisions on its own network by mDNS, or is given one's address in *Settings → Televisions*. It opens Google's player on the television and hands it an address on the server for that one film, which works without signing in while the film plays and stops working when it ends. A film the television cannot play as it is (anything but H.264 in MP4 or WebM, up to 1080p) is converted for it, and subtitles chosen in the player go with it. Closing the player, or the phone going to sleep, leaves the film playing: a bar at the foot of every page says what plays where, with pause and stop, and the server keeps the place in the film as it plays.
 - **AirPlay**, in Safari on a Mac, an iPhone or an iPad: the Apple TV (or a television with AirPlay) fetches the film from the server by itself, the file or the converted stream. So it has to be able to reach the server's address, and it carries no sign-in: this works where the home network is let in without one, which is how Kinoteka is installed.
-- **Chromecast**, in Chrome and Edge on a computer: the browser sends what it is playing to the Chromecast, so the computer stays on and the page stays open. Chrome on an Android phone can only pass on an address, and may refuse a film that is being converted.
 
-A Chromecast driven by the server itself, with any browser as the remote, is on the [roadmap](ROADMAP.md).
+mDNS stays inside one network. When the televisions are on another one (a separate network for smart devices, say), turn on your router's mDNS reflector (UniFi calls it *Multicast DNS*) or add each television by its IP address. Either way the server has to reach the television on TCP port 8009, and the television the server on its own port (8321): allow both in the firewall between the two networks. The container needs host networking for mDNS, which is how the Compose file runs it.
 
 ## Fetching details (optional)
 
@@ -417,7 +419,7 @@ Version 0.3 adds the two install paths (container, systemd service), the setup w
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: sending a film to a television (the player does what WebKit and the Remote Playback API document, and was checked in a browser with both made up; no Apple TV or Chromecast has played a film from it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: playing on a television (casting is tested against a stand-in Chromecast, `scripts/fake-chromecast.py`, written from the Cast protocol as other open-source senders speak it, and AirPlay in a browser with it made up; no Chromecast or Apple TV has played a film from it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

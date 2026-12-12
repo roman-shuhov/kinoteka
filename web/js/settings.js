@@ -5,6 +5,7 @@ import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
 import { who, loadWho, signOut } from './auth.js';
 import { themePref } from './music.js';
 import { fetchDetails, mediaCost } from './editor.js';
+import { LIVE } from './castbar.js';
 
 const KINDS = { movies: 'Movies', shows: 'TV shows', photos: 'Photos', homevideos: 'Home videos' };
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
@@ -328,9 +329,9 @@ function fetchRun(ctx) {
     if (left.length) {
       parts.push(h('details', { class: 'fine', open: left.length <= 8 },
         h('summary', {}, `${count(left.length, 'title', 'titles')} left for you to place`),
-        h('ul', { class: 'list' }, left.map((t) => h('li', {},
-          h('div', { class: 'main' }, h('a', { href: `#/item/${t.id}` }, h('b', {}, t.title, t.year ? ` (${t.year})` : '')), h('span', {}, t.why)),
-          f.possible ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await fetchDetails(t)) draw(); } }, 'Find it') : null))),
+        h('ul', { class: 'list' }, left.map((one) => h('li', {},
+          h('div', { class: 'main' }, h('a', { href: `#/item/${one.id}` }, h('b', {}, one.title, one.year ? ` (${one.year})` : '')), h('span', {}, one.why)),
+          f.possible ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await fetchDetails(one)) draw(); } }, 'Find it') : null))),
         f.possible && !r.running ? h('div', { class: 'btn-row', style: { marginTop: '.7rem' } },
           h('button', { class: 'btn quiet', type: 'button', onclick: act('/fetch/run', { again: true }) }, left.length === 1 ? 'Look it up again' : 'Look them up again')) : null));
     }
@@ -396,21 +397,55 @@ function fetchSection(ctx, settings, info) {
 }
 
 function playbackSection(ctx, settings, info) {
-  const t = info.tools;
+  const tools = info.tools;
   const hw = settings['transcode.hwaccel'] !== 'off';
   return h('section', {}, h('h2', {}, 'Playback'),
     h('p', { class: 'lede' }, 'Files a device can play are sent untouched. Everything else is converted on the fly to H.264 and AAC, at the quality the player asks for.'),
     h('ul', { class: 'list' },
-      h('li', {}, h('div', { class: 'main' }, h('b', {}, 'ffmpeg'), h('span', { class: t.ffmpeg ? '' : 'bad' }, t.ffmpeg ? `Version ${t.ffmpeg}` : 'Not found. Install ffmpeg on the server: without it nothing can be converted or thumbnailed.'))),
+      h('li', {}, h('div', { class: 'main' }, h('b', {}, 'ffmpeg'), h('span', { class: tools.ffmpeg ? '' : 'bad' }, tools.ffmpeg ? `Version ${tools.ffmpeg}` : 'Not found. Install ffmpeg on the server: without it nothing can be converted or thumbnailed.'))),
       h('li', {}, h('div', { class: 'main' }, h('b', {}, 'Hardware encoding'),
-        h('span', {}, t.vaapi_device ? `Available on ${t.vaapi_device}` : 'No working VAAPI device was found, so conversion uses the CPU.')),
-        t.vaapi_device ? h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: hw, onchange: (e) => run(null, async () => {
+        h('span', {}, tools.vaapi_device ? `Available on ${tools.vaapi_device}` : 'No working VAAPI device was found, so conversion uses the CPU.')),
+        tools.vaapi_device ? h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: hw, onchange: (e) => run(null, async () => {
           await api.put('/settings', { 'transcode.hwaccel': e.target.checked ? 'auto' : 'off' });
           toast(e.target.checked ? 'Hardware encoding on' : 'Hardware encoding off');
         }) }), 'Use it') : null),
-      h('li', {}, h('div', { class: 'main' }, h('b', {}, 'HDR'), h('span', {}, t.tonemap ? 'HDR video is tone-mapped for screens that cannot show it.' : 'This ffmpeg lacks the zscale filter, so HDR video will look washed out on SDR screens.'))),
+      h('li', {}, h('div', { class: 'main' }, h('b', {}, 'HDR'), h('span', {}, tools.tonemap ? 'HDR video is tone-mapped for screens that cannot show it.' : 'This ffmpeg lacks the zscale filter, so HDR video will look washed out on SDR screens.'))),
       info.sessions.length ? h('li', {}, h('div', { class: 'main' }, h('b', {}, 'Converting now'),
         info.sessions.map((s) => h('span', {}, `${s.height}p at ${fmt.clock(s.position)}, ${s.running ? (s.paused ? 'ahead of the viewer, paused' : 'running') : 'idle'}${s.hardware ? ', hardware' : ''}`)))) : null));
+}
+
+let lookedAgain = false;
+function televisionsSection(ctx, cast) {
+  // The server starts looking when first asked: a moment later, what it found is shown.
+  if (!cast.tvs.some((tv) => !tv.by_hand) && !cast.search_failed && !lookedAgain) {
+    lookedAgain = true;
+    ctx.later(() => ctx.refresh(), 2500);
+  }
+  const address = h('input', { type: 'text', inputmode: 'decimal', placeholder: '192.168.1.40', autocomplete: 'off', spellcheck: 'false', required: true });
+  const name = h('input', { type: 'text', placeholder: 'Living room', autocomplete: 'off', maxlength: '60' });
+  const add = (e) => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      const r = await api.post('/cast/tvs', { address: address.value.trim(), name: name.value.trim() });
+      toast(`Added ${r.tv.name}`);
+      ctx.refresh();
+    });
+  };
+  const about = (tv) => [tv.model, tv.address, tv.by_hand ? 'added by its address' : 'found on the network'].filter(Boolean).join(', ');
+  return h('section', {}, h('h2', {}, 'Televisions'),
+    h('p', { class: 'lede' }, 'Chromecasts and televisions with Google Cast are listed under the television button in the player. The server plays on them itself, so any browser can be the remote, and a film plays on when the phone that started it sleeps.'),
+    cast.tvs.length
+      ? h('ul', { class: 'list' }, cast.tvs.map((tv) => h('li', {},
+        h('div', { class: 'main' }, h('b', {}, tv.name), h('span', {}, about(tv)),
+          tv.playing && LIVE.includes(tv.playing.state) ? h('span', {}, `Playing ${tv.playing.title}`) : null),
+        tv.by_hand ? h('button', { class: 'btn', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+          await api.del(`/cast/tvs/${encodeURIComponent(tv.id)}`);
+          toast(`Removed ${tv.name}`);
+          ctx.refresh();
+        }) }, 'Remove') : null)))
+      : h('p', { class: 'hint' }, cast.search_failed ? `The server cannot look for televisions on its network: ${cast.search_failed}.` : 'No television has been found on the network yet.'),
+    h('p', {}, 'A television on another part of the network, such as a separate network for smart devices, is not found by itself: add it by its IP address. The server reaches it on port 8009, and the television fetches the film from the server.'),
+    h('form', { class: 'tv-add', onsubmit: add }, field('IP address', address), field('Name (optional)', name), h('button', { class: 'btn', type: 'submit' }, 'Add')));
 }
 
 function pluginsSection(ctx, data, info) {
@@ -520,8 +555,8 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, 'Libraries, access and the other server settings are for admin accounts.'))));
   }
-  const [libs, settings, info, plugins, access, users, devices] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
-    api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1')]);
+  const [libs, settings, info, plugins, access, users, devices, cast] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+    api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null }))]);
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, 'Settings')),
@@ -531,6 +566,7 @@ export async function settingsView(ctx) {
       accountSection(ctx, devices.sessions.filter((d) => who.user && d.user === who.user.name), access.min_password),
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
+      televisionsSection(ctx, cast),
       deviceSection(),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),

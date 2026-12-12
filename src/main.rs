@@ -9,6 +9,7 @@ mod access;
 mod api;
 mod auth;
 mod autofetch;
+mod cast;
 mod config;
 mod datadir;
 mod db;
@@ -465,6 +466,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         tools: RwLock::new(media::tools::Tools::default()),
         tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
+        cast: Arc::new(cast::Cast::default()),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         restart: tokio::sync::Notify::new(),
         started_at: util::now(),

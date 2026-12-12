@@ -22,7 +22,7 @@ fn load_file(app: &AppState, id: i64) -> Result<FileRow> {
 }
 
 /// Serves a file from disk with Range and conditional-request support.
-async fn serve_path(path: &std::path::Path, mime: Option<&str>, req: Request, cache: &'static str) -> Response {
+pub(crate) async fn serve_path(path: &std::path::Path, mime: Option<&str>, req: Request, cache: &'static str) -> Response {
     let service = match mime.and_then(|m| m.parse::<mime::Mime>().ok()) {
         Some(m) => ServeFile::new_with_mime(path, &m),
         None => ServeFile::new(path),
@@ -110,7 +110,7 @@ pub async fn playback(State(app): State<AppState>, Path(id): Path<i64>, Json(req
     Ok(Json(out))
 }
 
-fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {
+pub(crate) fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {
     let mut res = Response::new(body.into());
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -118,8 +118,13 @@ fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {
 }
 
 pub async fn hls_file(State(app): State<AppState>, Path((sid, file)): Path<(String, String)>) -> Result<Response> {
-    let session = app.hls.get(&sid).ok_or_else(|| AppError::not_found("playback session expired"))?;
-    match file.as_str() {
+    hls_answer(&app, &sid, &file).await
+}
+
+/// A playlist or a segment of a conversion.
+pub(crate) async fn hls_answer(app: &AppState, sid: &str, file: &str) -> Result<Response> {
+    let session = app.hls.get(sid).ok_or_else(|| AppError::not_found("playback session expired"))?;
+    match file {
         "master.m3u8" => Ok(text_response("application/vnd.apple.mpegurl", session.spec.master_playlist())),
         "index.m3u8" => Ok(text_response("application/vnd.apple.mpegurl", session.spec.media_playlist())),
         name => {
@@ -146,6 +151,14 @@ pub async fn sessions(State(app): State<AppState>) -> Json<Value> {
 
 pub async fn subtitle(State(app): State<AppState>, Path((id, track)): Path<(i64, String)>) -> Result<Response> {
     let file = load_file(&app, id)?;
+    let vtt = subtitle_vtt(&app, &file, &track).await?;
+    let mut res = text_response("text/vtt; charset=utf-8", vtt);
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    Ok(res)
+}
+
+/// A subtitle track of a file as WebVTT: `s<n>` a file beside it, `e<index>` one inside it.
+pub(crate) async fn subtitle_vtt(app: &AppState, file: &FileRow, track: &str) -> Result<Vec<u8>> {
     let track = track.trim_end_matches(".vtt");
     let vtt = if let Some(n) = track.strip_prefix('s').and_then(|n| n.parse::<usize>().ok()) {
         let side = file.sidecars.get(n).ok_or_else(|| AppError::not_found("subtitle not found"))?;
@@ -159,9 +172,7 @@ pub async fn subtitle(State(app): State<AppState>, Path((id, track)): Path<(i64,
     } else {
         return Err(AppError::not_found("subtitle not found"));
     };
-    let mut res = text_response("text/vtt; charset=utf-8", vtt);
-    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
-    Ok(res)
+    Ok(vtt)
 }
 
 #[derive(Deserialize)]

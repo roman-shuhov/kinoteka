@@ -41,6 +41,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 ureq = { version = "2", features = ["json"] }
 walkdir = "2"
 mime = "0.3"
+mdns-sd = { version = "0.22", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tempfile = "3"

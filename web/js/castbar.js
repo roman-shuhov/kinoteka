@@ -1,0 +1,66 @@
+// While a television plays something from this server, a bar at the foot of every page says what plays where,
+// with pause and stop: the film plays on when the player is closed, or the phone that started it sleeps.
+
+import { api } from './api.js';
+import { h, icon, fmt, toast } from './ui.js';
+
+export const LIVE = ['starting', 'buffering', 'playing', 'paused'];
+let bar = null;
+let timer = 0;
+
+export function watchTelevisions() {
+  refreshTelevisions();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTelevisions(); });
+}
+
+function hide() {
+  if (bar) bar.hidden = true;
+  document.body.classList.remove('has-castbar');
+}
+
+/** Looks again at what the televisions play. Polls while something does; the player, while open, is the remote instead. */
+export async function refreshTelevisions() {
+  clearTimeout(timer);
+  if (document.querySelector('.player')) { hide(); return; }
+  let list;
+  try {
+    list = await api.get('/cast');
+  } catch {
+    return;
+  }
+  if (document.querySelector('.player')) { hide(); return; }
+  const live = list.tvs.filter((t) => t.playing && LIVE.includes(t.playing.state));
+  if (!live.length) { hide(); return; }
+  paint(live);
+  timer = setTimeout(refreshTelevisions, 2000);
+}
+
+async function order(tv, action) {
+  try {
+    await api.post('/cast/control', { tv: tv.id, action });
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+  setTimeout(refreshTelevisions, action === 'stop' ? 600 : 250);
+}
+
+function paint(live) {
+  if (!bar) {
+    bar = h('div', { class: 'castbar', role: 'region', 'aria-label': 'Playing on a television' });
+    document.body.append(bar);
+  }
+  bar.replaceChildren(...live.map((tv) => {
+    const p = tv.playing;
+    const going = p.state !== 'paused';
+    const where = { starting: `Starting on ${tv.name}`, buffering: `Loading on ${tv.name}`, paused: `Paused on ${tv.name}` }[p.state] || `On ${tv.name}`;
+    return h('div', { class: 'cast-row' },
+      icon('tv'),
+      h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),
+        h('span', {}, p.duration ? `${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where)),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? `Pause on ${tv.name}` : `Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
+        icon(going ? 'pause' : 'play')),
+      h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, 'Stop'));
+  }));
+  bar.hidden = false;
+  document.body.classList.add('has-castbar');
+}

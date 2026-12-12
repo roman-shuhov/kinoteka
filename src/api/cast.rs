@@ -1,0 +1,107 @@
+//! Playing on a television: the list of televisions, the remote, and the
+//! addresses a television fetches a film from.
+
+use super::{blocking, play, AppState};
+use crate::auth::Who;
+use crate::cast::{self, PlayOn};
+use crate::error::{AppError, Result};
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The televisions, each with what it plays from here, if anything.
+pub async fn list(State(app): State<AppState>) -> Json<Value> {
+    let playing = app.cast.status();
+    let tvs: Vec<Value> = app
+        .cast
+        .tvs(&app.db)
+        .into_iter()
+        .map(|tv| {
+            let now = playing.get(&tv.id).cloned().unwrap_or(Value::Null);
+            let mut v = json!(tv);
+            v["playing"] = now;
+            v
+        })
+        .collect();
+    Json(json!({ "tvs": tvs, "search_failed": app.cast.searching() }))
+}
+
+pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<PlayOn>) -> Result<Json<Value>> {
+    let by = who.user.as_ref().map(|u| u.name.clone());
+    Ok(Json(cast::play(&app, req, by).await?))
+}
+
+#[derive(Deserialize)]
+pub struct Control {
+    tv: String,
+    action: String,
+    #[serde(default)]
+    position: Option<f64>,
+}
+
+pub async fn control(State(app): State<AppState>, Json(c): Json<Control>) -> Result<Json<Value>> {
+    Ok(Json(app.cast.control(&c.tv, &c.action, c.position)?))
+}
+
+#[derive(Deserialize)]
+pub struct AddTv {
+    address: String,
+    #[serde(default)]
+    name: String,
+}
+
+pub async fn add(State(app): State<AppState>, Json(a): Json<AddTv>) -> Result<Json<Value>> {
+    let tv = app.cast.add(&app.db, &a.address, &a.name).await?;
+    Ok(Json(json!({ "tv": tv })))
+}
+
+pub async fn remove(State(app): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
+    blocking(|| app.cast.remove(&app.db, &id))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// What a television fetches with the key it was handed: the converted
+/// stream, or the file as it is, and the film's poster and subtitles.
+/// Google's player on the television reads them from a page of its own, so
+/// they are open to every page.
+pub async fn media(State(app): State<AppState>, Path((key, name)): Path<(String, String)>, req: Request) -> Result<Response> {
+    if req.method() == Method::OPTIONS {
+        return Ok(open_to_all(StatusCode::NO_CONTENT.into_response()));
+    }
+    let handed = app.cast.handed(&key).ok_or_else(|| AppError::not_found("this address is no longer in use"))?;
+    let file = || -> Result<crate::model::FileRow> {
+        blocking(|| crate::model::get_file(&*app.db.get()?, handed.file)?.ok_or_else(|| AppError::not_found("file not found")))
+    };
+    let res = match (name.as_str(), &handed.session) {
+        ("film", None) => {
+            let file = file()?;
+            play::serve_path(std::path::Path::new(&file.path), Some(handed.mime), req, "no-cache").await
+        }
+        ("poster.jpg", _) => {
+            let path = handed.poster.clone().ok_or_else(|| AppError::not_found("this film has no poster"))?;
+            let r = app.images.resized(std::path::Path::new(&path), 600).await?;
+            play::serve_path(&r.path, Some(r.mime), req, "max-age=600").await
+        }
+        ("subtitles.vtt", _) => {
+            let track = handed.subtitle.clone().ok_or_else(|| AppError::not_found("no subtitles were chosen"))?;
+            let vtt = play::subtitle_vtt(&app, &file()?, &track).await?;
+            play::text_response("text/vtt; charset=utf-8", vtt)
+        }
+        (_, Some(sid)) => play::hls_answer(&app, sid, &name).await?,
+        _ => return Err(AppError::not_found("no such file here")),
+    };
+    Ok(open_to_all(res))
+}
+
+fn open_to_all(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, HEAD, OPTIONS"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Range, Content-Type"));
+    h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("Content-Length, Content-Range, Accept-Ranges"));
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
+    res
+}

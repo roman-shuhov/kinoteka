@@ -9,6 +9,7 @@ import { settingsView } from './settings.js';
 import { who, loadWho, signInForm, accountSheet } from './auth.js';
 import { stopMusic } from './music.js';
 import { setupWizard } from './setup.js';
+import { watchTelevisions } from './castbar.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -200,9 +201,11 @@ installNavigation({
   onBack: () => { if (!overlayOpen() && !document.querySelector('dialog[open]') && state.trail.length > 1) history.back(); },
 });
 
+let watching = false;
 function start() {
   paintAccount();
   loadLibraries().catch(() => {}).finally(() => render());
+  if (!watching) { watching = true; watchTelevisions(); }
 }
 
 state.trail.push(location.hash);
