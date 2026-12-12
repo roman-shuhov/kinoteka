@@ -2,6 +2,7 @@
 //! client. Native apps use exactly the same API as the web client.
 
 pub mod auth;
+pub mod disk;
 pub mod fetch;
 pub mod items;
 pub mod library;
@@ -38,9 +39,13 @@ pub struct App {
     pub images: Images,
     pub hls: Arc<HlsManager>,
     pub tools: RwLock<Tools>,
+    /// Set once the start-up look at ffmpeg has finished; until then `tools` says nothing yet.
+    pub tools_probed: std::sync::atomic::AtomicBool,
     pub updater: Updater,
     /// Downloads of extras and theme music.
     pub pull: Arc<crate::pull::PullManager>,
+    /// Looking titles up on its own, when the owner has asked for that.
+    pub autofetch: crate::autofetch::AutoFetch,
     /// Decides whether a connection comes from the home network.
     pub access: Access,
     /// Accounts, sessions and the access switches.
@@ -48,6 +53,22 @@ pub struct App {
     /// Signalled when the process should restart itself (after an update).
     pub restart: tokio::sync::Notify,
     pub started_at: i64,
+}
+
+impl App {
+    /// What ffmpeg on this machine can do. Right after a start the look at it
+    /// may still be running (a cold disk, a busy machine, a hardware test
+    /// encode); a request that depends on the answer waits for it, for a
+    /// bounded time, instead of concluding that nothing can be transcoded.
+    pub async fn probed_tools(&self) -> Tools {
+        for _ in 0..300 {
+            if self.tools_probed.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        self.tools.read().unwrap().clone()
+    }
 }
 
 pub type AppState = Arc<App>;
@@ -148,6 +169,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/people/{id}/image"
         | "/collections"
         | "/collections/{id}"
+        | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
@@ -357,6 +379,12 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}/photo", get(play::item_photo))
         .route("/items/{id}/fetch/search", get(fetch::search))
         .route("/items/{id}/fetch", post(fetch::apply))
+        .route("/fetch", get(fetch::auto_status))
+        .route("/fetch/progress", get(fetch::auto_progress))
+        .route("/items/{id}/fetch/auto", post(fetch::auto_one))
+        .route("/items/{id}/disk", get(disk::disk_plan).delete(disk::disk_delete))
+        .route("/fetch/run", post(fetch::auto_run))
+        .route("/fetch/stop", post(fetch::auto_stop))
         .route("/items/{id}/pull", get(fetch::pull_list).post(fetch::pull_start))
         .route("/pulls", get(fetch::pull_jobs))
         .route("/files/{id}", delete(fetch::pull_remove))

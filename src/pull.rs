@@ -1,11 +1,13 @@
 //! Pulling extras (trailers, featurettes…) and theme music for one title.
 //!
 //! Like everything that touches the internet, this runs only when a person
-//! asks for it on a title. What exists is looked up at TMDB (videos, needs
-//! the TMDB key) and in ThemerrDB, an open theme-song database kept on
-//! GitHub. The files themselves come from YouTube or Vimeo through `yt-dlp`,
-//! a separate program the server starts. Everything pulled is stored in the
-//! data folder and plays without internet from then on.
+//! asks for it: on a title, or for every title by saying which media a fetch
+//! should also get (the setting `fetch.media`, empty unless someone fills
+//! it). What exists is looked up at TMDB (videos, needs the TMDB key) and in
+//! ThemerrDB, an open theme-song database kept on GitHub. The files
+//! themselves come from YouTube or Vimeo through `yt-dlp`, a separate program
+//! the server starts. Everything pulled is stored in the data folder and
+//! plays without internet from then on.
 
 use crate::config::{Config, VERSION};
 use crate::db::Db;
@@ -91,7 +93,8 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
-/// Turns TMDB's `/videos` answer into a tidy list, best trailer first.
+/// Turns TMDB's `/videos` answer into a tidy list, best trailer first. Among
+/// trailers, one in the title's own language comes before any other.
 pub fn video_refs(answer: &Value, language: &str) -> Vec<VideoRef> {
     let short = language.split('-').next().unwrap_or("en");
     let mut list: Vec<VideoRef> = answer["results"]
@@ -126,10 +129,10 @@ pub fn video_refs(answer: &Value, language: &str) -> Vec<VideoRef> {
         .collect();
     list.sort_by(|a, b| {
         let lang = |v: &VideoRef| v.language.as_deref() != Some(short);
-        (kind_rank(&a.kind), !a.official, lang(a), -a.height, std::cmp::Reverse(a.published.clone())).cmp(&(
+        (kind_rank(&a.kind), lang(a), !a.official, -a.height, std::cmp::Reverse(a.published.clone())).cmp(&(
             kind_rank(&b.kind),
-            !b.official,
             lang(b),
+            !b.official,
             -b.height,
             std::cmp::Reverse(b.published.clone()),
         ))
@@ -174,6 +177,76 @@ pub fn theme_lookup(cfg: &Config, kind: Kind, tmdb_id: Option<i64>, imdb_id: Opt
     }
 }
 
+/// The kinds of media a fetch can be told to get as well, in the order they are kept in:
+/// the one best trailer, everything TMDB lists (trailers included), the theme song.
+pub const MEDIA_KINDS: [&str; 3] = ["trailer", "extras", "theme"];
+
+/// The setting `fetch.media` as a list: the kinds of media a fetch also gets. Empty unless someone chose some.
+pub fn media_setting(db: &Db) -> Vec<String> {
+    let stored = db.setting("fetch.media").unwrap_or_default();
+    MEDIA_KINDS.iter().filter(|k| stored.split(',').any(|s| s.trim() == **k)).map(|k| k.to_string()).collect()
+}
+
+/// Reads a value for `fetch.media`, a list or a comma-separated string, into the form it is stored in.
+pub fn media_value(value: &Value) -> Result<String> {
+    let asked: Vec<String> = match value {
+        Value::Array(list) => list.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_lowercase()).collect(),
+        Value::String(text) => text.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect(),
+        Value::Null => Vec::new(),
+        _ => return Err(AppError::bad("fetch.media is a list of: trailer, extras, theme")),
+    };
+    if let Some(unknown) = asked.iter().find(|a| !MEDIA_KINDS.contains(&a.as_str())) {
+        return Err(AppError::bad(format!("\"{unknown}\" is not a kind of media; choose from trailer, extras, theme")));
+    }
+    Ok(MEDIA_KINDS.iter().filter(|k| asked.iter().any(|a| a == **k)).copied().collect::<Vec<_>>().join(","))
+}
+
+/// How many gigabytes a run over the library leaves free on the disk the
+/// server keeps its data on, unless the setting `fetch.keep_free_gb` says
+/// otherwise. Every extra of every film can be hundreds of gigabytes, and a
+/// server whose disk is full stops working.
+pub const KEEP_FREE_GB: u64 = 5;
+
+/// The setting `fetch.keep_free_gb`. Nought: a run takes whatever room there is.
+pub fn keep_free_gb(db: &Db) -> u64 {
+    db.setting("fetch.keep_free_gb").and_then(|v| v.trim().parse().ok()).unwrap_or(KEEP_FREE_GB)
+}
+
+/// Reads a value for `fetch.keep_free_gb`: a whole number of gigabytes.
+pub fn keep_free_value(value: &Value) -> Result<String> {
+    let gb = match value {
+        Value::Number(n) => n.as_u64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    };
+    match gb {
+        Some(gb) if gb <= 1_000_000_000 => Ok(gb.to_string()),
+        _ => Err(AppError::bad("fetch.keep_free_gb is a whole number of gigabytes, 0 or more")),
+    }
+}
+
+/// What of a title's listing a fetch gets, for the kinds chosen: with
+/// `extras` every video TMDB lists, with `trailer` alone the one that leads
+/// the list if it is a trailer, with `theme` the theme song.
+pub fn pick(listing: &Listing, kinds: &[String]) -> Vec<Wanted> {
+    let has = |kind: &str| kinds.iter().any(|k| k == kind);
+    let mut out = Vec::new();
+    let videos: &[VideoRef] = if has("extras") {
+        &listing.videos
+    } else if has("trailer") && listing.videos.first().is_some_and(|v| v.extra_type == "trailer") {
+        &listing.videos[..1]
+    } else {
+        &[]
+    };
+    for v in videos {
+        out.push(Wanted { what: "video", key: v.key.clone(), name: v.name.clone(), extra_type: v.extra_type.to_string() });
+    }
+    if let (true, Some(key)) = (has("theme"), &listing.theme) {
+        out.push(Wanted { what: "theme", key: key.clone(), name: "Theme music".into(), extra_type: "theme".into() });
+    }
+    out
+}
+
 /// What can be pulled for one title right now.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Listing {
@@ -194,12 +267,20 @@ pub struct Job {
     pub key: String,
     pub name: String,
     pub extra_type: String,
-    /// `queued`, `running`, `done` or `failed`
+    /// `queued`, `running`, `done`, `failed`, or `stopped` (the run it was part of was stopped before its turn)
     pub state: &'static str,
+    /// Queued by a run over the whole library, not by someone choosing it for this title. Such a job waits for the chosen ones.
+    pub auto: bool,
     pub percent: f32,
     pub error: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+}
+
+/// Whose turn it is among the jobs that wait: one someone chose for a title
+/// before any of a run over the library, and within each kind the one queued first.
+fn next_in_line(jobs: &[Job]) -> Option<usize> {
+    jobs.iter().enumerate().filter(|(_, j)| j.state == "queued").min_by_key(|(_, j)| (j.auto, j.id)).map(|(n, _)| n)
 }
 
 pub struct Wanted {
@@ -215,20 +296,22 @@ pub struct PullManager {
     events: Events,
     jobs: Mutex<Vec<Job>>,
     next_id: AtomicU64,
-    queue: Mutex<mpsc::Sender<u64>>,
+    /// One signal for every job queued; which job is next is decided when the worker is free.
+    queue: Mutex<mpsc::Sender<()>>,
     listings: Mutex<HashMap<i64, (Instant, Arc<Listing>)>>,
 }
 
 struct ItemInfo {
     kind: Kind,
     title: String,
+    path: String,
     tmdb_id: Option<i64>,
     imdb_id: Option<String>,
 }
 
 impl PullManager {
     pub fn start(cfg: Config, db: Arc<Db>, events: Events) -> Arc<PullManager> {
-        let (tx, rx) = mpsc::channel::<u64>();
+        let (tx, rx) = mpsc::channel::<()>();
         // Half-finished downloads from before a restart are of no use.
         let _ = std::fs::remove_dir_all(cfg.cache_dir().join("pull"));
         let mgr = Arc::new(PullManager {
@@ -245,8 +328,11 @@ impl PullManager {
         std::thread::Builder::new()
             .name("pull".into())
             .spawn(move || {
-                for id in rx {
-                    worker.run(id);
+                for () in rx {
+                    // A job that was stopped before its turn left its signal behind: then there is nothing to take.
+                    if let Some(job) = worker.take_next() {
+                        worker.run(job);
+                    }
                 }
             })
             .expect("pull thread");
@@ -255,9 +341,9 @@ impl PullManager {
 
     fn item(&self, id: i64) -> Result<ItemInfo> {
         let c = self.db.get()?;
-        let (kind, title, tmdb_id, imdb_id): (String, String, Option<i64>, Option<String>) = c
-            .query_row("SELECT kind, title, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let (kind, title, path, tmdb_id, imdb_id): (String, String, String, Option<i64>, Option<String>) = c
+            .query_row("SELECT kind, title, path, tmdb_id, imdb_id FROM items WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?
             .ok_or_else(|| AppError::not_found("item not found"))?;
@@ -266,7 +352,47 @@ impl PullManager {
             "show" => Kind::Tv,
             _ => return Err(AppError::bad("extras and music can be pulled for movies and shows")),
         };
-        Ok(ItemInfo { kind, title, tmdb_id, imdb_id })
+        Ok(ItemInfo { kind, title, path, tmdb_id, imdb_id })
+    }
+
+    /// Asks TMDB for the title's videos and ThemerrDB for its theme song,
+    /// each only if wanted. The second value is why a lookup failed, if one
+    /// did: then what is missing from the listing is unknown, not absent.
+    fn look(&self, info: &ItemInfo, videos: bool, theme: bool) -> (Listing, Option<String>) {
+        let mut out = Listing::default();
+        let mut failed = None;
+        if videos {
+            // Trailers in the language the title is named in (or the one Settings fix), then English ones.
+            let language = crate::lang::for_title(&crate::lang::stored(&self.db), &info.path, &info.title).tag;
+            match (info.tmdb_id, Tmdb::from_settings(&self.cfg, &self.db).map(|t| t.in_language(&language))) {
+                (Some(id), Ok(tmdb)) => match tmdb.videos(info.kind, id) {
+                    Ok(answer) => out.videos = video_refs(&answer, &tmdb.lang),
+                    Err(e) => {
+                        out.notes.push(format!("Trailers and extras could not be listed: {}", e.message()));
+                        // A title TMDB no longer has is not worth asking about again: there is nothing to list.
+                        if !matches!(e, AppError::NotFound(_)) {
+                            failed = Some(e.message());
+                        }
+                    }
+                },
+                (None, _) => out.notes.push("Fetch the details first to list trailers and extras.".into()),
+                (_, Err(e)) => {
+                    out.notes.push("Add your TMDB key in Settings to list trailers and extras.".into());
+                    failed = Some(e.message());
+                }
+            }
+        }
+        if theme {
+            match theme_lookup(&self.cfg, info.kind, info.tmdb_id, info.imdb_id.as_deref()) {
+                Ok(Some(id)) => out.theme = Some(format!("youtube:{id}")),
+                Ok(None) => {}
+                Err(e) => {
+                    out.notes.push(format!("Theme music could not be looked up: {}", e.message()));
+                    failed = failed.or(Some(e.message()));
+                }
+            }
+        }
+        (out, failed)
     }
 
     /// What TMDB and ThemerrDB have for this title. Remembered for ten minutes.
@@ -282,30 +408,33 @@ impl PullManager {
             }
         }
         let info = self.item(item_id)?;
-        let mut out = Listing::default();
         if info.tmdb_id.is_none() && info.imdb_id.is_none() {
             return Err(AppError::bad("fetch the details first, so the server knows which title this is"));
         }
-        match (info.tmdb_id, Tmdb::from_settings(&self.cfg, &self.db)) {
-            (Some(id), Ok(tmdb)) => match tmdb.videos(info.kind, id) {
-                Ok(answer) => out.videos = video_refs(&answer, &tmdb.lang),
-                Err(e) => out.notes.push(format!("Trailers and extras could not be listed: {}", e.message())),
-            },
-            (None, _) => out.notes.push("Fetch the details first to list trailers and extras.".into()),
-            (_, Err(_)) => out.notes.push("Add your TMDB key in Settings to list trailers and extras.".into()),
-        }
-        match theme_lookup(&self.cfg, info.kind, info.tmdb_id, info.imdb_id.as_deref()) {
-            Ok(Some(id)) => out.theme = Some(format!("youtube:{id}")),
-            Ok(None) => {}
-            Err(e) => out.notes.push(format!("Theme music could not be looked up: {}", e.message())),
-        }
-        let out = Arc::new(out);
+        let out = Arc::new(self.look(&info, true, true).0);
         let mut cache = self.listings.lock().unwrap();
         if cache.len() > 500 {
             cache.clear();
         }
         cache.insert(item_id, (Instant::now(), out.clone()));
         Ok(out)
+    }
+
+    /// What a fetch that also gets media should pull for this title, of the
+    /// kinds given. Only what those kinds need is looked up. An error means a
+    /// lookup failed, so the title should be looked at again another time;
+    /// an empty list means there is nothing of those kinds for it.
+    pub fn wanted_of(&self, item_id: i64, kinds: &[String]) -> Result<Vec<Wanted>> {
+        if self.cfg.offline {
+            return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+        }
+        let info = self.item(item_id)?;
+        let has = |kind: &str| kinds.iter().any(|k| k == kind);
+        let (listing, failed) = self.look(&info, has("trailer") || has("extras"), has("theme"));
+        match failed {
+            Some(why) => Err(AppError::unavailable(why)),
+            None => Ok(pick(&listing, kinds)),
+        }
     }
 
     /// Origins (`youtube:<id>`) of what this title already has on disk.
@@ -320,8 +449,14 @@ impl PullManager {
         self.jobs.lock().unwrap().iter().filter(|j| item.is_none_or(|i| j.item_id == i)).cloned().collect()
     }
 
-    /// Queues downloads; things already on disk or already queued are skipped.
+    /// Queues downloads someone chose for a title; things already on disk or already queued are skipped.
     pub fn enqueue(&self, item_id: i64, wanted: Vec<Wanted>) -> Result<Vec<Job>> {
+        self.enqueue_as(item_id, wanted, false)
+    }
+
+    /// Queues downloads. Those of a run over the library (`auto`) wait for
+    /// the ones someone chose, however many of them there are.
+    pub fn enqueue_as(&self, item_id: i64, wanted: Vec<Wanted>, auto: bool) -> Result<Vec<Job>> {
         if self.cfg.offline {
             return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
         }
@@ -358,12 +493,13 @@ impl PullManager {
                 name: w.name,
                 extra_type: w.extra_type,
                 state: "queued",
+                auto,
                 percent: 0.0,
                 error: None,
                 created_at: now(),
                 finished_at: None,
             };
-            let _ = self.queue.lock().unwrap().send(job.id);
+            let _ = self.queue.lock().unwrap().send(());
             added.push(job.clone());
             jobs.push(job);
         }
@@ -376,9 +512,29 @@ impl PullManager {
         }
     }
 
-    fn run(&self, id: u64) {
-        let Some(job) = self.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned() else { return };
-        self.update(id, |j| j.state = "running");
+    /// The job whose turn it is, marked as running: one someone chose before
+    /// any of a run over the library, each kind in the order it was queued.
+    fn take_next(&self) -> Option<Job> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let next = next_in_line(&jobs)?;
+        jobs[next].state = "running";
+        Some(jobs[next].clone())
+    }
+
+    /// Takes jobs that still wait out of the queue. The one being downloaded is left to finish.
+    pub fn cancel(&self, ids: &[u64]) -> usize {
+        let mut jobs = self.jobs.lock().unwrap();
+        let mut stopped = 0;
+        for j in jobs.iter_mut().filter(|j| j.state == "queued" && ids.contains(&j.id)) {
+            j.state = "stopped";
+            j.finished_at = Some(now());
+            stopped += 1;
+        }
+        stopped
+    }
+
+    fn run(&self, job: Job) {
+        let id = job.id;
         let result = self.download(&job);
         let _ = std::fs::remove_dir_all(self.work_dir(id));
         match result {
@@ -605,6 +761,88 @@ mod tests {
     }
 
     #[test]
+    fn what_a_fetch_also_gets() {
+        let answer = json!({ "results": [
+            { "site": "YouTube", "key": "aaaaaaaaaaa", "type": "Clip", "name": "A scene", "official": true, "size": 1080, "iso_639_1": "en" },
+            { "site": "YouTube", "key": "ccccccccccc", "type": "Trailer", "name": "Official Trailer", "official": true, "size": 1080, "iso_639_1": "en" },
+            { "site": "YouTube", "key": "bbbbbbbbbbb", "type": "Trailer", "name": "Second trailer", "official": true, "size": 720, "iso_639_1": "en" },
+            { "site": "Vimeo", "key": "1234567", "type": "Behind the Scenes", "name": "Making of", "official": true, "size": 720 },
+        ]});
+        let listing = Listing { videos: video_refs(&answer, "en-US"), theme: Some("youtube:ttttttttttt".into()), notes: Vec::new() };
+        let got = |listing: &Listing, kinds: &[&str]| -> Vec<String> {
+            pick(listing, &kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+                .into_iter()
+                .map(|w| format!("{} {}", w.what, w.key))
+                .collect()
+        };
+        assert!(got(&listing, &[]).is_empty(), "nothing is chosen, nothing is downloaded");
+        assert_eq!(got(&listing, &["trailer"]), ["video youtube:ccccccccccc"], "the one trailer that leads the list");
+        assert_eq!(got(&listing, &["theme"]), ["theme youtube:ttttttttttt"]);
+        assert_eq!(got(&listing, &["trailer", "theme"]), ["video youtube:ccccccccccc", "theme youtube:ttttttttttt"]);
+        let all = ["video youtube:ccccccccccc", "video youtube:bbbbbbbbbbb", "video vimeo:1234567", "video youtube:aaaaaaaaaaa"];
+        assert_eq!(got(&listing, &["extras"]), all, "every video TMDB lists, the trailers among them");
+        assert_eq!(got(&listing, &["trailer", "extras"]), all);
+        // A title TMDB has only a clip of has no trailer to get, and one without a theme song no theme.
+        let bare = Listing { videos: listing.videos[3..].to_vec(), theme: None, notes: Vec::new() };
+        assert!(got(&bare, &["trailer", "theme"]).is_empty());
+        assert_eq!(got(&bare, &["extras", "theme"]), ["video youtube:aaaaaaaaaaa"]);
+    }
+
+    #[test]
+    fn the_room_to_keep_free_is_a_whole_number_of_gigabytes() {
+        assert_eq!(keep_free_value(&json!(20)).unwrap(), "20");
+        assert_eq!(keep_free_value(&json!(" 0 ")).unwrap(), "0");
+        for wrong in [json!(-1), json!(2.5), json!("plenty"), json!(true), json!(null), json!([5])] {
+            assert!(keep_free_value(&wrong).is_err(), "{wrong}");
+        }
+        // The disk this test runs on has a size, and room on it is counted in bytes.
+        let free = crate::util::free_space(&std::env::temp_dir()).unwrap();
+        assert!(free > 0 && crate::util::free_space(std::path::Path::new("/no/such/folder")).is_none());
+    }
+
+    #[test]
+    fn the_kinds_of_media_are_read_strictly() {
+        assert_eq!(media_value(&json!(["theme", "trailer"])).unwrap(), "trailer,theme", "kept in one order whatever order they come in");
+        assert_eq!(media_value(&json!("extras, Theme")).unwrap(), "extras,theme");
+        assert_eq!(media_value(&json!([])).unwrap(), "");
+        assert_eq!(media_value(&json!("")).unwrap(), "");
+        assert_eq!(media_value(&Value::Null).unwrap(), "");
+        assert!(media_value(&json!(["trailer", "posters"])).is_err());
+        assert!(media_value(&json!(true)).is_err());
+    }
+
+    #[test]
+    fn a_download_someone_chose_goes_before_a_run_over_the_library() {
+        let job = |id: u64, auto: bool, state: &'static str| Job {
+            id,
+            item_id: 1,
+            item_title: String::new(),
+            what: "video",
+            key: format!("youtube:{id:011}"),
+            name: String::new(),
+            extra_type: "trailer".into(),
+            state,
+            auto,
+            percent: 0.0,
+            error: None,
+            created_at: 0,
+            finished_at: None,
+        };
+        let turn = |jobs: &[Job]| next_in_line(jobs).map(|n| jobs[n].id);
+        let mut jobs =
+            vec![job(1, true, "running"), job(2, true, "queued"), job(3, true, "queued"), job(4, false, "queued"), job(5, false, "queued")];
+        assert_eq!(turn(&jobs), Some(4), "chosen for a title: next, though it was queued last");
+        jobs[3].state = "done";
+        assert_eq!(turn(&jobs), Some(5));
+        jobs[4].state = "failed";
+        assert_eq!(turn(&jobs), Some(2), "then the run's own, in the order they were queued");
+        jobs[1].state = "stopped";
+        assert_eq!(turn(&jobs), Some(3));
+        jobs[2].state = "running";
+        assert_eq!(turn(&jobs), None);
+    }
+
+    #[test]
     fn tmdb_videos_are_ranked() {
         let answer = json!({ "results": [
             { "site": "YouTube", "key": "aaaaaaaaaaa", "type": "Clip", "name": "A scene", "official": true, "size": 1080, "iso_639_1": "en" },
@@ -622,8 +860,8 @@ mod tests {
             keys,
             [
                 "youtube:ccccccccccc",
-                "youtube:ddddddddddd",
                 "youtube:bbbbbbbbbbb",
+                "youtube:ddddddddddd",
                 "vimeo:1234567",
                 "youtube:aaaaaaaaaaa",
                 "youtube:eeeeeeeeeee"
@@ -632,7 +870,8 @@ mod tests {
         assert_eq!(list[0].published.as_deref(), Some("2010-09-30"));
         assert_eq!((list[3].extra_type, list[3].name.as_str()), ("behindthescenes", "Making of"));
         assert_eq!((list[5].extra_type, list[5].name.as_str()), ("other", "Bloopers"));
-        // In a Russian library the Russian trailer comes first.
-        assert_eq!(video_refs(&answer, "ru-RU")[0].key, "youtube:ddddddddddd");
+        // For a title in Russian its Russian trailer comes first, whoever uploaded it; then the English ones, the official one ahead.
+        let ru: Vec<String> = video_refs(&answer, "ru-RU").into_iter().take(3).map(|v| v.key).collect();
+        assert_eq!(ru, ["youtube:ddddddddddd", "youtube:ccccccccccc", "youtube:bbbbbbbbbbb"]);
     }
 }

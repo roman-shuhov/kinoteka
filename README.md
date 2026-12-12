@@ -7,8 +7,8 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 - **Your files are the source of truth.** Posters, backgrounds, descriptions, extras and subtitles that sit next to a movie are picked up as they are. Anything missing can be edited or uploaded by hand.
 - **Plays everywhere.** Files a device can play are sent untouched; everything else is converted on the fly to H.264/AAC HLS with full seeking, audio-track and subtitle selection.
 - **Four kinds of library:** movies, TV shows, photos (with videos), home videos.
-- **Collections**, built automatically from NFO sets or by hand.
-- **Everything about a title, on request.** One button pulls the description, cast, poster and backgrounds for a title; a second step pulls its trailer, other extras and theme music. All of it is stored on your server and works offline afterwards.
+- **Film series and collections.** Films kept together in a folder, numbered or named alike, are one card that opens to its films in order. NFO sets and the sets TMDB knows become collections too, and you can put together your own.
+- **Everything about a title, on request.** One click on a film fetches its description, cast, poster and backgrounds, in the language you choose; **Fetch all** does it for the whole library, and a switch keeps doing it for what you add. A fetch can also bring the trailer, every extra and the theme music, if you tick them. All of it is stored on your server and works offline afterwards.
 - **Stays at home unless you say otherwise.** Connections from outside the home network are refused. Turn on outside access and they must sign in; accounts are either admins or viewers.
 - **Plugins and hooks:** drop a Python (or any) script into a folder to react to events or add buttons; send events to other apps such as Home Assistant.
 - **Sets itself up.** One command installs it as a container or as a systemd service; a wizard in the browser or the terminal does the rest.
@@ -17,11 +17,13 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 
 ## Network behaviour
 
-Kinoteka never contacts the internet on its own. These are the only places where the server itself makes an outbound connection, and each happens only when you ask for it:
+As installed, Kinoteka never contacts the internet on its own. These are the only places where the server itself makes an outbound connection; each happens when you ask for it, and one of them, if you switch it on, after every scan from then on:
 
 | What | When | Where |
 |---|---|---|
-| Fetch details for one title | You press **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
+| Fetch details for one title | You press the fetch button on its card, or **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
+| Fetch details for every film and show | Off as installed. You press **Fetch all**, or turn on **Fetch every film and show on its own** in Settings or the wizard. With the switch on it runs after each scan and when you change the language. What is sent is each title's name and year | Same |
+| Get the trailer, extras or theme music with every fetch | Off as installed. You tick them under **A fetch also gets** in Settings. Each fetch, of one title or of all, then looks them up and downloads them | The three rows below |
 | List a title's trailers and extras | You open **Pull extras and music** on its page | `api.themoviedb.org` |
 | Look up a title's theme music | Same | ThemerrDB on GitHub (`raw.githubusercontent.com`); if nothing is found there, its own site `themerr.lizardbyte.dev` |
 | Download what you ticked | You press **Pull selected** | YouTube or Vimeo, through `yt-dlp` |
@@ -48,14 +50,17 @@ git clone https://github.com/roman-shuhov/kinoteka && cd kinoteka
 scripts/install.sh container
 ```
 
-The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media`), builds the image, starts it and hands over to the setup wizard. `--media DIR` (repeatable), `--port N` and `--yes` answer its questions ahead of time.
+The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media`), fetches the image, starts it and hands over to the setup wizard. `--media DIR` (repeatable), `--port N` and `--yes` answer its questions ahead of time.
 
-By hand it is the same thing: add your folders to [`docker-compose.yml`](docker-compose.yml) under `volumes`, then `docker compose up -d --build`.
+By hand it is the same thing: add your folders to [`docker-compose.yml`](docker-compose.yml) under `volumes`, then `docker compose pull && docker compose up -d`.
+
+- **The image** is `ghcr.io/roman-shuhov/kinoteka:latest`, built by this repository's [workflow](.github/workflows/image.yml) from every commit on main and published only after it has been started and played from as a real container (`scripts/test-image.py`); releases also get their version number as a tag. It is for x86-64 for now. With `--build` the script builds the image from the checkout instead, and it does the same by itself when the image cannot be fetched. `--image NAME` uses an image of your own.
+- **Something called `kinoteka` already there?** The script stops and says so rather than touching it: an earlier Kinoteka in a container of that name, or anything on port 8321. Remove the old container, or run both with `--name kinoteka2 --port 8322`. A data folder of another program is never reused: the server refuses a database it did not make.
 
 - **No data folder to prepare, no user ids to match.** The container starts as root only long enough to make sure it can write to `/data`, then gives up root for good. It runs as whoever owns that folder; a folder that is new, or that Docker has just created as root, is first handed to `KINOTEKA_RUN_AS` (`1000:1000` in the image; the install script sets it to you). Started with `--user`, the server simply runs as that user (set one if you drop all capabilities with `cap_drop: ALL`, since giving up root needs two of them). In rootless Docker or Podman it stays the user it already is.
 - **Host networking** is used so the server sees where connections really come from (see [Access](#access)).
 - The image also contains `python3` (for plugins) and, for pulling trailers and theme music, `yt-dlp` with the Deno runtime it needs. Rebuild it now and then: YouTube changes often and old yt-dlp versions stop working.
-- Updates: `git pull && docker compose up -d --build`. The server tells you when a newer release exists but never replaces itself inside a container.
+- Updates: `docker compose pull && docker compose up -d` (with a self-built image: `git pull && docker compose up -d --build`). The server tells you when a newer release exists but never replaces itself inside a container.
 
 ### As a systemd service
 
@@ -91,10 +96,41 @@ Without `--data` the server keeps its files in `~/.local/share/kinoteka` (`$XDG_
 Open `http://<server>:8321` on a phone or laptop at home. A new server opens its setup wizard instead of an empty library:
 
 1. **Folders.** Media folders found in the usual places (`/media`, `/mnt`, `/srv`, home folders, NAS shares) are listed with a guess at what they hold; in a container, everything mounted under `/media` is listed. Tick, correct, or pick others.
-2. **Details from the internet.** Whether the Fetch button has a TMDB key, and the language for titles and descriptions. Nothing is fetched here.
+2. **Details from the internet.** Whether the Fetch button has a TMDB key, the language for titles and descriptions, and whether every film and show is fetched on its own (off unless you turn it on). Nothing is fetched here.
 3. **Who may open it.** As installed, the home network is open and the outside is refused. Give yourself an admin account to tighten that.
 
 The same wizard runs in a terminal: `kinoteka setup` (`docker exec -it kinoteka kinoteka setup` in a container). Every step can be left as it is, the whole thing can be skipped, and it can be run again from **Settings → About**. It is only offered to someone who may manage the server, and only until a library exists or it has been finished once.
+
+## Media on a NAS
+
+Mount the share on the machine that runs Kinoteka, read-only, and hand the mount point over as a media folder. With NFS, after allowing this machine on the NAS:
+
+```sh
+sudo apt install -y nfs-common
+sudo mkdir -p /mnt/nas/video
+echo '192.168.1.20:/volume1/video /mnt/nas/video nfs ro,soft,nofail,_netdev,x-systemd.automount 0 0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount -a
+
+scripts/install.sh container --media /mnt/nas/video
+```
+
+Give it the mount point, not folders inside the share. The mount point is always there, so the server starts whether or not the NAS is up, and the install script lets the share appear inside the container whenever it gets mounted. The setup wizard then offers the folders in the share one by one (`Movies`, `TV Shows`, …).
+
+A network share is not always there, and Kinoteka does not take that for deleted films:
+
+- A library folder that is missing, completely empty, or could not be read all the way through keeps everything the library knows about it: titles, artwork, edits, where you stopped watching. The library says which folder and why, and the next scan picks up where things are.
+- Titles are removed only from folders the scan could read from top to bottom, or when you take a folder out of the library.
+- A NAS's own housekeeping folders (`#snapshot`, `#recycle`, `@eaDir`) are skipped.
+
+New files on a share are found by the regular scan (Settings sets how often), not instantly: a network share does not announce changes.
+
+### Deleting from disk
+
+As installed, nothing in Kinoteka can remove a file of yours. *Settings → Libraries → Let titles be deleted from disk* changes that: the **More** menu of a film, show, season, episode, video or photo then has **Delete from disk…**. A window lists what would go, with sizes: the title's own files, the subtitle files next to them, its NFO file and the pictures in its folder that were read for it. **Delete** removes them for good; there is no bin.
+
+- Only files the scanner read for that title are deleted. A folder goes once it is empty, so anything else lying beside a film stays, and nothing outside the library's own folders is ever touched.
+- The system has to allow it. Media mounted read-only stays untouched, and the window says so: for a container, change `:ro` to `:rw` on that folder's line in `docker-compose.yml`; for a share, mount it `rw` and let the NAS give the server's user the right to write.
+- At home, where no sign-in is asked, anyone on the network who can open Settings can use this once it is on. Leave it off, or [ask for sign-in at home](#access), if that is not what you want.
 
 ## How to lay out your folders
 
@@ -129,7 +165,54 @@ Photos/                               every folder is an album; the timeline use
 Home videos/                          every folder is an album; dates come from the recordings
 ```
 
-Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `Солярис.1972`, `1x07`, `2 сезон 5 серия` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
+Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `1x07` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
+
+A film that has no poster is shown by a frame from the film itself, with its title on it. The server looks at a dozen moments in the film's first half and keeps the one that makes the best picture: lit, detailed, with something in the middle, and not black, a blur or the opening titles. Under each film stand the languages it can be heard in (`RU` `EN`), as its audio tracks name them.
+
+### Film series
+
+Films kept together in a folder of their own are a series when they are numbered or named alike. The library shows a series as one card, which opens to its films in order; a search or a filter lists the films themselves.
+
+```
+Movies/
+  The Hunger Games/
+    01. Голодные игры (2012) BDRip 1080p.mkv                  "Голодные игры": the number keeps the order and is no part of the name
+    02. Голодные игры - И вспыхнет пламя (2013) BDRip.mkv     also "2) …" and "02 - …"
+  Назад в будущее/
+    Назад в будущее (1985).mkv                                named alike is enough; these stand in order of their years
+    Назад в будущее 2 (1989).mkv
+  Брат/
+    1. Брат (1997)/Брат.mkv                                   one film to a folder works the same
+    2. Брат 2 (2000)/Брат 2.mkv
+  Советские комедии/
+    1. Бриллиантовая рука (1968).mkv                          numbered films that share no name are a series called what their folder is
+    2. Кавказская пленница (1966).mkv
+```
+
+- The series is called what the names of its films share ("Голодные игры"), not what the folder is called, unless the names share nothing.
+- Numbers only count as an order when at least two films in the folder carry one, no two carry the same, and at most half carry none: "1. Mai" on its own stays "1. Mai".
+- Films that merely sit in one folder ("Ghibli", "Мультфильмы") are no series, and nothing in the library's own top folder is.
+- Once its films are fetched, a series takes the name TMDB has for it in that language (see below). Rename it under **Collections** and it keeps your name.
+
+### Two copies of one film
+
+Two films in one library that TMDB knows as the same film are two copies of it, wherever they lie: a 1080p file and a 4K one, or a film kept both in its series' folder and beside it. The library shows the film once, by the copy with the largest file, and that film's page lists the other copies under **Versions**, each playable, told apart by resolution and size. With deleting from disk switched on (see [Deleting from disk](#deleting-from-disk)), a copy can be deleted from there. Copies are only recognised once both are fetched: before that, nothing says they are the same film.
+
+### Names that are not in English
+
+Names in any alphabet work; Russian ones are read the way they are usually written:
+
+```
+Головоломка 2_2024_BDRip-AVC.mkv                              Головоломка 2, 2024
+Иван Васильевич меняет профессию 1973г HDRip.avi              the year as "1973г", "1973 г.", "(1973 год)"
+Побег из Шоушенка (The Shawshank Redemption) 1994.mkv         the second title is kept as the original title, and search finds both
+Кухня/Сезон 2/Кухня. Сезон 2. Серия 5.mkv                     also "2 сезон 5 серия", "5 серия", "3-я серия", "1-й сезон", "Спецвыпуски"
+Брат 2 (2000)/Субтитры/   Трейлеры/   Бонусы/   Саундтрек/    folders of subtitles, extras and music under their Russian names
+```
+
+- Search does not care about case, about "ё" and "е", or about accents ("amelie" finds "Amélie"), and titles stand in alphabetical order with "Ё" next to "Е". Names a Mac stored with letters and their marks apart ("й" as "и" and a breve) are read as the same names.
+- A subtitle file that does not name its language (`Брат 2.srt`) gets one from its text when the alphabet tells it, or when it is English. Audio and subtitle tracks inside a file carry the languages the file gives them.
+- A file or folder whose name is not UTF-8 text (bytes of Windows-1251 or KOI8-R that an old FTP or Windows client left as they were) is left out, and the library says how many and which one comes first. Rename them to bring them in.
 
 Kinoteka only reads your media folders. It never renames, moves or deletes media. Its own data (database, uploaded and fetched artwork, pulled extras and music, cache, plugins) lives in the data folder.
 
@@ -141,9 +224,38 @@ For every play request the client says what it can decode. If the file fits, it 
 - HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
 - Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
 
+**On a television.** The player has a television button in the browsers that can send a film to one. It opens the browser's own list of televisions, and while the film plays there the page is its remote control.
+
+- **AirPlay**, in Safari on a Mac, an iPhone or an iPad: the Apple TV (or a television with AirPlay) fetches the film from the server by itself, the file or the converted stream. So it has to be able to reach the server's address, and it carries no sign-in: this works where the home network is let in without one, which is how Kinoteka is installed.
+- **Chromecast**, in Chrome and Edge on a computer: the browser sends what it is playing to the Chromecast, so the computer stays on and the page stays open. Chrome on an Android phone can only pass on an address, and may refuse a film that is being converted.
+
+A Chromecast driven by the server itself, with any browser as the remote, is on the [roadmap](ROADMAP.md).
+
 ## Fetching details (optional)
 
 If a title has no description or artwork, **More → Fetch details from TMDB** on its page looks it up on [The Movie Database](https://www.themoviedb.org/) and saves text, artwork and cast photos into the data folder. Hand-edited fields are never overwritten; fetched fields survive rescans.
+
+**The language follows the title.** With the language left on *Automatic* (Settings, or the setup wizard), each title is fetched in the language its file or folder is named in: `Головоломка 2_2024_BDRip-AVC.mkv` gets its Russian title, description, genres, poster and logo, with "Inside Out 2" kept as the original title; `Inside.Out.2.2024.mkv` gets the English ones. The alphabet is what tells: Cyrillic means Russian unless letters only Ukrainian, Belarusian, Serbian, Macedonian or Kazakh have are in the name, and Greek, Hebrew, Arabic, Georgian, Armenian, Thai, Hindi, Japanese, Korean and Chinese names are recognised the same way. A name in Latin letters could be any of a hundred languages, so it means English. To have everything in one language whatever the files are called, choose that language instead of *Automatic*; the Fetch window also shows the language it is about to use and lets you change it for that one fetch.
+
+TMDB leaves empty what nobody has written in a language. Where that is a description, or the name or description of an episode, the English one is used, so a show with two episodes translated out of ten still gets all ten. Names of people stay as TMDB has them.
+
+**A name does not have to be tidy to be found.** TMDB finds nothing under a name with one word too many, so the lookup tries the title, its original title and the file's name, and then each of them made plainer: without a number in front (`02. Голодные игры - И вспыхнет пламя`), without what stands in brackets, and by the part in front of the dash, with the year to tell the parts of a series apart. What you type or paste into the Fetch window is treated the same way, rip tags and all.
+
+### For every film and show
+
+**Settings → Fetching details → Fetch every film and show on its own** (also in the setup wizard) does the above without the pressing. It is off as installed. Switched on:
+
+- every film and show without details is looked up after each scan, and fetched in the language chosen there;
+- when you choose another language, everything is fetched again in it, except titles whose language you picked by hand in the Fetch window;
+- a series of films is then called what TMDB calls it in that language ("The Hunger Games", "Голодные игры"), and films TMDB keeps in one set are shown as a series even where they are not in one folder. A film of the set that lies outside the folder of its series, a later part or a second copy, joins that series at the place its year gives it.
+
+A title is only fetched when it is plain which one it is: a TMDB title of the same name and year (a year either side counts when only one fits), or the one title of that year whose name begins with the film's or with the name of the series the film is kept in; without a year, the only title of that name. TMDB is asked in the language the file is named in, whatever language the details are wanted in, so a film called «Голодные игры» is found and then fetched as "The Hunger Games" when English is what you chose. Anything else is left exactly as it is and listed under the switch with the reason, and **Find it** next to each opens the Fetch window for it. A wrong guess would put another film's poster and plot on a title where nobody would think to look, so the server does not guess.
+
+With the switch off, one such run happens when you ask for it. While titles lack details, Home and every film or show library carry a line that says how many, with a **Fetch all** button (**Not now** puts it away until more titles arrive). Fetch all first asks what should come along with the details, the trailer, every extra or the theme music, and keeps the answer for every later fetch; Settings has the same button and the same three boxes. Home and the library pages show a line while a run is going and fill in as titles arrive; **Stop** ends it after the title it is on. Three failures in a row (the key was rejected, TMDB cannot be reached) end a run with the reason, which that line and Settings then show.
+
+**One film at one click.** A film or show without details carries a small button on its card, on Home, in its library and in its series. One click fetches it by the same rule; if it is not plain which title it is, the Fetch window opens for you to pick.
+
+**Media with every fetch.** *Settings → Fetching details → A fetch also gets* has three boxes, none ticked as installed: the trailer, every extra TMDB lists, and theme music (see the next section for what these are and where they come from). Whatever is ticked is downloaded for a title each time it is fetched: at one click, by hand, by Fetch all, or by the switch. A run fetches the details of every title first, which takes a minute or two, and then goes through the media title by title, which can take hours and a good deal of disk: a trailer is some tens of megabytes, and every extra of one film can be dozens of videos and several gigabytes. A title is ticked off when its downloads are through, so a run that is stopped, or a server that is restarted, carries on where it was; ticking another box later sends a run through the titles again for that alone. A download that fails does not hold up the others, **Try the failed downloads again** is offered afterwards, and five failures in a row (YouTube refuses, yt-dlp is out of date) end the run with the reason. So does a disk that is nearly full: a run stops when less than 5 GB is left on the disk the server keeps its data on, where these files go (the setting `fetch.keep_free_gb`, through the API, changes that figure). Something you pick for one title in its own window is downloaded ahead of whatever a run has waiting.
 
 Fetching needs a TMDB key. The server uses the first of these that exists:
 
@@ -161,12 +273,12 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 After a fetch, or any time from **More → Pull extras and music**, the server lists what exists for the title:
 
-- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them. The official trailer is ticked for you; tick whatever else you want.
+- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them, in the title's language and in English. A trailer in the title's language comes first and is ticked for you; tick whatever else you want, or **Select all**.
 - **Theme music** from [ThemerrDB](https://github.com/Themerr/ThemerrDB), an open, community-kept database on GitHub that maps titles to a theme song.
 
 **Pull selected** downloads the ticked items one after another and shows progress. Videos are saved as H.264/AAC MP4 (up to 1080p) so they play everywhere without converting; music is saved as AAC. Everything lands in `<data>/metadata/items/<id>/`, appears on the title's page under **Extras** and **Music**, survives rescans, and can be removed again from the same window. Your media folders are not written to.
 
-The downloads themselves are done by [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate program, because trailers and theme songs live on YouTube and Vimeo. Kinoteka starts it only for the items you ticked. It needs to be installed on the server together with a JavaScript runtime (Deno, or Node 22+ with `KINOTEKA_YTDLP_ARGS="--js-runtimes node"`); the Docker image has both. Sites change, so a download can fail until yt-dlp is updated — the window shows yt-dlp's own explanation when that happens.
+The downloads themselves are done by [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate program, because trailers and theme songs live on YouTube and Vimeo. Kinoteka starts it only for the items you ticked, in this window or under *A fetch also gets* in Settings. It needs to be installed on the server together with a JavaScript runtime (Deno, or Node 22+ with `KINOTEKA_YTDLP_ARGS="--js-runtimes node"`); the Docker image has both. Sites change, so a download can fail until yt-dlp is updated — the window shows yt-dlp's own explanation when that happens.
 
 Music you already have is picked up by the scanner (`theme.mp3`, `theme-music/`, `Soundtrack/`). On a title's page a track plays when you tap it; **Settings → This device → Theme music** makes a title's theme start quietly whenever its page opens.
 
@@ -291,7 +403,8 @@ Limits worth knowing:
 ```sh
 cargo test                                   # unit tests
 scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
-python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, setup, updates
+python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, names and languages, setup, updates
+python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 ```
 
 Run as root (in a container, say), the smoke test also checks that the server hands its data folder over and gives up root; otherwise it checks the message for a folder it cannot write to.
@@ -300,9 +413,11 @@ In debug builds the web client is read from `web/` at run time, so UI changes ne
 
 ## Status
 
-Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, and a TMDB key that can come with a build. 0.2 added access control, theme music and pulling extras.
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, details fetched in the language each title is named in, film series made from folders, and fetching for the whole library, at a button or a switch, with its trailers, extras and theme music if you tick them. 0.2 added access control, theme music and pulling extras.
 
-Verified on Linux x86-64 with software encoding and Chrome: unit tests, the end-to-end smoke test, and the web client driven in a real browser. Not yet run for real from the development environment, which has neither Docker nor systemd: the image build and `docker compose` (the install script was run against a stand-in for the `docker` command, and the Compose files were only checked as YAML), and `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`). TMDB, YouTube downloads through yt-dlp and GitHub releases were tested against local stand-ins; hardware encoding is implemented with automatic fallback but has not run on real hardware; the release workflow has not run. See [ROADMAP.md](ROADMAP.md) for what is next.
+Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
+
+Not yet run for real: sending a film to a television (the player does what WebKit and the Remote Playback API document, and was checked in a browser with both made up; no Apple TV or Chromecast has played a film from it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

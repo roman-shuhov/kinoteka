@@ -62,7 +62,19 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
         o.insert("all_images".into(), json!(model::images_of(&c, id)?));
         let files = model::files_of(&c, id)?;
         let of_role = |role: &str| json!(files.iter().filter(|f| f.role == role).map(model::file_json).collect::<Vec<_>>());
-        o.insert("files".into(), of_role("main"));
+        // The film's own files, then those of its other copies in this library: versions of it to play, each
+        // saying which title it belongs to.
+        let mut versions: Vec<Value> = files.iter().filter(|f| f.role == "main").map(model::file_json).collect();
+        let copies = model::copies_of(&c, id)?;
+        for copy in &copies {
+            for f in model::files_of(&c, *copy)?.iter().filter(|f| f.role == "main") {
+                let mut version = model::file_json(f);
+                version["copy_item"] = json!(copy);
+                versions.push(version);
+            }
+        }
+        o.insert("files".into(), json!(versions));
+        o.insert("copies".into(), json!(copies));
         o.insert("extras".into(), of_role("extra"));
         o.insert("music".into(), of_role("music"));
 
@@ -356,7 +368,10 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
             .ok_or_else(|| AppError::not_found("person not found"))?;
         let items = model::select_items(
             &c,
-            "WHERE i.id IN (SELECT item_id FROM credits WHERE person_id=?) ORDER BY i.year DESC, i.sort_title",
+            &format!(
+                "WHERE i.id IN (SELECT item_id FROM credits WHERE person_id=?) AND {} ORDER BY i.year DESC, i.sort_title",
+                model::not_a_copy("i")
+            ),
             &[id.into()],
         )?;
         Ok(json!({ "id": id, "name": name, "image": image.map(|_| format!("/api/v1/people/{id}/image")), "items": items }))
@@ -366,10 +381,13 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
 
 // ───────────────────────────── collections ─────────────────────────────
 
+/// The collections there are to show. One a scan or a fetch made is only a
+/// collection once it holds two titles: TMDB puts most films in some set, and
+/// a set of which the library has a single film says nothing.
 pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.name, c.overview, c.auto, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) AS n
-         FROM collections c ORDER BY c.name",
+         FROM collections c WHERE c.auto=0 OR n >= 2 ORDER BY c.name",
     )?;
     let rows: Vec<(i64, String, Option<String>, i64, i64)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -378,7 +396,10 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         // Up to four posters for the cover mosaic.
         let covers = model::select_items(
             conn,
-            "WHERE i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?) ORDER BY i.year, i.sort_title LIMIT 4",
+            &format!(
+                "WHERE i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?) AND {} ORDER BY i.year, i.sort_title LIMIT 4",
+                model::not_a_copy("i")
+            ),
             &[id.into()],
         )?;
         out.push(json!({
@@ -422,7 +443,10 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
             .ok_or_else(|| AppError::not_found("collection not found"))?;
         let items = model::select_items(
             &c,
-            "JOIN collection_items ci ON ci.item_id=i.id AND ci.collection_id=? ORDER BY ci.ord, i.year IS NULL, i.year, i.sort_title",
+            &format!(
+                "JOIN collection_items ci ON ci.item_id=i.id AND ci.collection_id=? WHERE {} ORDER BY ci.ord, i.year IS NULL, i.year, i.sort_title",
+                model::not_a_copy("i")
+            ),
             &[id.into()],
         )?;
         Ok(json!({ "id": id, "name": name, "overview": overview, "auto": auto != 0, "items": items }))

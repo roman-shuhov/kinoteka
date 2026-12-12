@@ -76,9 +76,10 @@ Events for one plugin are delivered one at a time, in the order they happened.
 |---|---|---|
 | `server.started` | The server is up | `version` |
 | `library.scan.started` | A scan begins | `library` |
-| `library.scan.finished` | A scan ends | `library`, `first_scan`, `added`, `removed`, `updated`, `missing_folders` |
+| `library.scan.finished` | A scan ends | `library`, `first_scan`, `added`, `removed`, `updated`, `missing_folders`, `empty_folders`, `unreadable_folders` (how many), `odd_names` (how many files and folders were left out because their names are not UTF-8) |
 | `item.added`, `item.removed` | A movie, show, episode, photo or video appears or disappears (not sent during a library's very first scan) | `item`, `library` |
-| `item.updated` | Details were edited or fetched, or an extra or theme was pulled or removed | `item`, `library` |
+| `item.updated` | Details were edited or fetched (by hand, or by the fetch for every film and show), or an extra or theme was pulled or removed | `item`, `library` |
+| `fetch.finished` | A run of the fetch for every film and show ended | `fetched`, `unsure` (titles left for a person to place), `failed` (how many), `downloaded` and `download_failed` (media files, when a fetch also gets media), `stopped` (someone stopped it), `error` (why it ended early, or null) |
 | `playback.started`, `.paused`, `.resumed`, `.stopped` | A client plays something | `item`, `library`, `position`, `duration` |
 | `item.played` | A title was watched to the end | `item`, `library` |
 | `update.available` | The daily check found a newer version | `current`, `latest` |

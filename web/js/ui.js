@@ -17,6 +17,8 @@ const SVG = {
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
   note: '<svg viewBox="0 0 24 24"><path d="M9 17.5V5.5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>',
+  fetch: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
+  tv: '<svg viewBox="0 0 24 24"><path d="M6.5 17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-1.5"/><path d="M12 14.5l4.5 5.5h-9z"/></svg>',
 };
 
 export function icon(name) {
@@ -122,13 +124,55 @@ function progressBar(it) {
   return h('span', { class: 'progress' }, h('i', { style: { width: `${Math.min(100, (s.position / s.duration) * 100)}%` } }));
 }
 
-/** Poster card for movies, shows, seasons, collections. */
+/** What stands where a poster would: a still from the film itself with its name on it. */
+export function noPoster(it, title = it.title, sizes = '(max-width: 700px) 30vw, 13vw') {
+  if (!it.images || !it.images.thumb) return h('div', { class: 'blank' }, title);
+  const still = img(it.images.thumb, { widths: [320, 480, 780], sizes });
+  const card = h('div', { class: 'blank still' }, still, h('span', {}, title));
+  // No still to be had (the file is out of reach): the plain index card, as before.
+  still.addEventListener('error', () => { still.remove(); card.classList.remove('still'); });
+  return card;
+}
+
+const languageName = (() => {
+  try {
+    const names = new Intl.DisplayNames(['en'], { type: 'language' });
+    return (code) => { try { return names.of(code) || code; } catch { return code; } };
+  } catch { return (code) => code; }
+})();
+
+/** Small boxes with the languages a film can be heard in: RU EN. */
+export function languageBoxes(it, max = 3) {
+  const langs = (it.languages || []).filter(Boolean);
+  if (!langs.length) return null;
+  const label = `Audio in ${langs.map(languageName).join(', ')}`;
+  return h('span', { class: 'langs', title: label, 'aria-label': label },
+    langs.slice(0, max).map((l) => h('b', {}, l.toUpperCase())), langs.length > max ? h('b', {}, `+${langs.length - max}`) : null);
+}
+
+/**
+ * Poster card for movies, shows and seasons. With `opts.series`, the first
+ * film of a series stands for all of them and opens the series. With
+ * `opts.onFetch`, a film or show whose details were never fetched carries a
+ * button that fetches them at one click.
+ */
 export function posterCard(it, opts = {}) {
+  const series = opts.series && it.series ? it.series : null;
+  const title = series ? series.name : it.title;
   const art = h('div', { class: 'art' },
-    it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : h('div', { class: 'blank' }, it.title),
-    progressBar(it), playedMark(it));
-  const sub = opts.sub !== undefined ? opts.sub : (it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '');
-  return h('a', { class: 'card', href: opts.href || `#/item/${it.id}`, title: it.title }, art, h('div', { class: 'title' }, it.title), sub ? h('div', { class: 'sub' }, sub) : null);
+    it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
+    series ? null : progressBar(it), series ? null : playedMark(it));
+  const sub = opts.sub !== undefined ? opts.sub
+    : series ? `${series.count} films`
+      : it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '';
+  const boxes = series || opts.sub !== undefined ? null : languageBoxes(it);
+  const card = h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
+    h('div', { class: 'title' }, title), sub || boxes ? h('div', { class: 'sub' }, sub ? h('span', {}, sub) : null, boxes) : null);
+  if (!opts.onFetch || series || it.fetched || !['movie', 'show'].includes(it.kind)) return card;
+  // The button sits on the card, not in it: a link cannot hold a button. A remote's arrows pass it by.
+  return h('div', { class: 'card-wrap' }, card,
+    h('button', { class: 'fetch-one', type: 'button', title: 'Fetch its details', 'aria-label': `Fetch details for ${title}`, 'data-nav': 'skip',
+      onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch')));
 }
 
 /** Landscape card for episodes, home videos, extras and albums. */

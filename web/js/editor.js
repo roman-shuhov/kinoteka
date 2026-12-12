@@ -1,7 +1,8 @@
 // Dialogs that change an item: details, artwork, the opt-in fetch, collections.
 
 import { api } from './api.js';
-import { h, toast, run, dialog, confirmDialog } from './ui.js';
+import { h, fmt, toast, run, dialog, confirmDialog } from './ui.js';
+import { who } from './auth.js';
 
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
 
@@ -23,6 +24,12 @@ export function moreActions(item, refresh) {
         }) : null,
         fetchable ? act('Pull extras and music', () => pullExtras(item).then(refresh)) : null,
         ['movie', 'show'].includes(item.kind) ? act('Add to a collection', () => addToCollection(item).then((ok) => ok && refresh())) : null,
+        // Only where the owner has switched it on in Settings.
+        who.can_delete && DELETABLE.includes(item.kind) ? act('Delete from disk…', async () => {
+          const went = await deleteFromDisk(item);
+          if (went === 'gone') history.back();
+          else if (went) refresh();
+        }) : null,
         (item.actions || []).map((a) => act(a.label, async () => {
           toast(`Running “${a.label}”`);
           try {
@@ -33,6 +40,45 @@ export function moreActions(item, refresh) {
         }))),
     };
   });
+}
+
+const DELETABLE = ['movie', 'show', 'season', 'episode', 'video', 'photo'];
+const WHAT = { film: 'Video', extra: 'Extra', music: 'Music', subtitles: 'Subtitles', notes: 'Notes', picture: 'Picture' };
+
+/**
+ * Deletes a title's files from the disk, after showing which they are.
+ * Resolves to 'gone' when the title is out of the library with them,
+ * 'some' when files went but the title stays, and nothing when nothing was
+ * deleted.
+ */
+export async function deleteFromDisk(item) {
+  let plan;
+  try {
+    plan = await api.get(`/items/${item.id}/disk`);
+  } catch (e) {
+    toast(e.message, 'error');
+    return undefined;
+  }
+  return dialog('Delete from disk', (close) => {
+    const n = plan.files.length;
+    const go = h('button', { class: 'btn danger solid', type: 'button', disabled: !!plan.cannot, onclick: () => run(go, async () => {
+      const r = await api.del(`/items/${item.id}/disk`);
+      if (r.kept.length) toast(`${r.kept.length === 1 ? '1 file' : `${r.kept.length} files`} could not be deleted: ${r.kept[0].why}`, 'error');
+      else toast(`Deleted ${r.deleted === 1 ? '1 file' : `${r.deleted} files`}, ${fmt.bytes(r.bytes)}`);
+      close(r.gone ? 'gone' : r.deleted ? 'some' : undefined);
+    }) }, n === 1 ? 'Delete 1 file' : `Delete ${n} files`);
+    // The folder a file is in, as far as it differs from the others': the last two folder names.
+    const where = (path) => path.split('/').slice(-3, -1).join('/');
+    return {
+      body: h('div', {},
+        h('p', { class: 'lede' }, `“${item.title}” is deleted from the disk itself, not only taken out of the library. There is no bin to get it back from.`),
+        plan.cannot ? h('p', { class: 'note warn' }, plan.cannot) : null,
+        n ? h('ul', { class: 'list doomed' }, plan.files.map((f) => h('li', {}, h('div', { class: 'main' },
+          h('b', {}, f.path.split('/').pop()), h('span', {}, `${WHAT[f.what] || f.what}, ${fmt.bytes(f.size)}, in ${where(f.path)}`))))) : null,
+        n ? h('p', { class: 'hint' }, `${fmt.bytes(plan.bytes)} in all. A folder goes with them once it is empty; anything else in it stays where it is.`) : null),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => close(undefined) }, 'Cancel'), go],
+    };
+  }, { large: true });
 }
 
 export function editDetails(item) {
@@ -138,10 +184,20 @@ export function fetchDetails(item) {
     const list = h('div', { class: 'pick-list' }, h('p', { class: 'hint' }, 'Searching…'));
     const q = h('input', { type: 'search', value: item.title, 'aria-label': 'Title to search for' });
     const year = h('input', { type: 'number', value: item.year || '', placeholder: 'Year', style: { maxWidth: '7rem' }, 'aria-label': 'Year' });
+    // The language comes from the title's name or from Settings; choosing one here holds for this fetch only.
+    let language = '';
+    let typed = false;
+    const languages = h('select', { 'aria-label': 'Language of the details', onchange: (e) => { language = e.target.value; search(typed); } });
+    const languageNote = h('span', {});
+    const languageRow = h('p', { class: 'hint fetch-language', hidden: true }, 'Details in', languages, languageNote);
     async function search(custom) {
+      typed = custom;
       list.replaceChildren(h('p', { class: 'hint' }, 'Searching…'));
       try {
-        const res = await api.get(`/items/${item.id}/fetch/search${custom ? api.query({ q: q.value, year: year.value }) : ''}`);
+        const res = await api.get(`/items/${item.id}/fetch/search${api.query(custom ? { q: q.value, year: year.value, language } : { language })}`);
+        languages.replaceChildren(...res.languages.map((l) => h('option', { value: l.tag, selected: l.tag === res.language }, l.name)));
+        languageNote.textContent = res.language_auto ? 'going by the name of this title' : '';
+        languageRow.hidden = false;
         if (!res.results.length) {
           list.replaceChildren(h('p', { class: 'note' }, 'Nothing matched. Try a different title, or leave the year empty.'));
           return;
@@ -150,7 +206,7 @@ export function fetchDetails(item) {
           class: 'pick', type: 'button',
           onclick: (e) => run(e.currentTarget, async () => {
             list.replaceChildren(h('p', { class: 'hint' }, `Downloading details and artwork for “${c.title}”…`));
-            const out = await api.post(`/items/${item.id}/fetch`, { tmdb_id: c.tmdb_id });
+            const out = await api.post(`/items/${item.id}/fetch`, language ? { tmdb_id: c.tmdb_id, language } : { tmdb_id: c.tmdb_id });
             toast(`Fetched “${out.title}”`);
             close(true);
           }),
@@ -171,6 +227,7 @@ export function fetchDetails(item) {
         h('p', { class: 'lede', style: { margin: '0 0 1rem' } }, 'This looks the title up on The Movie Database and saves the text, artwork and cast on this server. Nothing is sent unless you search here.'),
         h('form', { class: 'btn-row', style: { marginBottom: '1rem', flexWrap: 'nowrap' }, onsubmit: (e) => { e.preventDefault(); search(true); } },
           q, year, h('button', { class: 'btn', type: 'submit' }, 'Search')),
+        languageRow,
         list),
     };
   }, { large: true });
@@ -231,6 +288,10 @@ export function editCollection(c) {
   });
 }
 
+/** What the media a fetch also gets costs in disk, and where a run over the library stops (`keepFreeGb`; 0: nowhere). */
+export const mediaCost = (keepFreeGb) => `A trailer is some tens of megabytes; every extra of one film can be dozens of videos and several gigabytes.${
+  keepFreeGb ? ` A run over the library stops when less than ${keepFreeGb} GB is left on the server’s disk.` : ''}`;
+
 /**
  * Trailers, featurettes and theme music for one title. Lists what exists,
  * downloads what is ticked, and shows the downloads as they run.
@@ -245,11 +306,12 @@ export function pullExtras(item) {
     const stop = () => { open = false; clearTimeout(timer); };
 
     // What is running comes first, then what waits, then the most recent results.
-    const rank = { running: 0, queued: 1, failed: 2, done: 3 };
+    const rank = { running: 0, queued: 1, failed: 2, stopped: 2, done: 3 };
     const recent = (jobs) => jobs.slice().sort((a, b) => rank[a.state] - rank[b.state] || (rank[a.state] < 2 ? a.id - b.id : b.id - a.id)).slice(0, 8);
     const jobRow = (j) => h('li', {}, h('div', { class: 'main' }, h('b', {}, j.name),
       j.state === 'failed' ? h('span', { class: 'bad' }, `Could not be downloaded: ${j.error}`)
-        : h('span', {}, j.state === 'done' ? 'Saved on this server' : j.state === 'running' ? `Downloading, ${Math.round(j.percent)}%` : 'Waiting its turn'),
+        : h('span', {}, j.state === 'done' ? 'Saved on this server' : j.state === 'running' ? `Downloading, ${Math.round(j.percent)}%`
+          : j.state === 'stopped' ? 'Not downloaded: its run was stopped' : 'Waiting its turn'),
       j.state === 'running' || j.state === 'queued' ? h('span', { class: 'meter' }, h('i', { style: { width: `${j.percent}%` } })) : null));
 
     async function watch(box) {
@@ -294,7 +356,19 @@ export function pullExtras(item) {
       if (d.theme) rows.push(choice('theme', d.theme.key, 'Theme music', 'From ThemerrDB, the open theme-song database', d.theme.have, true));
       for (const v of d.videos) rows.push(choice(v.key, v.key, v.name, describe(v), v.have, v.suggested));
       const progress = h('div', { style: { marginTop: '1rem' } });
-      const sync = () => { pullBtn.disabled = busy || !d.downloader || !boxes.some((b) => b.checked); };
+      // One control for the whole list: it ticks everything, and once everything is ticked it clears the list.
+      const all = h('button', { class: 'btn small', type: 'button', disabled: busy, onclick: () => {
+        const tick = boxes.some((b) => !b.checked);
+        boxes.forEach((b) => { b.checked = tick; });
+        sync();
+      } });
+      const count = h('span', { class: 'hint' });
+      const sync = () => {
+        const picked = boxes.filter((b) => b.checked).length;
+        pullBtn.disabled = busy || !d.downloader || !picked;
+        all.textContent = boxes.length && picked === boxes.length ? 'Select none' : 'Select all';
+        count.textContent = `${picked} of ${boxes.length} selected`;
+      };
       boxes.forEach((b) => b.addEventListener('change', sync));
       pullBtn.onclick = async () => {
         const picked = boxes.filter((b) => b.checked).map((b) => b.value);
@@ -306,6 +380,7 @@ export function pullExtras(item) {
         // Nothing more to choose until these are through; the list is rebuilt when they are.
         boxes.forEach((b) => { b.disabled = true; });
         pullBtn.disabled = true;
+        all.disabled = true;
         watch(progress);
       };
       fill(
@@ -314,6 +389,7 @@ export function pullExtras(item) {
         !d.downloader ? h('p', { class: 'note warn', style: { marginBottom: '1rem' } },
           'The downloader yt-dlp is not installed on the server, so nothing can be pulled yet. The Docker image includes it; elsewhere, install yt-dlp and reopen this window.') : null,
         d.notes.map((n) => h('p', { class: 'note', style: { marginBottom: '.8rem' } }, n)),
+        boxes.length > 1 ? h('div', { class: 'pick-all' }, all, count) : null,
         rows.length ? h('ul', { class: 'list' }, rows)
           : h('p', { class: 'note' }, 'Nothing was found for this title: no trailers or extras at TMDB, and no theme in the database.'),
         progress);

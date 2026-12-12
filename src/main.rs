@@ -8,12 +8,14 @@
 mod access;
 mod api;
 mod auth;
+mod autofetch;
 mod config;
 mod datadir;
 mod db;
 mod error;
 mod images;
 mod install;
+mod lang;
 mod media;
 mod model;
 mod plugins;
@@ -459,7 +461,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         images: images::Images::new(cfg.clone()),
         updater: update::Updater::new(cfg.clone(), db.clone()),
         pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),
+        autofetch: autofetch::AutoFetch::default(),
         tools: RwLock::new(media::tools::Tools::default()),
+        tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         restart: tokio::sync::Notify::new(),
@@ -471,6 +475,25 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         plugins: plugin_host,
         hls: hls.clone(),
     });
+
+    // Titles a run left unplaced under older rules count as never looked up again.
+    match autofetch::look_again_after_new_rules(&db) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("{n} titles an earlier run could not place will be looked up again: the rules have changed"),
+        Err(e) => tracing::warn!("could not mark unplaced titles for another look: {}", e.message()),
+    }
+
+    // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
+    {
+        let app = Arc::downgrade(&app);
+        scanner.after_each_scan(move |_library| {
+            if let Some(app) = app.upgrade() {
+                if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {
+                    app.autofetch.start(&app, autofetch::Scope::default());
+                }
+            }
+        });
+    }
 
     // Probe ffmpeg in the background; the server is usable meanwhile.
     {
@@ -490,6 +513,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
                 tracing::warn!("ffprobe was not found: videos cannot be analysed");
             }
             *app.tools.write().unwrap() = tools;
+            app.tools_probed.store(true, std::sync::atomic::Ordering::Release);
         });
     }
 

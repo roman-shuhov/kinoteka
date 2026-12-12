@@ -30,11 +30,11 @@ The server sorts every connection into **home** or **outside** by its address (t
 
 ```json
 {"product": "kinoteka", "name": "Living room", "zone": "outside", "address": "203.0.113.9",
- "user": null, "role": null, "sign_in_required": true, "can_sign_in": true, "can_manage": false, "home_mode": null, "secure": false,
+ "user": null, "role": null, "sign_in_required": true, "can_sign_in": true, "can_manage": false, "can_delete": false, "home_mode": null, "secure": false,
  "setup_needed": false}
 ```
 
-`role` is `admin`, `viewer` or `null`; `can_manage` says whether to show editing and settings; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
+`role` is `admin`, `viewer` or `null`; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
 
 | Request | Effect |
 |---|---|
@@ -51,15 +51,20 @@ A session ends after thirty days without use. Viewers may use everything under *
 
 | Request | Returns |
 |---|---|
-| `GET /home` | Libraries, "continue watching", "next up", one row per library, collections |
+| `GET /home` | Libraries, "continue watching", "next up", one row per library, collections. A row of films carries `grouped: true`: a series of films is in it once (see `group=series` below) |
 | `GET /libraries` | Libraries with folders, item counts and scan status |
-| `GET /items?…` | A page of item summaries: `{items, total, offset, limit}` |
+| `GET /items?…` | A page of item summaries: `{items, total, offset, limit, grouped}` |
 | `GET /items/{id}` | Full detail: `files`, their tracks, `extras`, `music` (theme first, then soundtrack; play a track with `/files/{id}/stream`), cast, genres, collections, artwork, children. Extras and music that were pulled carry `pulled: true` and an `origin` |
 | `GET /genres?library=` | Genre names with counts |
-| `GET /collections`, `GET /collections/{id}` | Collections and their items |
+| `GET /collections`, `GET /collections/{id}` | Collections and their items, a series of films in the order of its parts. A collection a scan or a fetch made is listed once it holds two titles |
+| `GET /fetch/progress` | `{running, phase, done, total}`: whether a run over the library is going right now (see [Fetching for the whole library](#fetching-for-the-whole-library)), for a line to show meanwhile. `phase` is `details` (titles being fetched) or `media` (trailers, extras and music coming down, counted in titles) |
 | `GET /people/{id}` | A person and the titles they appear in |
 
 `/items` filters: `library`, `kind` (comma separated: `movie,show,season,episode,album,photo,video`), `parent`, `root` (all episodes of a show), `collection`, `person`, `genre`, `year`, `q` (title search), `unplayed=true|false`. Sorting: `sort=title|added|year|rating|taken|index|played|duration|random`, `order=asc|desc`. Paging: `limit` (≤ 500), `offset`.
+
+`group=series` lists a series of films once, by its first film, which carries `series`; `total` counts cards, not films, and `sort=added` puts a series where its newest film belongs. It applies to a plain list of a library (`library`, `kind`, sorting, paging). With `parent`, `root`, `collection`, `person`, `genre`, `year`, `q` or `unplayed` every film is listed, and the answer's `grouped` says which of the two it was. Show `series.name` and `series.count` on such a card and open `/collections/{series.id}` from it.
+
+Two films in one library that TMDB knows as the same film (the same `tmdb_id`) are copies of one film. Lists leave out all but the copy with the largest file; `copies=true` lists them all. A film's detail carries the ids of its other copies in `copies`, and their files after its own in `files`, each with `copy_item`: the title that file belongs to on disk.
 
 An item summary:
 
@@ -71,9 +76,12 @@ An item summary:
   "index": null, "season": null, "taken_at": null, "added_at": 1765300000,
   "images": {"poster": "/api/v1/images/3", "backdrop": "/api/v1/images/4", "thumb": "/api/v1/items/3/thumb", "logo": null},
   "state": {"position": 754.7, "duration": 8160.0, "played": false, "updated_at": 1765301000},
-  "children": 0, "unplayed": null, "root_title": null
+  "children": 0, "unplayed": null, "root_title": null,
+  "series": {"id": 2, "name": "The Matrix", "count": 3}, "languages": ["en", "ru"], "fetched": true
 }
 ```
+
+`series` is the series a film is part of when its library has two or more of its films, and `null` otherwise: films kept together in a folder (numbered or named alike), the set an NFO file names, or the set TMDB keeps a fetched film in; `count` is how many of its films are in this film's library. `languages` are the languages of a film's audio tracks, two-letter codes where the file's tag is a known one. `images.thumb` is a frame from the video: what to show for a film whose `images.poster` is `null`. `fetched` says the title's details came from TMDB; a film or show without it is one `POST /items/{id}/fetch/auto` can do at one click.
 
 Shows contain seasons, seasons contain episodes (`parent_id`), and every season and episode carries the show in `root_id` / `root_title`. For shows and seasons `unplayed` counts unwatched episodes. Albums contain photos and videos.
 
@@ -82,7 +90,7 @@ Shows contain seasons, seasons contain episodes (`parent_id`), and every season 
 Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1280, 1920 or 3840 and caches the result.
 
 - `/images/{id}` — an artwork file (poster, backdrop, logo…).
-- `/items/{id}/thumb` — always works: explicit thumbnail, the photo itself, a frame from the video, or a cover for albums, seasons and shows.
+- `/items/{id}/thumb` — always works: explicit thumbnail, the photo itself, a frame from the video (the best-looking of several moments in its first half), or a cover for albums, seasons and shows.
 - `/items/{id}/photo?w=0` — a photo at full size in a format any client can show (HEIC is converted).
 - `/files/{id}/frame` — a frame from one particular file (used for extras).
 - `/people/{id}/image`.
@@ -146,12 +154,40 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 | `PUT /images/{id}/select`, `DELETE /images/{id}` | Choose which artwork is shown / remove uploaded or fetched artwork |
 | `POST /collections` `{name, overview}`, `PUT`/`DELETE /collections/{id}` | Manage collections |
 | `POST /collections/{id}/items` `{item_id}`, `DELETE /collections/{id}/items/{item}` | Add / remove a title |
-| `GET /items/{id}/fetch/search?q=&year=`, `POST /items/{id}/fetch` `{tmdb_id}` | The opt-in TMDB fetch |
+| `GET /items/{id}/fetch/search?q=&year=&language=`, `POST /items/{id}/fetch` `{tmdb_id, language?}` | The opt-in TMDB fetch. Without `q` the title is looked up by its own name, then by its original title and by the name its file has. Each name is also tried in plainer forms (without a number in front, without what stands in brackets, by the part in front of a dash or colon), and so is a `q`, which may be a pasted file name: a year in it is used when no `year` is given. The search answers `query` (the name that found something), `year`, `results`, and the language in use: `language` (a tag such as `ru-RU`), `language_name`, `language_auto` (the title's own name decided it) and `languages` (`tag`, `name`) to choose from. `language` in the request sets one for this fetch only; otherwise the `tmdb.language` setting decides. The fetch answers `title`, `language`, `from_english` (pieces of text TMDB lacked in that language and that were taken in English), `images`, `people`, `episodes`, `warnings` |
+| `POST /items/{id}/fetch/auto` | One title at one click: its details, if it is plain which title it is, and the media a fetch also gets. Answers `{fetched, why, media_queued, item}`; with `fetched: false`, `why` says why it was left alone, and `fetch/search` is the way to choose |
+| `GET /fetch`, `POST /fetch/run` `{again?, media_again?}`, `POST /fetch/stop` | The fetch for every film and show: where it stands, one run now, stop the run. See [Fetching for the whole library](#fetching-for-the-whole-library) |
 | `GET /items/{id}/pull` (`?refresh=1`) | What can be pulled for a movie or show: `videos` (`key`, `name`, `kind`, `extra_type`, `official`, `height`, `language`, `published`, `have`, `suggested`), `theme` (`key`, `have`) or `null`, `notes`, `downloader` (yt-dlp's version, or `null` when it is not installed) and this title's `jobs` |
 | `POST /items/{id}/pull` `{videos: [key…], theme: bool}` | Queue downloads of listed videos and/or the theme; answers `{queued: [job…]}` |
-| `GET /pulls` (`?item=`) | Download jobs: `id`, `item_id`, `what` (`video`, `theme`), `key`, `name`, `state` (`queued`, `running`, `done`, `failed`), `percent`, `error` |
+| `GET /items/{id}/disk` | What deleting this title from disk would remove: `files` (`path`, `size`, `what`: `film`, `extra`, `music`, `subtitles`, `notes`, `picture`), `bytes`, `titles` (how many titles it covers: a show's seasons and episodes count), and `cannot`, the reason it cannot be done as things stand (switched off in Settings, a folder the server may not change) or `null`. For a film, show, season, episode, video or photo |
+| `DELETE /items/{id}/disk` | Deletes those files for good, then the folders that are empty after it, and takes what is gone out of the library. Answers `{deleted, bytes, folders, kept: [{path, why}], gone}`; `gone` says the title itself is out of the library. Refused with 403 and the reason while `cannot` is set. Files outside the library's folders, and files the scanner did not read for this title, are never touched |
+| `GET /pulls` (`?item=`) | Download jobs: `id`, `item_id`, `what` (`video`, `theme`), `key`, `name`, `state` (`queued`, `running`, `done`, `failed`, or `stopped` when the run it belonged to was stopped before its turn), `auto` (queued by a run over the library; such a job waits for the ones someone chose), `percent`, `error` |
 | `DELETE /files/{id}` | Remove an extra or theme that was pulled. Files from a library folder cannot be removed |
 | `POST /items/{id}/actions/{plugin}` | Run a plugin's action on an item |
+
+### Fetching for the whole library
+
+A run goes over every film and show in the movie and show libraries. First their details: a title without any is looked up on TMDB and fetched in the language the `tmdb.language` setting gives it, and a title whose details are in another language than is wanted now is fetched again, except one fetched with a `language` of its own. A title is fetched only when one answer is plainly it (the README's "For every film and show" has the rule); the rest are left as they are. Then their media, if the setting `fetch.media` names any (`trailer`: the one that leads the list; `extras`: every video TMDB lists; `theme`: the theme song): title by title, each ticked off when its downloads are through, so that a later run only takes on what is new.
+
+`POST /fetch/run` starts one run. With the setting `fetch.auto` on (it is off unless someone turns it on) a run also starts after each scan, and `PUT /settings` starts one when it switches `fetch.auto` on, or while it is on changes the language, saves a key or changes `fetch.media`.
+
+`GET /fetch`:
+
+```json
+{"auto": true, "possible": true,
+ "run": {"running": false, "phase": "media", "total": 41, "done": 41, "fetched": 38, "unsure": 3, "failed": 0, "current": null,
+         "media_total": 38, "media_done": 38, "downloaded": 52, "download_failed": 1,
+         "started_at": 1765400000, "finished_at": 1765403600, "stopped": false, "error": null},
+ "waiting": 0, "other_language": 0,
+ "needs_a_look": [{"id": 17, "kind": "movie", "title": "Оно", "year": null, "why": "More than one title on TMDB fits this name."}],
+ "media": {"kinds": ["trailer", "theme"], "downloader": true, "keep_free_gb": 5, "waiting": 0, "downloading": null}}
+```
+
+`possible` is false when the server is offline or has no TMDB key. `run` is the run in progress or the last one since the server started. Of its first part: `unsure` counts titles left alone and `failed` requests that went wrong. Of its second: `media_total` and `media_done` count titles, `downloaded` and `download_failed` files. `stopped` says someone stopped it, and `error` why it ended early on its own (three failed lookups or five failed downloads in a row end a run, and so does a disk with less than `media.keep_free_gb` gigabytes left). `waiting` counts titles never looked up and `other_language` titles whose details are in another language than is wanted now. `needs_a_look` lists the titles a run left for a person, each with the reason in `why`; fetching one by hand (`POST /items/{id}/fetch`) takes it off the list. `media.waiting` counts the titles a run has yet to go through for the kinds chosen, `media.downloader` says whether yt-dlp is installed, and `media.downloading` is `{title, name, percent}` while a run's download is coming down.
+
+`POST /fetch/run` answers `{started}` (false when a run was already going; it then goes round once more). `{"again": true}` also takes the titles in `needs_a_look`; `{"media_again": true}` also goes through the media of titles a run has been through, which tries failed downloads once more. `POST /fetch/stop` ends the run after the title it is on, or the download it is on; downloads of that title that still waited become `stopped`. A run emits `item.updated` for each title it fetches and each file it downloads, and `fetch.finished` at its end.
+
+A fetch of one title gets the same media: `POST /items/{id}/fetch` and `POST /items/{id}/fetch/auto` queue it (`media_queued` in their answers), ahead of what a run has waiting.
 
 ## First-run setup
 
@@ -164,12 +200,12 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
  "libraries": [],
  "suggestions": [{"path": "/srv/media/Movies", "kind": "movies", "entries": 19}],
  "kinds": [{"kind": "movies", "label": "Movies"}, {"kind": "shows", "label": "TV shows"}, {"kind": "photos", "label": "Photos"}, {"kind": "homevideos", "label": "Home videos"}],
- "tmdb": {"own_key": false, "builtin_key": true, "language": "en-US", "offline": false},
+ "tmdb": {"own_key": false, "builtin_key": true, "language": "auto", "languages": [{"tag": "ru-RU", "name": "Russian"}], "auto": false, "offline": false},
  "access": {"outside": "off", "home": "open", "accounts": 0, "min_password": 10},
  "runs_as": "kinoteka", "container": false}
 ```
 
-`suggestions` are media folders found in the usual places that are not in a library yet; `kind` is a guess from the folder's name (in a container, from its contents too) and `entries` is how many things are directly inside. `address` is where other devices at home reach the server. `tmdb.builtin_key` says a key came with this copy; no key is ever part of an answer. `runs_as` and `container` help explain a folder the server cannot see.
+`suggestions` are media folders found in the usual places that are not in a library yet; `kind` is a guess from the folder's name (in a container, from its contents too) and `entries` is how many things are directly inside. `address` is where other devices at home reach the server. `tmdb.builtin_key` says a key came with this copy; no key is ever part of an answer. `tmdb.language` is the `tmdb.language` setting and `tmdb.languages` the languages to offer for it; `tmdb.auto` is the `fetch.auto` setting. `runs_as` and `container` help explain a folder the server cannot see.
 
 `POST /setup/finish` records that setup was finished or skipped, so `setup_needed` stays false even with no library. A wizard that tightens the access switches should create the admin account, sign in, call this, and only then `PUT /access`: once sign-in is required, an anonymous client can no longer change anything.
 
@@ -177,11 +213,11 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
 
 | Request | Returns |
 |---|---|
-| `GET /system/info` | Version, ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
+| `GET /system/info` | Version (with `built_at`, when this build was made, and `commit` where the build knew it), ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
 | `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `signin`; `home`: `open`, `watch`, `signin`), the caller's address and zone, and the ranges, gateway and trusted proxies in effect |
 | `GET /users`, `POST /users` `{name, password, role}` | Accounts (`role`: `admin`, `viewer`; the first account is always an admin) |
 | `PUT /users/{id}` `{name?, password?, role?}`, `DELETE /users/{id}` | Change or remove an account. A new password signs it out everywhere |
-| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy) |
+| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `fetch.auto`, `fetch.media`, `fetch.keep_free_gb`, `files.delete`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy). `tmdb.language` is `auto` (each title in the language its file is named in; the default) or one language for everything, as a tag such as `ru` or `pt-BR`, stored in TMDB's form (`ru-RU`); `GET` adds `tmdb.languages`, the ones a client can offer by name. `fetch.auto` (`true`/`false`, off by default) has every film and show fetched without anyone asking. `fetch.media` is the list of media a fetch also gets, of `trailer`, `extras` and `theme` (empty by default). `fetch.keep_free_gb` is how many gigabytes a run over the library leaves free on the disk the server keeps its data on (5 by default; 0 for no such limit). `files.delete` (`true`/`false`, off by default) lets titles be deleted from disk |
 | `GET /plugins`, `PUT /plugins/{id}/enabled` | Installed plugins, recent runs; switch one on or off |
 | `GET /sessions` | Running conversions |
 | `GET /update`, `POST /update/check`, `POST /update/apply`, `POST /update/upload` | Update status, check GitHub, install the latest, install an uploaded bundle |

@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
 import { who, loadWho, signOut } from './auth.js';
 import { themePref } from './music.js';
+import { fetchDetails, mediaCost } from './editor.js';
 
 const KINDS = { movies: 'Movies', shows: 'TV shows', photos: 'Photos', homevideos: 'Home videos' };
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
@@ -72,7 +73,15 @@ function libraryDialog(lib) {
   });
 }
 
-function librariesSection(ctx, libraries) {
+function librariesSection(ctx, libraries, settings) {
+  // Off as installed: nothing here can remove a file of the owner's until they say so.
+  const deleting = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!settings['files.delete'],
+    onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'files.delete': e.target.checked });
+      await loadWho();
+      toast(e.target.checked ? 'Titles can now be deleted from disk' : 'Deleting from disk is off');
+      ctx.refresh();
+    }) }), 'Let titles be deleted from disk');
   const scanLine = (l) => {
     const s = l.scan;
     if (s && s.running) return h('span', {}, `${s.phase}${s.total ? ` — ${s.done} of ${s.total}` : ''}`, s.total ? h('div', { class: 'meter' }, h('i', { style: { width: `${(s.done / s.total) * 100}%` } })) : null);
@@ -93,7 +102,9 @@ function librariesSection(ctx, libraries) {
           ctx.reload();
         }
       } }, 'Remove')))) : null,
-    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, 'Add a library'));
+    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, 'Add a library'),
+    h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
+      h('span', { class: 'hint' }, 'Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.')));
 }
 
 // ───────────────────────────── access ─────────────────────────────
@@ -254,19 +265,116 @@ function deviceSection() {
           onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? 'Theme music on' : 'Theme music off'); } })))));
 }
 
+export const LANGUAGE_HINT = 'Automatic gives each title the language its file is named in: Russian for a name in Cyrillic, English for one in Latin letters. Whatever TMDB lacks in a language is filled in from English.';
+
+/** The language of fetched details: "auto", or one language for every title. */
+export function languageSelect(languages, current, attrs = {}) {
+  return h('select', attrs, h('option', { value: 'auto', selected: !current || current === 'auto' }, 'Automatic'),
+    (languages || []).map((l) => h('option', { value: l.tag, selected: current === l.tag }, l.name)));
+}
+
+export const AUTO_FETCH_HINT = 'On, each film and show is looked up after a scan and fetched in the language chosen here, and again when you change the language. A title that cannot be placed with certainty is left as it is and listed for you. Off, nothing is contacted until you press Fetch on a title, or Fetch all.';
+
+const MEDIA_HINT = 'Whatever is ticked is downloaded for a title each time it is fetched: by the switch above, by Fetch all, at one click on a card, or by hand. The files come from YouTube through yt-dlp and stay on this server.';
+
+/** Where fetching on its own stands, kept up to date while a run is going. */
+function fetchRun(ctx) {
+  const box = h('div', { class: 'fetch-run' });
+  let timer = null;
+  let gone = false;
+  ctx.cleanup(() => { gone = true; clearTimeout(timer); });
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const act = (path, body) => (e) => run(e.currentTarget, async () => { await api.post(path, body); await draw(); });
+  async function draw() {
+    let f;
+    try { f = await api.get('/fetch'); } catch { return; }
+    if (gone) return;
+    const r = f.run;
+    const parts = [];
+    const media = f.media.kinds.length && f.media.downloader ? f.media.waiting : 0;
+    if (r.running) {
+      const now = r.current ? `, now “${r.current}”` : '';
+      const d = f.media.downloading;
+      parts.push(h('p', { class: 'status busy' }, h('span', { class: 'dot' }),
+        r.phase === 'media' ? `Getting trailers, extras and music: ${r.media_done} of ${r.media_total} titles${now}` : `Fetching details: ${r.done} of ${r.total}${now}`),
+        r.phase === 'media' && d ? h('p', { class: 'hint' }, `${d.name}, ${Math.round(d.percent)}%`) : null,
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: act('/fetch/stop') }, 'Stop')));
+    } else {
+      if (r.finished_at && (r.total || r.media_total || r.error)) {
+        const tally = [`${r.fetched} fetched`, r.unsure ? `${r.unsure} left for you to place` : null, r.failed ? `${r.failed} failed` : null,
+          r.downloaded ? `${count(r.downloaded, 'file', 'files')} downloaded` : null,
+          r.download_failed ? `${count(r.download_failed, 'download', 'downloads')} failed` : null].filter(Boolean).join(', ');
+        parts.push(h('p', { class: r.error ? 'note warn' : 'hint' }, `Last run: ${tally}.`, r.stopped ? ' You stopped it before its end.' : '',
+          r.error ? ` It ended early: ${r.error.replace(/\.$/, '')}.` : ''));
+      }
+      if (f.possible && (f.waiting || f.other_language || media)) {
+        const said = [
+          f.waiting ? `${count(f.waiting, 'film or show has', 'films and shows have')} no details yet` : null,
+          f.other_language ? `${count(f.other_language, 'has', 'have')} details in another language than the one chosen here` : null,
+          media ? `${count(media, 'is', 'are')} waiting for the media ticked above` : null,
+        ].filter(Boolean);
+        // The first clause names what is counted; the others only count.
+        if (!f.waiting) said[0] = said[0].replace(/^(\d+) (has|have|is|are)/, (_, n, verb) => `${count(Number(n), 'film or show', 'films and shows')} ${verb}`);
+        parts.push(h('p', { class: 'hint' }, `${said.join(', ')}.`),
+          h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: act('/fetch/run', {}) },
+            f.waiting + f.other_language + media === 1 ? 'Fetch it now' : 'Fetch them now')));
+      }
+      if (f.possible && r.download_failed) {
+        parts.push(h('div', { class: 'btn-row' }, h('button', { class: 'btn quiet', type: 'button', onclick: act('/fetch/run', { media_again: true }) },
+          'Try the failed downloads again')));
+      }
+    }
+    const left = f.needs_a_look;
+    if (left.length) {
+      parts.push(h('details', { class: 'fine', open: left.length <= 8 },
+        h('summary', {}, `${count(left.length, 'title', 'titles')} left for you to place`),
+        h('ul', { class: 'list' }, left.map((t) => h('li', {},
+          h('div', { class: 'main' }, h('a', { href: `#/item/${t.id}` }, h('b', {}, t.title, t.year ? ` (${t.year})` : '')), h('span', {}, t.why)),
+          f.possible ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await fetchDetails(t)) draw(); } }, 'Find it') : null))),
+        f.possible && !r.running ? h('div', { class: 'btn-row', style: { marginTop: '.7rem' } },
+          h('button', { class: 'btn quiet', type: 'button', onclick: act('/fetch/run', { again: true }) }, left.length === 1 ? 'Look it up again' : 'Look them up again')) : null));
+    }
+    box.replaceChildren(...parts);
+    clearTimeout(timer);
+    if (r.running) timer = setTimeout(draw, 1500);
+  }
+  draw();
+  return box;
+}
+
 function fetchSection(ctx, settings, info) {
   const key = h('input', { type: 'password', placeholder: settings['tmdb.api_key_set'] ? 'A key is saved — type to replace it'
     : settings['tmdb.builtin_key'] ? 'Your own key, if you prefer it' : 'TMDB API key or read access token', autocomplete: 'off' });
-  const lang = h('input', { type: 'text', value: settings['tmdb.language'] || 'en-US', placeholder: 'en-US', style: { maxWidth: '9rem' } });
+  const lang = languageSelect(settings['tmdb.languages'], settings['tmdb.language']);
   const save = h('button', { class: 'btn', type: 'button', onclick: () => run(save, async () => {
-    const body = { 'tmdb.language': lang.value.trim() || 'en-US' };
+    const body = { 'tmdb.language': lang.value };
     if (key.value.trim()) body['tmdb.api_key'] = key.value.trim();
     await api.put('/settings', body);
     toast('Saved changes');
     ctx.refresh();
   }) }, 'Save');
+  const auto = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!settings['fetch.auto'], disabled: !info.fetch_enabled && !settings['fetch.auto'],
+    onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'fetch.auto': e.target.checked });
+      toast(e.target.checked ? 'Films and shows are now fetched on their own' : 'Fetching on its own is off');
+      ctx.refresh();
+    }) }), 'Fetch every film and show on its own');
+  // The media a fetch also gets. Every extra includes the trailer, so that box follows it.
+  const kinds = new Set(settings['fetch.media'] || []);
+  const mediaBox = (kind, label) => h('label', { class: 'choice' },
+    h('input', { type: 'checkbox', value: kind, checked: kinds.has(kind) || (kind === 'trailer' && kinds.has('extras')),
+      disabled: !info.tools.ytdlp || !info.fetch_enabled || (kind === 'trailer' && kinds.has('extras')),
+      onchange: (e) => run(null, async () => {
+        if (e.target.checked) kinds.add(kind); else kinds.delete(kind);
+        await api.put('/settings', { 'fetch.media': [...kinds] });
+        toast(kinds.size ? 'Saved: a fetch now gets this too' : 'Saved: a fetch gets details only');
+        ctx.refresh();
+      }) }), h('span', {}, label));
+  const media = h('fieldset', { class: 'field fetch-media' }, h('legend', {}, 'A fetch also gets'),
+    h('div', { class: 'choices' }, mediaBox('trailer', 'The trailer'), mediaBox('extras', 'Every extra TMDB lists'), mediaBox('theme', 'Theme music')),
+    h('span', { class: 'hint' }, `${info.tools.ytdlp ? '' : 'These need yt-dlp on the server; it was not found. '}${MEDIA_HINT} ${mediaCost(settings['fetch.keep_free_gb'])}`));
   return h('section', {}, h('h2', {}, 'Fetching details'),
-    h('p', { class: 'lede' }, 'Kinoteka builds your library from what is in your folders. If you want descriptions, cast and artwork for a title you do not have them for, the Fetch button on its page gets them from The Movie Database (TMDB) and stores them here. It is off until you add your own free TMDB key, and only runs when you press it.'),
+    h('p', { class: 'lede' }, 'Kinoteka builds your library from what is in your folders. Descriptions, cast, posters and names in your language come from The Movie Database (TMDB), and only when you say so: for one title with its Fetch button, for all of them with Fetch all on the home page, or on its own with the switch below. What is fetched is stored here and needs no internet afterwards.'),
     info.offline ? h('p', { class: 'note warn', style: { marginBottom: '1rem' } }, 'The server was started in offline mode, so fetching is disabled no matter what is entered here.') : null,
     h('p', { class: `status ${info.fetch_enabled ? 'on' : ''}`, style: { marginBottom: '.9rem' } }, h('span', { class: 'dot' }),
       !info.fetch_enabled ? 'Fetch button is off: no TMDB key yet'
@@ -274,13 +382,17 @@ function fetchSection(ctx, settings, info) {
           : 'Fetch button is available, with the TMDB key that came with this copy'),
     h('p', { class: `status ${info.tools.ytdlp ? 'on' : ''}`, style: { marginBottom: '.9rem', display: 'flex' } }, h('span', { class: 'dot' }),
       info.tools.ytdlp ? `Trailers and theme music can be pulled (yt-dlp ${info.tools.ytdlp})` : 'Trailers and theme music need yt-dlp on the server; it was not found'),
-    h('div', { class: 'cols' }, field('TMDB key', key), field('Language', lang, 'For example en-US or ru-RU')),
+    h('div', { class: 'cols' }, field('TMDB key', key), field('Language', lang, LANGUAGE_HINT)),
     h('div', { class: 'btn-row' }, save,
       settings['tmdb.api_key_set'] ? h('button', { class: 'btn quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
         await api.put('/settings', { 'tmdb.api_key': '' });
         toast('Key removed');
         ctx.refresh();
-      }) }, 'Remove the key') : null));
+      }) }, 'Remove the key') : null),
+    // The switch takes effect as it is flipped, so it stands apart from what Save saves.
+    h('div', { class: 'field fetch-auto' }, auto, h('span', { class: 'hint' }, AUTO_FETCH_HINT)),
+    media,
+    info.fetch_enabled ? fetchRun(ctx) : null);
 }
 
 function playbackSection(ctx, settings, info) {
@@ -389,7 +501,7 @@ function aboutSection(info) {
   const c = info.counts;
   return h('section', {}, h('h2', {}, 'About this server'),
     h('table', { class: 'spec' }, h('tbody', {},
-      [['Version', info.version], ['Running since', fmt.ago(info.started_at)],
+      [['Version', `${info.version}${info.commit ? ` (${info.commit})` : ''}${info.built_at ? `, built ${fmt.dateTime(info.built_at)}` : ''}`], ['Running since', fmt.ago(info.started_at)],
         ['Library', `${c.movies} movies, ${c.shows} shows (${c.episodes} episodes), ${c.photos} photos, ${c.videos} videos`],
         ['Data folder', info.data_dir],
         ['Network', info.offline ? 'Offline mode: no connection is ever made to the internet.' : 'Contacts the internet only when you press Fetch or pull extras on a title, or check for updates.']]
@@ -414,7 +526,7 @@ export async function settingsView(ctx) {
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, 'Settings')),
     h('div', { class: 'settings' },
-      librariesSection(ctx, libs.libraries),
+      librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),
       accountSection(ctx, devices.sessions.filter((d) => who.user && d.user === who.user.name), access.min_password),
       fetchSection(ctx, settings, info),

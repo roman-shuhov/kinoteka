@@ -1,12 +1,12 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, cardFor, toast, run, infinite } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
-import { moreActions, editCollection } from './editor.js';
+import { moreActions, editCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -25,8 +25,155 @@ function scanBanner(libraries) {
   return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
 }
 
+/**
+ * A line that says a run is going, while it is: details being fetched, or
+ * trailers, extras and music coming down. While details arrive, a page that
+ * is cheap to draw again (`redraw`) follows along, so posters appear as they
+ * come; otherwise only the line counts, and the page is drawn again when the
+ * run moves on or ends.
+ */
+async function fetchBanner(ctx, redraw) {
+  let p;
+  try { p = await api.get('/fetch/progress'); } catch { return null; }
+  if (!p.running) return null;
+  const phase = p.phase;
+  const text = h('span', {});
+  const say = () => {
+    text.textContent = p.phase === 'media' ? `Getting trailers, extras and music: ${p.done} of ${p.total} titles` : `Fetching details: ${p.done} of ${p.total}`;
+  };
+  say();
+  const again = () => ctx.later(async () => {
+    if (redraw && phase !== 'media') { ctx.refresh(); return; }
+    try { p = await api.get('/fetch/progress'); } catch { return; }
+    if (!p.running || p.phase !== phase) { ctx.refresh(); return; }
+    say();
+    again();
+  }, 3000);
+  again();
+  return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
+}
+
+/** Where fetching stands, for whoever may start it; nothing for anyone else. */
+async function fetchState() {
+  if (!who.can_manage) return null;
+  try { return await api.get('/fetch'); } catch { return null; }
+}
+
+const MEDIA_WORDS = { trailer: 'trailer', extras: 'extras', theme: 'theme music' };
+const listed = (words) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}` : words[0] || '');
+
+/**
+ * What "Fetch all" asks before it starts: which media should come along
+ * with the details. The answer is kept as the setting, so every later fetch
+ * gets the same. Resolves to true once a run was asked for.
+ */
+function fetchAllDialog(f) {
+  const n = f.waiting;
+  return dialog(n === 1 ? 'Fetch this title' : 'Fetch all', (close) => {
+    const kinds = new Set(f.media.kinds);
+    const boxes = {};
+    const sync = () => {
+      // Every extra includes the trailer.
+      if (boxes.extras.checked) boxes.trailer.checked = true;
+      boxes.trailer.disabled = !f.media.downloader || boxes.extras.checked;
+    };
+    const box = (kind, label) => {
+      boxes[kind] = h('input', { type: 'checkbox', value: kind, checked: kinds.has(kind), disabled: !f.media.downloader, onchange: sync });
+      return h('label', { class: 'choice' }, boxes[kind], h('span', {}, label));
+    };
+    const choices = h('div', { class: 'choices' }, box('trailer', 'The trailer'), box('extras', 'Every extra TMDB lists'), box('theme', 'Theme music'));
+    sync();
+    const go = h('button', { class: 'btn primary', type: 'button', onclick: () => run(go, async () => {
+      const wanted = ['trailer', 'extras', 'theme'].filter((k) => boxes[k].checked && (k !== 'trailer' || !boxes.extras.checked || kinds.has('trailer')));
+      if (wanted.join() !== f.media.kinds.join()) await api.put('/settings', { 'fetch.media': wanted });
+      await api.post('/fetch/run', {});
+      close(true);
+    }) }, 'Fetch');
+    return {
+      body: h('div', {},
+        h('p', { class: 'lede', style: { margin: '0 0 1.1rem' } },
+          `${n === 1 ? 'One film or show gets' : `${n} films and shows get`} a description, cast, poster and name from TMDB. A title that cannot be placed with certainty is left as it is, for you to pick.`),
+        h('fieldset', { class: 'field fetch-media', style: { marginTop: 0 } }, h('legend', {}, 'Also get'), choices,
+          h('span', { class: 'hint' }, f.media.downloader
+            ? `These come from YouTube through yt-dlp after the details, title by title, and stay on this server. ${mediaCost(f.media.keep_free_gb)} What you tick here is kept: every later fetch gets the same.`
+            : 'These need yt-dlp on the server; it was not found.'))),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, 'Cancel'), go],
+    };
+  });
+}
+
+/**
+ * One line that offers to fetch what is missing, with one button: details
+ * for the titles that have none, or the media chosen for a fetch to get.
+ * It can be put away; Settings keeps the same button.
+ */
+function fetchOffer(ctx, f) {
+  if (!f || !f.possible || f.run.running) return null;
+  const media = f.media.kinds.length && f.media.downloader ? f.media.waiting : 0;
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  let text;
+  let button;
+  // Details for titles that have none: asked for through a window that also offers the media. The rest starts at once.
+  let start = async () => { await api.post('/fetch/run', {}); return true; };
+  if (f.waiting) {
+    text = `${n(f.waiting, 'film or show has', 'films and shows have')} no details yet.`;
+    button = f.waiting === 1 ? 'Fetch it' : 'Fetch all';
+    start = () => fetchAllDialog(f);
+  } else if (f.other_language) {
+    text = `${n(f.other_language, 'film or show has', 'films and shows have')} details in another language than the one chosen.`;
+    button = f.other_language === 1 ? 'Fetch it again' : 'Fetch them again';
+  } else if (media) {
+    text = `${n(media, 'film or show is', 'films and shows are')} waiting for ${media === 1 ? 'its' : 'their'} ${listed(f.media.kinds.map((k) => MEDIA_WORDS[k]))}.`;
+    button = media === 1 ? 'Get it' : 'Get them all';
+  } else {
+    return null;
+  }
+  // Put away for these very numbers; when more titles arrive, the line is back.
+  const mark = `${f.waiting}/${f.other_language}/${media}`;
+  try { if (localStorage.getItem('fetch-offer-hidden') === mark) return null; } catch { /* storage unavailable */ }
+  // A run that gave up says why here too, where the button to try again is.
+  const early = f.run.error ? ` The last run ended early: ${f.run.error.replace(/\.$/, '')}.` : '';
+  const line = h('div', { class: 'banner offer' }, h('span', {}, text, early ? h('span', { class: 'early' }, early) : null),
+    h('div', { class: 'btn-row' },
+      h('button', { class: 'btn small primary', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        if (await start()) ctx.refresh();
+      }) }, button),
+      h('button', { class: 'btn small quiet', type: 'button', onclick: () => {
+        try { localStorage.setItem('fetch-offer-hidden', mark); } catch { /* storage unavailable */ }
+        line.remove();
+      } }, 'Not now')));
+  return line;
+}
+
+/**
+ * What the button on a card does: fetches that one title. Where it is not
+ * plain which title it is, the Fetch window opens for someone to say.
+ */
+function fetchAtOneClick(ctx, f) {
+  if (!f || !f.possible) return null;
+  return async (it, button) => {
+    button.disabled = true;
+    button.classList.add('busy');
+    try {
+      const r = await api.post(`/items/${it.id}/fetch/auto`, {});
+      if (r.fetched) {
+        toast(`Fetched “${r.item ? r.item.title : it.title}”${r.media_queued ? `; ${r.media_queued} ${r.media_queued === 1 ? 'download is' : 'downloads are'} queued` : ''}`);
+        ctx.refresh();
+      } else {
+        toast(r.why);
+        if (await fetchDetails(it)) ctx.refresh();
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      button.disabled = false;
+      button.classList.remove('busy');
+    }
+  };
+}
+
 export async function homeView(ctx) {
-  const data = await api.get('/home');
+  const [data, fetching, fetchInfo] = await Promise.all([api.get('/home'), fetchBanner(ctx, true), fetchState()]);
   if (!data.libraries.length) {
     return h('div', { class: 'empty' },
       h('h1', {}, 'Nothing on the shelves yet'),
@@ -37,15 +184,19 @@ export async function homeView(ctx) {
   const banner = scanBanner(data.libraries);
   if (banner) {
     page.append(banner);
-    ctx.later(() => ctx.refresh(), 3000);
+    if (!fetching) ctx.later(() => ctx.refresh(), 3000);
   }
+  if (fetching) page.append(fetching);
+  const offer = fetchOffer(ctx, fetchInfo);
+  if (offer) page.append(offer);
+  const onFetch = fetchAtOneClick(ctx, fetchInfo);
   const playCard = (it) => wideCard(it, { play: true, onclick: () => play(it, { onClose: ctx.refresh }) });
   if (data.resume.length) page.append(row('Continue watching', data.resume.map(playCard)));
   if (data.next_up.length) page.append(row('Next up', data.next_up.map(playCard)));
   for (const r of data.rows) {
     const lib = r.library;
     const n = lib.item_count;
-    page.append(row(lib.name, r.items.map((it) => cardFor(it)), `#/library/${lib.id}`, `See all ${n}`));
+    page.append(row(lib.name, r.items.map((it) => cardFor(it, { series: r.grouped, onFetch })), `#/library/${lib.id}`, `See all ${n}`));
   }
   if (data.collections.length) page.append(row('Collections', data.collections.map(collectionCard), '#/collections', 'See all'));
   if (!data.rows.length && !banner) {
@@ -88,14 +239,21 @@ export async function libraryView(ctx, id) {
           Object.entries(SORTS).map(([k, label]) => h('option', { value: k, selected: sort === k }, label))),
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: q.get('unwatched') === '1', onchange: (e) => setQuery({ unwatched: e.target.checked ? '1' : '' }) }), 'Unwatched')));
     const grid = h('div', { class: 'grid' });
+    const [fetching, fetchInfo] = await Promise.all([fetchBanner(ctx, false), fetchState()]);
+    if (fetching) page.append(fetching);
+    const offer = fetchOffer(ctx, fetchInfo);
+    if (offer) page.append(offer);
+    const onFetch = fetchAtOneClick(ctx, fetchInfo);
     page.append(head, grid);
     let offset = 0;
     const load = async () => {
+      // A series of films is one card here; a filter lists the films themselves.
       const res = await api.get(`/items${api.query({
         library: id, kind, sort, order: sort === 'title' ? 'asc' : 'desc', genre: q.get('genre'), unplayed: q.get('unwatched') === '1' ? 'true' : '', limit: 60, offset,
+        group: kind === 'movie' ? 'series' : '',
       })}`);
       head.querySelector('.count').textContent = String(res.total);
-      grid.append(...res.items.map((it) => posterCard(it)));
+      grid.append(...res.items.map((it) => posterCard(it, { series: res.grouped, onFetch })));
       offset += res.items.length;
       if (!res.total) grid.replaceWith(h('p', { class: 'lede' }, q.get('genre') || q.get('unwatched') ? 'Nothing matches these filters.' : 'Nothing was found in this library’s folders yet.'));
       return offset < res.total;
@@ -199,7 +357,7 @@ function hero(item, { kicker, body, wide }) {
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
       posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
-        : h('div', { class: 'poster' }, h('div', { class: 'blank' }, item.title)),
+        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw')),
       h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
 }
 
@@ -235,11 +393,23 @@ function fileSection(item) {
     h('table', { class: 'spec' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))));
 }
 
+/**
+ * The versions of a film: its own files, and the files of its other copies
+ * in the library, which the lists leave out so that the film shows once.
+ */
 function versionsSection(item, ctx) {
   if (item.files.length < 2) return null;
+  const plain = (f) => f.label || (f.video ? `${f.video.height}p` : 'Version');
+  // Two that would be called the same are told apart by their size.
+  const names = item.files.map(plain);
+  const label = (f, n) => (names.indexOf(names[n]) !== names.lastIndexOf(names[n]) ? `${names[n]}, ${fmt.bytes(f.size)}` : names[n]);
   return h('section', { class: 'section' }, h('h2', {}, 'Versions'),
-    h('div', { class: 'btn-row' }, item.files.map((f) => h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
-      icon('play'), f.label || (f.video ? `${f.video.height}p` : 'Play')))));
+    h('div', { class: 'btn-row' }, item.files.map((f, n) => h('button', { class: 'btn', type: 'button', title: f.path, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
+      icon('play'), label(f, n)))),
+    // Another copy of the film is a title of its own on disk, and can go from there where deleting is switched on.
+    who.can_delete && item.files.some((f) => f.copy_item) ? h('div', { class: 'btn-row', style: { marginTop: '.6rem' } }, item.files.map((f, n) => (f.copy_item
+      ? h('button', { class: 'btn small danger', type: 'button', title: f.path, onclick: async () => { if (await deleteFromDisk({ id: f.copy_item, title: `${item.title} (${label(f, n)})` })) ctx.refresh(); } },
+        `Delete the ${label(f, n)} copy…`) : null))) : null);
 }
 
 /** Music of a title, and its theme played softly when this device wants that. */
@@ -286,7 +456,7 @@ function titlePage(ctx, item) {
       body: [
         item.tagline ? h('p', { class: 'tagline' }, item.tagline) : null,
         facts([['Year', item.kind === 'video' ? null : item.year], ['Length', fmt.duration(item.duration)], ['Rated', item.content_rating],
-          ['Score', item.rating ? item.rating.toFixed(1) : null], ['Edition', item.edition]]),
+          ['Score', item.rating ? item.rating.toFixed(1) : null], ['Edition', item.edition], ['Audio', languageBoxes(item, 6)]]),
         h('div', { class: 'btn-row' }, playButtons(item, ctx),
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, 'Trailer') : null,
           watchedButton(item, ctx), moreButton(item, ctx)),
@@ -402,6 +572,7 @@ export async function collectionView(ctx, id) {
   } catch (e) {
     return notFound(e.message);
   }
+  const onFetch = fetchAtOneClick(ctx, await fetchState());
   return h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', {}, c.name, h('span', { class: 'count' }, String(c.items.length))),
       who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
@@ -410,7 +581,7 @@ export async function collectionView(ctx, id) {
         else if (result) ctx.refresh();
       } }, 'Edit') : null),
     c.overview ? h('p', { class: 'lede', style: { marginBottom: '1.4rem' } }, c.overview) : null,
-    c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it),
+    c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it, { onFetch }),
       who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', style: { marginTop: '.3rem', paddingLeft: 0 }, onclick: (e) => run(e.currentTarget, async () => {
         await api.del(`/collections/${c.id}/items/${it.id}`);
         ctx.refresh();

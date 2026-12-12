@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 pub const APP_NAME: &str = "Kinoteka";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// When this build was made, in seconds since 1970, and the commit it was made from where that was known ("" otherwise).
+pub const BUILT: &str = env!("KINOTEKA_BUILT");
+pub const COMMIT: &str = env!("KINOTEKA_COMMIT");
 
 /// GitHub repository (`owner/name`) that releases are pulled from. Baked in at
 /// build time with `KINOTEKA_UPDATE_REPO=owner/name cargo build`; can also be

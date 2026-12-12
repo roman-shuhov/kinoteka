@@ -1,6 +1,7 @@
 //! Turning file and folder names into titles, years, episode numbers and
 //! asset roles. Everything here is pure string work so it can be unit-tested.
 
+use crate::util::nfc;
 use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -15,11 +16,13 @@ pub const AUDIO_EXT: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "fla
 pub fn ext_of(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
+/// A file's name without its extension, as text to read a title from. Not for
+/// finding the file again: the letters are brought to their composed form.
 pub fn stem_of(path: &Path) -> String {
-    path.file_stem().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem().map(|e| nfc(&e.to_string_lossy())).unwrap_or_default()
 }
 pub fn name_of(path: &Path) -> String {
-    path.file_name().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_name().map(|e| nfc(&e.to_string_lossy())).unwrap_or_default()
 }
 pub fn is_video_ext(ext: &str) -> bool {
     VIDEO_EXT.contains(&ext)
@@ -46,6 +49,9 @@ pub fn is_junk_dir(name: &str) -> bool {
                 | "system volume information"
                 | "#recycle"
                 | "@recycle"
+                // A NAS's snapshots: every older state of the whole share, as folders.
+                | "#snapshot"
+                | "@snapshot"
                 | "bdmv"
                 | "video_ts"
                 | "certificate"
@@ -54,19 +60,20 @@ pub fn is_junk_dir(name: &str) -> bool {
 
 static ID_HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[{(](tmdb|tmdbid|imdb|imdbid)[-= ]([a-z0-9]+)[\]})]").unwrap());
 static EDITION_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\{edition-([^}]+)\}").unwrap());
-static BRACKET_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\s*((?:19|20)\d{2})\s*\]").unwrap());
+// A year, also the way Russian writes it: "1973 г.", "1973г", "1973 год".
+static BRACKET_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\s*((?:19|20)\d{2})\s*(?:[гГ]\.?|год)?\s*\]").unwrap());
 static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\{[^}]*\}").unwrap());
-static PAREN_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*((?:19|20)\d{2})\s*\)").unwrap());
-static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b((?:19|20)\d{2})\b").unwrap());
+static PAREN_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*((?:19|20)\d{2})\s*(?:[гГ]\.?|год)?\s*\)").unwrap());
+static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b((?:19|20)\d{2})(?:\s?[гГ](?:од)?\b\.?|\b)").unwrap());
 static STRONG_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(2160p|1080[pi]|720p|576p|480p|uhd|blu-?ray|bdrip|brrip|bdremux|remux|web-?dl|webrip|hdtv|hdrip|dvdrip|x26[45]|h ?26[45]|hevc|xvid|divx)\b",
+        r"(?i)\b(2160p|1080[pi]|720p|576p|480p|uhd|blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|web-?dl(?:-?rip)?|web-?rip|hdtv(?:-?rip)?|hd-?rip|dvd-?rip|dvd-?[59]|sat-?rip|tv-?rip|cam-?rip|x26[45]|h ?26[45]|hevc|avc|xvid|divx)\b",
     )
     .unwrap()
 });
 static EDITION_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(director'?s cut|extended(?: cut| edition)?|unrated|theatrical(?: cut)?|final cut|remastered|special edition|ultimate edition|imax|criterion)\b",
+        r"(?i)\b(director'?s cut|extended(?: cut| edition)?|unrated|theatrical(?: cut)?|final cut|remastered|special edition|ultimate edition|imax|criterion|режисс[её]рская версия|расширенная версия|театральная версия|полная версия)\b",
     )
     .unwrap()
 });
@@ -81,6 +88,9 @@ pub struct ParsedName {
     pub imdb_id: Option<String>,
     /// Whatever followed the year, e.g. "1080p" — used to label versions.
     pub rest: String,
+    /// The same title in another alphabet, when the name gives both:
+    /// `Побег из Шоушенка (The Shawshank Redemption)`.
+    pub alt: Option<String>,
 }
 
 /// Release-style names use dots or underscores instead of spaces.
@@ -99,7 +109,190 @@ fn tidy(s: &str) -> String {
     let s = BRACKETS.replace_all(s, " ");
     let s = s.replace("()", " ");
     let s = SPACES.replace_all(&s, " ");
-    s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.' | '(' | ')' | ',' | '[')).to_string()
+    let loose = |c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.' | ',' | '[' | ']');
+    let mut t: &str = &s;
+    loop {
+        let before = t.len();
+        t = t.trim_matches(loose);
+        // A bracket stays when its partner is there: "(500) Days of Summer", "Побег (Escape)".
+        let (open, close) = (t.matches('(').count(), t.matches(')').count());
+        if t.ends_with('(') || (t.ends_with(')') && close > open) {
+            t = &t[..t.len() - 1];
+        } else if t.starts_with(')') || (t.starts_with('(') && open > close) {
+            t = &t[1..];
+        }
+        if t.len() == before {
+            return t.to_string();
+        }
+    }
+}
+
+static ORDER_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})\s*(?:[.)]\s*|\s+[-–—]\s+)(\D.*)$").unwrap());
+
+/// A number put in front of a name to keep films in order: `04. Голодные
+/// игры`, `2) Brother`, `03 - Title`. Gives the number and the name without
+/// it. Whether it really is such a number is for [`numbering`] to say: on its
+/// own, "1. Mai" is a film.
+pub fn order_prefix(name: &str) -> Option<(u32, &str)> {
+    let c = ORDER_PREFIX.captures(name)?;
+    let rest = c.get(2)?.as_str();
+    if !rest.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    Some((c[1].parse().ok()?, rest))
+}
+
+/// The numbers the films of one folder are kept in order with, film by film,
+/// if that is what the numbers in front of their names are: at least two
+/// films carry one, no two carry the same, and at most half carry none.
+pub fn numbering(names: &[&str]) -> Vec<Option<u32>> {
+    let found: Vec<Option<u32>> = names.iter().map(|n| order_prefix(n).map(|(n, _)| n)).collect();
+    let numbers: Vec<u32> = found.iter().flatten().copied().collect();
+    let mut distinct = numbers.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if numbers.len() >= 2 && distinct.len() == numbers.len() && numbers.len() * 2 >= names.len() {
+        found
+    } else {
+        vec![None; names.len()]
+    }
+}
+
+/// Words that join a series' name to the rest of a title, and so are no part
+/// of the name: "Гарри Поттер и…", "The Lord of the Rings: The…". A name
+/// that would end in one of them ("Человек из…") is two films that begin
+/// alike, not a series.
+const JOINING_WORDS: &[&str] = &[
+    "и", "and", "the", "a", "an", "of", "в", "во", "на", "или", "or", "из", "с", "со", "к", "о", "об", "от", "для", "по", "за", "под",
+    "без", "у", "at", "in", "on", "to", "from", "with", "for", "by",
+];
+/// Words that count the parts of a series: "Kill Bill: Vol. 1", "Часть 2".
+const PART_WORDS: &[&str] = &["часть", "part", "vol", "volume", "глава", "chapter", "эпизод", "episode", "фильм", "film"];
+
+fn bare(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+/// A word that counts on from a series' name: a number ("2", "II"), "Часть", or nothing but punctuation ("-").
+fn counts_on(word: &str) -> bool {
+    let b = bare(word);
+    b.is_empty() || b.chars().all(|c| c.is_ascii_digit()) || b.chars().all(|c| "ivx".contains(c)) || PART_WORDS.contains(&b.as_str())
+}
+
+/// A word that is no part of the name in front of it.
+fn ends_a_name(word: &str) -> bool {
+    counts_on(word) || JOINING_WORDS.contains(&bare(word).as_str())
+}
+
+/// The series the films of one folder make, when they make one: they are
+/// numbered to keep their order, or their names all begin the same way
+/// (`Брат`, `Брат 2`; `Голодные игры`, `Голодные игры - И вспыхнет пламя`).
+/// The series is called what the names share, or else what the folder is called.
+pub fn series_name(folder: &str, titles: &[&str], numbered: bool) -> Option<String> {
+    if titles.len() < 2 {
+        return None;
+    }
+    let words: Vec<Vec<&str>> = titles.iter().map(|t| t.split_whitespace().collect()).collect();
+    let mut shared = 0;
+    while words.iter().all(|w| w.len() > shared && !bare(w[shared]).is_empty() && bare(w[shared]) == bare(words[0][shared])) {
+        shared += 1;
+    }
+    // "Гарри Поттер и": what joins the name to the rest is not part of it.
+    let mut kept = shared;
+    while kept > 0 && ends_a_name(words[0][kept - 1]) {
+        kept -= 1;
+    }
+    let name = words[0][..kept].join(" ").trim_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != '!' && c != '?').to_string();
+    let letters = name.chars().filter(|c| c.is_alphabetic()).count();
+    // After the one word a title is over, or counts on, or a subtitle begins: "Брат", "Брат 2", "Аватар: Путь воды".
+    let parts_at_once = |w: &Vec<&str>| w.len() == 1 || w[0].ends_with(':') || counts_on(w[1]);
+    let by_name = match kept {
+        0 => false,
+        // One shared word is a series only where every name parts ways at once, not "Мой сосед…", "Мой любимый…";
+        // or where three films and more share it and one of them is called just that: "Шрек", "Шрек Третий", "Шрек навсегда".
+        1 => {
+            letters >= 3 && (words.iter().all(parts_at_once) || (words.len() >= 3 && words.iter().any(|w| w.len() == 1 || counts_on(w[1]))))
+        }
+        _ => letters >= 4,
+    };
+    if by_name {
+        Some(name)
+    } else if numbered {
+        Some(folder.trim().to_string()).filter(|f| !f.is_empty())
+    } else {
+        None
+    }
+}
+
+/// The word TMDB ends (or begins) the name of a set of films with: "The Hunger Games Collection", "Голодные игры (Коллекция)".
+const SET_WORDS: &str = "collection|коллекция|колекція|калекцыя|colección|coleção|collezione|kolekcja|kolekce|filmreihe";
+static SET_WORD_LAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^(.+?)\s*(?:[-–—:,]\s*)?[(\[]?\s*(?:{SET_WORDS})\s*[)\]]?$")).unwrap());
+static SET_WORD_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r#"(?i)^(?:{SET_WORDS})\s*[:—–-]?\s+[«"„“]?(.+?)[»"“”]?$"#)).unwrap());
+
+/// What a set of films is called without the word that says it is a set:
+/// a series is shown among films, where "Голодные игры" says it all. A name
+/// in a language whose word for it is not known here stays as it is.
+pub fn set_plain(name: &str) -> String {
+    let name = name.trim();
+    let plain = SET_WORD_LAST.captures(name).or_else(|| SET_WORD_FIRST.captures(name)).map(|c| c[1].trim().to_string());
+    match plain {
+        // "The Collection" is a film, not the set of the films called "The".
+        Some(p) if p.chars().filter(|c| c.is_alphanumeric()).count() >= 2 && !["the", "a", "an"].contains(&p.to_lowercase().as_str()) => p,
+        _ => name.to_string(),
+    }
+}
+
+static IN_PARENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+?)\s*\(([^()]+)\)$").unwrap());
+static BETWEEN_TITLES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+[-–—/|]\s+").unwrap());
+
+/// Words in brackets that describe the file, not the film.
+const NOT_A_TITLE: &[&str] = &[
+    "hd", "uhd", "sd", "hdr", "sdr", "4k", "3d", "dub", "dubbed", "sub", "subs", "subbed", "line", "uncut", "remux", "rus", "eng", "ukr",
+    "mvo", "avo", "dvo", "vo", "ts", "tc", "cam", "proper", "repack",
+];
+
+fn letters_of(text: &str) -> (usize, usize) {
+    let latin = |c: char| (c as u32) < 0x250 || (0x1E00..=0x1EFF).contains(&(c as u32));
+    let all = text.chars().filter(|c| c.is_alphabetic());
+    (all.clone().filter(|c| latin(*c)).count(), all.filter(|c| !latin(*c)).count())
+}
+
+/// Two titles in two alphabets: one all in Latin letters, the other with none.
+fn two_alphabets(a: &str, b: &str) -> bool {
+    let ((a_latin, a_other), (b_latin, b_other)) = (letters_of(a), letters_of(b));
+    let one_way = a_other >= 2 && a_latin == 0 && b_latin >= 2 && b_other == 0;
+    let other_way = a_latin >= 2 && a_other == 0 && b_other >= 2 && b_latin == 0;
+    (one_way || other_way) && !NOT_A_TITLE.contains(&b.to_lowercase().as_str()) && !NOT_A_TITLE.contains(&a.to_lowercase().as_str())
+}
+
+/// Takes apart a name that carries more than the title in its title part:
+/// the title again in another alphabet (`Брат (Brother)`, `Брат - Brother`),
+/// or the cut in brackets (`Blade Runner (Final Cut)`).
+fn split_title(out: &mut ParsedName) {
+    if let Some(c) = IN_PARENS.captures(&out.title) {
+        let (first, second) = (c[1].trim().to_string(), c[2].trim().to_string());
+        if EDITION_WORDS.find(&second).is_some_and(|m| m.start() == 0 && m.end() == second.len()) {
+            out.edition.get_or_insert(second);
+            out.title = first;
+            return;
+        }
+        if two_alphabets(&first, &second) {
+            out.title = first;
+            out.alt = Some(second);
+            return;
+        }
+    }
+    let title = out.title.clone();
+    for sep in BETWEEN_TITLES.find_iter(&title) {
+        let (first, second) = (title[..sep.start()].trim(), title[sep.end()..].trim());
+        if two_alphabets(first, second) {
+            out.title = first.to_string();
+            out.alt = Some(second.to_string());
+            return;
+        }
+    }
 }
 
 /// Parses a movie (or show) name such as `The.Matrix.1999.1080p.BluRay.x264-GRP`
@@ -137,7 +330,7 @@ pub fn parse_movie_name(raw: &str) -> ParsedName {
                 m.start() > 0 && m.start() < tag_pos.max(1) && !s[..m.start()].trim().is_empty()
             })
             .last()
-            .map(|c| (c.get(1).unwrap().start(), c.get(1).unwrap().end(), c[1].parse().unwrap()));
+            .map(|c| (c.get(1).unwrap().start(), c.get(0).unwrap().end(), c[1].parse().unwrap()));
     }
 
     let (title, rest) = match year {
@@ -150,7 +343,13 @@ pub fn parse_movie_name(raw: &str) -> ParsedName {
                 let cut = STRONG_TAG.find(after).map(|m| m.start()).unwrap_or(after.len());
                 (tidy(&after[..cut]), after[cut..].to_string())
             } else {
-                (before, s[end..].to_string())
+                // "Avatar 720p (2009)": release tags written before the year are no part of the name.
+                let name = tidy(&s[..start.min(tag_pos)]);
+                if name.is_empty() || tag_pos >= start {
+                    (before, s[end..].to_string())
+                } else {
+                    (name, format!("{} {}", &s[tag_pos..start], &s[end..]))
+                }
             }
         }
         None => (tidy(&s[..tag_pos]), s[tag_pos..].to_string()),
@@ -159,6 +358,7 @@ pub fn parse_movie_name(raw: &str) -> ParsedName {
     if out.title.is_empty() {
         out.title = raw.trim().to_string();
     }
+    split_title(&mut out);
     if out.edition.is_none() {
         out.edition = EDITION_WORDS.find(&rest).map(|m| m.as_str().to_string());
     }
@@ -179,10 +379,17 @@ pub struct ParsedEpisode {
 static SXXEYY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,4})[ ._-]{0,3}e(\d{1,4})(?:[ ._-]{0,2}(?:e|-e?)(\d{1,4}))?").unwrap());
 static NXNN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{2,3})(?:[^0-9a-z]|$)").unwrap());
-static RU_SEASON_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(\d{1,2})[ ._-]*сезон[ ._-]*(\d{1,3})[ ._-]*сери").unwrap());
-static EP_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-zа-я0-9])(?:episode|эпизод|серия|ep|e)[ ._-]{0,2}(\d{1,4})(?:[^0-9]|$)").unwrap());
-static RU_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^0-9])(\d{1,3})[ ._-]*сери").unwrap());
+// "2 сезон 5 серия", and the same in Ukrainian ("серія").
+static RU_SEASON_EP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(\d{1,2})[ ._-]*сезон[ .,_-]*(\d{1,3})(?:-?[яа])?[ ._-]*сер[иі]").unwrap());
+// The words first: "Сезон 2. Серия 5".
+static RU_SEASON_EP_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-zа-яёіїє0-9])сезон[ ._-]*(\d{1,2})[ .,_-]*(?:сери[яи]|серія|эпизод|епізод|выпуск)[ ._-]*(\d{1,3})").unwrap()
+});
+static EP_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-zа-яёіїє0-9])(?:episode|эпизод|епізод|серия|серія|выпуск|ep|e)[ ._-]{0,2}(\d{1,4})(?:[^0-9]|$)").unwrap()
+});
+static RU_EP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[^0-9])(\d{1,3})(?:-?[яа])?[ ._-]*сер[иі]").unwrap());
 static DASH_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ ._]-[ ._](\d{1,4})(?:[ ._]|$)").unwrap());
 static LEADING_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3})(?:[ ._-]+|$)").unwrap());
 
@@ -250,6 +457,17 @@ pub fn parse_episode(stem: &str, loose: bool) -> Option<ParsedEpisode> {
             title: None,
         });
     }
+    if let Some(c) = RU_SEASON_EP_WORDS.captures(stem) {
+        let (show, show_year) = show_from_prefix(&stem[..c.get(0).unwrap().start()]);
+        return Some(ParsedEpisode {
+            show,
+            show_year,
+            season: c[1].parse().ok(),
+            episode: c[2].parse().ok()?,
+            episode_end: None,
+            title: episode_title(&stem[c.get(2).unwrap().end()..]),
+        });
+    }
     if !loose {
         return None;
     }
@@ -266,16 +484,19 @@ pub fn parse_episode(stem: &str, loose: bool) -> Option<ParsedEpisode> {
 
 static SEASON_DIR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:season|series|сезон|staffel|saison|temporada|stagione|s)[ ._-]*(\d{1,4})\b").unwrap());
-static SEASON_DIR_RU: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(\d{1,3})[ ._-]*(?:сезон|season)\b").unwrap());
+static SEASON_DIR_RU: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(\d{1,3})(?:-?(?:ый|ой|ий|й))?[ ._-]*(?:сезон|season)\b").unwrap());
 
-/// `Season 02`, `S2`, `Сезон 1`, `2 сезон`, `Specials` (season 0).
+/// `Season 02`, `S2`, `Сезон 1`, `2 сезон`, `3-й сезон`, `Specials` (season 0).
 pub fn parse_season_dir(name: &str) -> Option<i32> {
     let n = name.trim();
     if let Some(c) = SEASON_DIR.captures(n).or_else(|| SEASON_DIR_RU.captures(n)) {
         return c[1].parse().ok();
     }
     match n.to_lowercase().as_str() {
-        "specials" | "special" | "спешлы" | "спецвыпуски" => Some(0),
+        "specials" | "special" | "спешлы" | "спецвыпуски" | "специальные выпуски" | "спецэпизоды" => {
+            Some(0)
+        }
         _ => None,
     }
 }
@@ -283,17 +504,41 @@ pub fn parse_season_dir(name: &str) -> Option<i32> {
 /// Extras folders as used by Plex, Jellyfin and Kodi.
 pub fn extra_type_for_dir(name: &str) -> Option<&'static str> {
     Some(match name.trim().to_lowercase().as_str() {
-        "trailers" | "trailer" => "trailer",
-        "behind the scenes" | "behindthescenes" | "making of" => "behindthescenes",
-        "deleted scenes" | "deleted" => "deleted",
+        "trailers" | "trailer" | "трейлеры" | "трейлер" => "trailer",
+        "behind the scenes" | "behindthescenes" | "making of" | "о съёмках" | "о съемках" | "фильм о фильме" | "как снимали" => {
+            "behindthescenes"
+        }
+        "deleted scenes" | "deleted" | "удалённые сцены" | "удаленные сцены" => "deleted",
         "featurettes" | "featurette" => "featurette",
-        "interviews" | "interview" => "interview",
+        "interviews" | "interview" | "интервью" => "interview",
         "scenes" | "scene" => "scene",
         "shorts" | "short" => "short",
         "clips" | "clip" => "clip",
-        "extras" | "extra" | "other" | "bonus" | "bonus features" => "other",
+        "extras"
+        | "extra"
+        | "other"
+        | "bonus"
+        | "bonus features"
+        | "бонусы"
+        | "бонус"
+        | "допы"
+        | "доп. материалы"
+        | "доп материалы"
+        | "дополнительные материалы" => "other",
         _ => return None,
     })
+}
+
+/// A folder of subtitle files next to a film: `Subs`, `Субтитры`, `Rus Sub`.
+pub fn is_subs_dir(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    matches!(n.as_str(), "subs" | "sub" | "subtitles" | "subtitle" | "субтитры" | "сабы")
+        || [" sub", " subs", " subtitles"].iter().any(|end| n.ends_with(end))
+}
+
+/// A folder with a short piece of the film, there to show its quality.
+pub fn is_sample_dir(name: &str) -> bool {
+    matches!(name.trim().to_lowercase().as_str(), "sample" | "samples" | "сэмпл" | "семпл")
 }
 
 /// Music folders next to a movie or show: `theme-music` as Jellyfin has it,
@@ -301,7 +546,7 @@ pub fn extra_type_for_dir(name: &str) -> Option<&'static str> {
 pub fn music_type_for_dir(name: &str) -> Option<&'static str> {
     Some(match name.trim().to_lowercase().as_str() {
         "theme-music" | "theme music" | "themes" => "theme",
-        "soundtrack" | "soundtracks" | "ost" | "music" | "score" => "soundtrack",
+        "soundtrack" | "soundtracks" | "ost" | "music" | "score" | "саундтрек" | "музыка" => "soundtrack",
         _ => return None,
     })
 }
@@ -426,7 +671,7 @@ pub fn classify_season_art(stem_lower: &str) -> Option<(i32, &'static str)> {
     Some((season, kind))
 }
 
-const LANGS: &[(&str, &[&str], &str)] = &[
+pub const LANGS: &[(&str, &[&str], &str)] = &[
     ("en", &["eng", "english"], "English"),
     ("ru", &["rus", "russian", "русский"], "Russian"),
     ("uk", &["ukr", "ukrainian"], "Ukrainian"),
@@ -556,6 +801,174 @@ mod tests {
         assert_eq!(movie("Charlotte's Web"), ("Charlotte's Web".into(), None));
         assert_eq!(movie("Heat [1995]"), ("Heat".into(), Some(1995)));
         assert_eq!(movie("Se7en_1995_BDRip"), ("Se7en".into(), Some(1995)));
+        assert_eq!(movie("(500) Days of Summer (2009)"), ("(500) Days of Summer".into(), Some(2009)));
+        assert_eq!(movie("Avatar ("), ("Avatar".into(), None));
+    }
+
+    #[test]
+    fn movie_names_in_cyrillic() {
+        assert_eq!(movie("Головоломка 2_2024_BDRip-AVC"), ("Головоломка 2".into(), Some(2024)));
+        assert_eq!(parse_movie_name("Головоломка 2_2024_BDRip-AVC").rest, "BDRip-AVC");
+        assert_eq!(movie("Дюна. Часть вторая (2024) WEB-DLRip"), ("Дюна. Часть вторая".into(), Some(2024)));
+        assert_eq!(movie("Брат 2 HDRip"), ("Брат 2".into(), None));
+        assert_eq!(movie("Ирония судьбы, или С лёгким паром! (1975)"), ("Ирония судьбы, или С лёгким паром!".into(), Some(1975)));
+        // The year the way Russian writes it.
+        assert_eq!(movie("Иван Васильевич меняет профессию 1973г HDRip"), ("Иван Васильевич меняет профессию".into(), Some(1973)));
+        assert_eq!(parse_movie_name("Иван Васильевич меняет профессию 1973г HDRip").rest, "HDRip");
+        // Release tags written before the year are no part of the name; a name that is nothing but such a word stays.
+        let p = parse_movie_name("Голодные игры - И вспыхнет пламя 720p (2013)");
+        assert_eq!((p.title.as_str(), p.year, p.rest.as_str()), ("Голодные игры - И вспыхнет пламя", Some(2013), "720p"));
+        let p = parse_movie_name("Avatar.1080p.BluRay (2009) Extended");
+        assert_eq!(
+            (p.title.as_str(), p.year, p.rest.as_str(), p.edition.as_deref()),
+            ("Avatar", Some(2009), "1080p.BluRay Extended", Some("Extended"))
+        );
+        assert_eq!(parse_movie_name("UHD (2020)").title, "UHD");
+        assert_eq!(movie("Зелёная миля (1999 г.)"), ("Зелёная миля".into(), Some(1999)));
+        assert_eq!(movie("Операция Ы 1965 г. DVDRip"), ("Операция Ы".into(), Some(1965)));
+        assert_eq!(movie("Москва слезам не верит [1979г]"), ("Москва слезам не верит".into(), Some(1979)));
+        assert_eq!(movie("Курьер 1986 год"), ("Курьер".into(), Some(1986)));
+        // A word that only starts like "год" is the next word of the name.
+        assert_eq!(movie("2012 город 2020"), ("2012 город".into(), Some(2020)));
+        // Release tags of Russian trackers end the title when there is no year.
+        assert_eq!(movie("Брат_WEB-DLRip"), ("Брат".into(), None));
+        assert_eq!(movie("Левиафан.HDTVRip-AVC"), ("Левиафан".into(), None));
+        assert_eq!(movie("Сталкер DVD9"), ("Сталкер".into(), None));
+        // Taken apart the way macOS stores names: the same letters once read.
+        let apart = std::path::PathBuf::from("/m/Те\u{0308}мныи\u{0306} рыцарь (2008).mkv");
+        assert_eq!(movie(&stem_of(&apart)), ("Тёмный рыцарь".into(), Some(2008)));
+        let cut = parse_movie_name("Терминатор 2 Судный день (1991) Режиссёрская версия BDRip");
+        assert_eq!((cut.title.as_str(), cut.edition.as_deref()), ("Терминатор 2 Судный день", Some("Режиссёрская версия")));
+    }
+
+    #[test]
+    fn numbers_that_keep_films_in_order() {
+        assert_eq!(
+            order_prefix("04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip"),
+            Some((4, "Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip"))
+        );
+        assert_eq!(order_prefix("2) Brother (2000)"), Some((2, "Brother (2000)")));
+        assert_eq!(order_prefix("03 - Return of the King"), Some((3, "Return of the King")));
+        assert_eq!(order_prefix("1.Матрица"), Some((1, "Матрица")));
+        for not_one in
+            ["2001 A Space Odyssey", "12 Angry Men", "300", "9 рота", "8.5 (1963)", "10.000 лет до н.э.", "1917 (2019)", "Se7en", "21"]
+        {
+            assert_eq!(order_prefix(not_one), None, "{not_one}");
+        }
+        // Only a run of them in one folder is a numbering.
+        let hunger = [
+            "01. Голодные игры (2012)",
+            "02. Голодные игры - И вспыхнет пламя (2013)",
+            "03. Голодные игры - Сойка-пересмешница. Часть 1 (2014)",
+        ];
+        assert_eq!(numbering(&hunger), vec![Some(1), Some(2), Some(3)]);
+        assert_eq!(numbering(&["1. Mai (2008)", "Heat (1995)", "Ronin (1998)"]), vec![None, None, None], "one numbered name is a title");
+        assert_eq!(numbering(&["1. A (2001)", "1. B (2002)"]), vec![None, None], "the same number twice is no order");
+        assert_eq!(numbering(&["1. A", "2. B", "Bonus film"]), vec![Some(1), Some(2), None]);
+        assert_eq!(numbering(&["1. A", "2. B", "C", "D", "E"]), vec![None; 5]);
+        assert_eq!(numbering(&[]), Vec::<Option<u32>>::new());
+    }
+
+    #[test]
+    fn a_set_of_films_by_its_plain_name() {
+        for (theirs, plain) in [
+            ("The Hunger Games Collection", "The Hunger Games"),
+            ("Голодные игры (Коллекция)", "Голодные игры"),
+            ("Назад в будущее - Коллекция", "Назад в будущее"),
+            ("Брат (коллекция)", "Брат"),
+            ("Коллекция «Брат»", "Брат"),
+            ("Голодні ігри (Колекція)", "Голодні ігри"),
+            ("Colección Los Juegos del Hambre", "Los Juegos del Hambre"),
+            ("Die Tribute von Panem Filmreihe", "Die Tribute von Panem"),
+            ("It Collection", "It"),
+            ("The Twilight Saga Collection", "The Twilight Saga"),
+            // Nothing to take away, or nothing left if it were taken.
+            ("Hunger Games - Saga", "Hunger Games - Saga"),
+            ("Collection", "Collection"),
+            ("The Collection", "The Collection"),
+            ("Коллекционер", "Коллекционер"),
+            ("  Alien Collection  ", "Alien"),
+        ] {
+            assert_eq!(set_plain(theirs), plain, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn films_that_make_a_series() {
+        let s = |folder: &str, titles: &[&str], numbered: bool| series_name(folder, titles, numbered);
+        let hunger = [
+            "Голодные игры",
+            "Голодные игры - И вспыхнет пламя",
+            "Голодные игры - Сойка-пересмешница. Часть 1",
+            "Голодные игры - Сойка-пересмешница. Часть 2",
+        ];
+        assert_eq!(s("The Hunger Games", &hunger, true).as_deref(), Some("Голодные игры"));
+        assert_eq!(s("The Hunger Games", &hunger, false).as_deref(), Some("Голодные игры"), "named alike is enough");
+        assert_eq!(s("x", &["Брат", "Брат 2"], false).as_deref(), Some("Брат"));
+        assert_eq!(s("x", &["Оно", "Оно 2"], false).as_deref(), Some("Оно"));
+        assert_eq!(s("x", &["Гарри Поттер и философский камень", "Гарри Поттер и Тайная комната"], false).as_deref(), Some("Гарри Поттер"));
+        assert_eq!(s("x", &["Kill Bill: Vol. 1", "Kill Bill: Vol. 2"], false).as_deref(), Some("Kill Bill"));
+        assert_eq!(
+            s("x", &["The Lord of the Rings: The Fellowship of the Ring", "The Lord of the Rings: The Two Towers"], false).as_deref(),
+            Some("The Lord of the Rings")
+        );
+        assert_eq!(s("x", &["Терминатор", "Терминатор 2: Судный день", "Терминатор 3"], false).as_deref(), Some("Терминатор"));
+        assert_eq!(s("x", &["Назад в будущее", "Назад в будущее 2", "Назад в будущее III"], false).as_deref(), Some("Назад в будущее"));
+        assert_eq!(s("x", &["Mission: Impossible", "Mission: Impossible 2"], false).as_deref(), Some("Mission: Impossible"));
+        assert_eq!(s("x", &["Один дома", "Один дома 2"], false).as_deref(), Some("Один дома"));
+        assert_eq!(
+            s("x", &["Пираты Карибского моря: На краю света", "Пираты Карибского моря: На странных берегах"], false).as_deref(),
+            Some("Пираты Карибского моря")
+        );
+        assert_eq!(
+            s("x", &["Star Wars: Episode IV – A New Hope", "Star Wars: Episode V – The Empire Strikes Back"], false).as_deref(),
+            Some("Star Wars")
+        );
+        // The names TMDB gives the same films: the series is named from them just the same.
+        let fetched = ["The Hunger Games", "The Hunger Games: Catching Fire", "The Hunger Games: Mockingjay - Part 1"];
+        assert_eq!(s("", &fetched, false).as_deref(), Some("The Hunger Games"));
+        // Films that only happen to start alike, or do not at all, are no series…
+        assert_eq!(s("x", &["Аватар", "Аватар: Путь воды"], false).as_deref(), Some("Аватар"));
+        assert_eq!(s("x", &["Шрек", "Шрек 2", "Шрек Третий", "Шрек навсегда"], false).as_deref(), Some("Шрек"));
+        assert_eq!(s("x", &["Человек из стали", "Человек из Ла-Манчи"], false), None);
+        assert_eq!(s("x", &["Человек из стали", "Человек из Ла-Манчи", "Человек дождя"], false), None);
+        assert_eq!(s("x", &["Шрек Третий", "Шрек навсегда"], false), None, "two films, and neither says what the series is");
+        assert_eq!(s("x", &["Die Hard", "Die Hard 2", "Die Hard: With a Vengeance", "Live Free or Die Hard"], false), None);
+        assert_eq!(s("Ghibli", &["Princess Mononoke", "Porco Rosso"], false), None);
+        assert_eq!(s("x", &["Мой сосед Тоторо", "Мой любимый марсианин"], false), None);
+        assert_eq!(s("x", &["The Matrix", "The Godfather"], false), None);
+        assert_eq!(s("x", &["Heat"], false), None);
+        // …unless someone numbered them: then the folder says what they are.
+        assert_eq!(s("Советские комедии", &["Бриллиантовая рука", "Кавказская пленница"], true).as_deref(), Some("Советские комедии"));
+        assert_eq!(s("Ghibli", &["Princess Mononoke", "Porco Rosso"], true).as_deref(), Some("Ghibli"));
+    }
+
+    #[test]
+    fn a_title_given_in_two_alphabets() {
+        let both = |raw: &str| {
+            let p = parse_movie_name(raw);
+            (p.title, p.alt, p.year)
+        };
+        assert_eq!(
+            both("Побег из Шоушенка (The Shawshank Redemption) 1994 BDRip"),
+            ("Побег из Шоушенка".into(), Some("The Shawshank Redemption".into()), Some(1994))
+        );
+        assert_eq!(both("Брат - Brother (1997)"), ("Брат".into(), Some("Brother".into()), Some(1997)));
+        assert_eq!(both("Человек-паук - Spider-Man (2002)"), ("Человек-паук".into(), Some("Spider-Man".into()), Some(2002)));
+        assert_eq!(both("Amélie (Амели) 2001"), ("Amélie".into(), Some("Амели".into()), Some(2001)));
+        assert_eq!(both("Оно (It) 2017"), ("Оно".into(), Some("It".into()), Some(2017)));
+        assert_eq!(both("千と千尋の神隠し (Spirited Away) (2001)"), ("千と千尋の神隠し".into(), Some("Spirited Away".into()), Some(2001)));
+        // One title with a dash or brackets in it, in one alphabet: left whole.
+        assert_eq!(both("Миссия невыполнима - Протокол Фантом (2011)"), ("Миссия невыполнима - Протокол Фантом".into(), None, Some(2011)));
+        assert_eq!(both("Birdman (or The Unexpected Virtue of Ignorance) 2014").1, None);
+        assert_eq!(both("Мстители (Финал) 2019").1, None);
+        // Words about the file are not a second title.
+        assert_eq!(both("Матрица (HD) 1999"), ("Матрица (HD)".into(), None, Some(1999)));
+        // The cut in brackets is the cut.
+        let p = parse_movie_name("Blade Runner (Final Cut) 1982");
+        assert_eq!((p.title.as_str(), p.edition.as_deref(), p.alt), ("Blade Runner", Some("Final Cut"), None));
+        let p = parse_movie_name("Терминатор 2 (Director's Cut) 1991");
+        assert_eq!((p.title.as_str(), p.edition.as_deref(), p.alt), ("Терминатор 2", Some("Director's Cut"), None));
     }
 
     #[test]
@@ -590,6 +1003,23 @@ mod tests {
         assert_eq!(ep("Show 1x07 Name"), (Some("Show".into()), Some(1), 7, None, Some("Name".into())));
         assert_eq!(ep("S03E10"), (None, Some(3), 10, None, None));
         assert_eq!(ep("Сериал 2 сезон 5 серия"), (Some("Сериал".into()), Some(2), 5, None, None));
+        assert_eq!(ep("Во все тяжкие - 1 сезон 1 серия"), (Some("Во все тяжкие".into()), Some(1), 1, None, None));
+        assert_eq!(ep("Кухня. Сезон 2. Серия 5"), (Some("Кухня".into()), Some(2), 5, None, None));
+        assert_eq!(ep("Кухня. Сезон 2. Серия 5. Новый шеф"), (Some("Кухня".into()), Some(2), 5, None, Some("Новый шеф".into())));
+        assert_eq!(
+            ep("Чернобыль s01e03 Да разверзнется земля"),
+            (Some("Чернобыль".into()), Some(1), 3, None, Some("Да разверзнется земля".into()))
+        );
+        assert_eq!(ep("СЕЗОН 3 СЕРИЯ 12"), (None, Some(3), 12, None, None));
+        assert_eq!(ep("Слуга народу 1 сезон 4 серія"), (Some("Слуга народу".into()), Some(1), 4, None, None));
+        assert_eq!(ep("3-я серия"), (None, None, 3, None, None));
+        assert_eq!(ep("Серия 8"), (None, None, 8, None, None));
+        assert_eq!(ep("Выпуск 15"), (None, None, 15, None, None));
+        assert_eq!(ep("01. Скамейка"), (None, None, 1, None, Some("Скамейка".into())));
+        // Outside a show's folder only a name that gives season and episode counts.
+        assert!(parse_episode("Кухня. Сезон 2. Серия 5", false).is_some());
+        assert!(parse_episode("Серия 8", false).is_none());
+        assert!(parse_episode("Девятый сезон охоты (2020)", true).is_none());
         assert_eq!(ep("Episode 12 - Finale"), (None, None, 12, None, Some("Finale".into())));
         assert_eq!(ep("04 - Pilot"), (None, None, 4, None, Some("Pilot".into())));
         assert_eq!(ep("7 серия"), (None, None, 7, None, None));
@@ -605,11 +1035,23 @@ mod tests {
         assert_eq!(parse_season_dir("S1"), Some(1));
         assert_eq!(parse_season_dir("Сезон 3"), Some(3));
         assert_eq!(parse_season_dir("2 сезон"), Some(2));
+        assert_eq!(parse_season_dir("1-й сезон"), Some(1));
+        assert_eq!(parse_season_dir("3ий Сезон"), Some(3));
+        assert_eq!(parse_season_dir("Сезон 1 (2008)"), Some(1));
+        assert_eq!(parse_season_dir("Спецвыпуски"), Some(0));
+        assert_eq!(parse_season_dir("Сезонные работы"), None);
         assert_eq!(parse_season_dir("Specials"), Some(0));
         assert_eq!(parse_season_dir("Scrubs"), None);
         assert_eq!(extra_type_for_dir("Behind The Scenes"), Some("behindthescenes"));
         assert_eq!(extra_type_for_dir("Trailers"), Some("trailer"));
         assert_eq!(extra_type_for_dir("Season 1"), None);
+        assert_eq!(extra_type_for_dir("Трейлеры"), Some("trailer"));
+        assert_eq!(extra_type_for_dir("Удалённые сцены"), Some("deleted"));
+        assert_eq!(extra_type_for_dir("Бонусы"), Some("other"));
+        assert_eq!(music_type_for_dir("Саундтрек"), Some("soundtrack"));
+        assert!(is_subs_dir("Субтитры") && is_subs_dir("Subs") && is_subs_dir("Rus Sub") && is_subs_dir("ENG Subs"));
+        assert!(!is_subs_dir("Submarine") && !is_subs_dir("Das Boot"));
+        assert!(is_sample_dir("Sample") && is_sample_dir("сэмпл") && !is_sample_dir("Sample People"));
         assert_eq!(music_type_for_dir("Theme-Music"), Some("theme"));
         assert_eq!(music_type_for_dir("OST"), Some("soundtrack"));
         assert_eq!(music_type_for_dir("Trailers"), None);

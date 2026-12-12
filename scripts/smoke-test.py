@@ -4,7 +4,8 @@ a temporary data folder and checks scanning, artwork, music, playback
 negotiation, HLS transcoding, subtitles, editing, plugins, request guards,
 access control (home and outside connections, accounts, sign-in) and update
 bundles through the public API. A second server, pointed at local stand-ins
-for TMDB, the theme database and yt-dlp, checks pulling extras and music.
+for TMDB, the theme database and yt-dlp, checks pulling extras and music,
+names in Cyrillic, and fetching details in the language a title is named in.
 
     python3 scripts/smoke-test.py [--binary target/debug/kinoteka] [--media DIR] [--keep]
 
@@ -25,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = {"containers": ["mp4", "webm"], "video": ["h264", "vp8", "vp9"], "audio": ["aac", "mp3", "opus", "vorbis"]}
@@ -57,23 +59,183 @@ VIDEOS = {"id": 603, "results": [
 ]}
 
 
+# What the stand-in TMDB knows, in Russian and in English. Like the real one it
+# finds a title by its name in any language, answers in the language asked
+# for, and leaves empty what nobody has written in that language.
+CATALOG = {
+    ("movie", 1022789): {
+        "names": ["головоломка 2", "inside out 2"], "date": "2024-06-11", "original": "Inside Out 2", "imdb": "tt22022452",
+        "ru": {"title": "Головоломка 2", "overview": "Райли исполняется тринадцать, и в её голове появляются новые эмоции.",
+               "tagline": "Освободи место для новых эмоций", "genres": ["мультфильм", "комедия"], "collection": "Головоломка (Коллекция)"},
+        "en": {"title": "Inside Out 2", "overview": "Riley turns thirteen, and new emotions move in.",
+               "tagline": "Make room for new emotions.", "genres": ["Animation", "Comedy"], "collection": "Inside Out Collection"},
+    },
+    ("movie", 278): {
+        "names": ["побег из шоушенка", "the shawshank redemption"], "date": "1994-09-23", "original": "The Shawshank Redemption", "imdb": "tt0111161",
+        # Nobody wrote the Russian description: it comes back empty, not in English.
+        "ru": {"title": "Побег из Шоушенка", "overview": "", "tagline": "", "genres": ["драма", "криминал"]},
+        "en": {"title": "The Shawshank Redemption", "overview": "A banker is sent to Shawshank prison.", "tagline": "Fear can hold you prisoner.", "genres": ["Drama", "Crime"]},
+    },
+    ("movie", 39420): {
+        "names": ["ёлки"], "date": "2010-12-16", "original": "Ёлки", "imdb": "tt1782568",
+        "ru": {"title": "Ёлки", "overview": "Новогодняя история.", "tagline": "", "genres": ["комедия"]},
+        "en": {"title": "Six Degrees of Celebration", "overview": "A New Year's story.", "tagline": "", "genres": ["Comedy"]},
+    },
+    # A series, spelled the way TMDB does and not the way the files are named: colons, and "Часть II" for "Часть 2".
+    ("movie", 70160): {
+        "names": ["голодные игры", "the hunger games"], "date": "2012-03-12", "original": "The Hunger Games", "imdb": "tt1392170",
+        "ru": {"title": "Голодные игры", "overview": "Китнисс вызывается добровольцем.", "tagline": "", "genres": ["фантастика"], "collection": "Голодные игры (Коллекция)"},
+        "en": {"title": "The Hunger Games", "overview": "Katniss volunteers.", "tagline": "", "genres": ["Science Fiction"], "collection": "The Hunger Games Collection"},
+    },
+    ("movie", 101299): {
+        "names": ["голодные игры: и вспыхнет пламя", "the hunger games: catching fire"], "date": "2013-11-15", "original": "The Hunger Games: Catching Fire", "imdb": "tt1951264",
+        "ru": {"title": "Голодные игры: И вспыхнет пламя", "overview": "Вторые игры.", "tagline": "", "genres": ["фантастика"], "collection": "Голодные игры (Коллекция)"},
+        "en": {"title": "The Hunger Games: Catching Fire", "overview": "The second games.", "tagline": "", "genres": ["Science Fiction"], "collection": "The Hunger Games Collection"},
+    },
+    ("movie", 131631): {
+        "names": ["голодные игры: сойка-пересмешница. часть i", "the hunger games: mockingjay - part 1"], "date": "2014-11-19", "original": "The Hunger Games: Mockingjay - Part 1", "imdb": "tt1951265",
+        "ru": {"title": "Голодные игры: Сойка-пересмешница. Часть I", "overview": "Восстание.", "tagline": "", "genres": ["фантастика"], "collection": "Голодные игры (Коллекция)"},
+        "en": {"title": "The Hunger Games: Mockingjay - Part 1", "overview": "The uprising.", "tagline": "", "genres": ["Science Fiction"], "collection": "The Hunger Games Collection"},
+    },
+    ("movie", 131634): {
+        "names": ["голодные игры: сойка-пересмешница. часть ii", "the hunger games: mockingjay - part 2"], "date": "2015-11-18", "original": "The Hunger Games: Mockingjay - Part 2", "imdb": "tt1951266",
+        "ru": {"title": "Голодные игры: Сойка-пересмешница. Часть II", "overview": "Финал.", "tagline": "", "genres": ["фантастика"], "collection": "Голодные игры (Коллекция)"},
+        "en": {"title": "The Hunger Games: Mockingjay - Part 2", "overview": "The end.", "tagline": "", "genres": ["Science Fiction"], "collection": "The Hunger Games Collection"},
+    },
+    ("movie", 128): {
+        "names": ["принцесса мононоке", "princess mononoke"], "date": "1997-07-12", "original": "もののけ姫", "imdb": "tt0119698",
+        "ru": {"title": "Принцесса Мононоке", "overview": "Проклятие принца Аситаки.", "tagline": "", "genres": ["мультфильм"]},
+        "en": {"title": "Princess Mononoke", "overview": "Ashitaka's curse.", "tagline": "", "genres": ["Animation"]},
+    },
+    ("movie", 150540): {
+        "names": ["головоломка", "inside out"], "date": "2015-06-17", "original": "Inside Out", "imdb": "tt2096673",
+        "ru": {"title": "Головоломка", "overview": "Эмоции Райли.", "tagline": "", "genres": ["мультфильм"], "collection": "Головоломка (Коллекция)"},
+        "en": {"title": "Inside Out", "overview": "Riley's emotions.", "tagline": "", "genres": ["Animation"], "collection": "Inside Out Collection"},
+    },
+    ("movie", 949): {
+        "names": ["heat", "схватка"], "date": "1995-12-15", "original": "Heat", "imdb": "tt0113277",
+        "ru": {"title": "Схватка", "overview": "Полицейский и вор.", "tagline": "", "genres": ["криминал"]},
+        "en": {"title": "Heat", "overview": "A detective and a thief.", "tagline": "", "genres": ["Crime"]},
+    },
+    # Two films of one name: without a year on the file nobody can say which is meant.
+    ("movie", 346364): {
+        "names": ["оно", "it"], "date": "2017-09-06", "original": "It", "imdb": "tt1396484",
+        "ru": {"title": "Оно", "overview": "Клоун.", "tagline": "", "genres": ["ужасы"]}, "en": {"title": "It", "overview": "A clown.", "tagline": "", "genres": ["Horror"]},
+    },
+    ("movie", 8467): {
+        "names": ["оно", "it"], "date": "1990-11-18", "original": "It", "imdb": "tt0099864",
+        "ru": {"title": "Оно", "overview": "Тот же клоун.", "tagline": "", "genres": ["ужасы"]}, "en": {"title": "It", "overview": "The same clown.", "tagline": "", "genres": ["Horror"]},
+    },
+    ("tv", 1396): {
+        "names": ["во все тяжкие", "breaking bad"], "date": "2008-01-20", "original": "Breaking Bad", "imdb": "tt0903747",
+        "ru": {"title": "Во все тяжкие", "overview": "Учитель химии узнаёт, что болен.", "tagline": "", "genres": ["драма"]},
+        "en": {"title": "Breaking Bad", "overview": "A chemistry teacher learns he is ill.", "tagline": "", "genres": ["Drama"]},
+        "seasons": {1: {
+            # Only the first episode has been named and described in Russian; the rest carry the name TMDB makes up.
+            "ru": {"name": "Сезон 1", "overview": "", "episodes": [(1, "Пилот", "Уолтер узнаёт диагноз."), (2, "Эпизод 2", ""), (3, "Эпизод 3", "")]},
+            "en": {"name": "Season 1", "overview": "The first season.",
+                   "episodes": [(1, "Pilot", "Walter learns."), (2, "Cat's in the Bag...", "They clean up."), (3, "...And the Bag's in the River", "A decision.")]},
+        }},
+    },
+}
+# What TMDB lists for some other films (id, kind, name), and the films the theme database has a song for.
+# A key with "gone" in it is a video that was taken down: the stand-in downloader fails on it.
+MORE_VIDEOS = {
+    70160: [("hg1TrailerA", "Trailer", "Official Trailer"), ("hg1FeaturAA", "Featurette", "The world of Panem"), ("goneBBBBBBB", "Clip", "A clip that is gone")],
+    101299: [("hg2TrailerA", "Trailer", "Official Trailer")],
+    131634: [("hg4TrailerA", "Trailer", "Final Trailer"), ("hg4ClipAAAA", "Clip", "The square")],
+    949: [("heatTrailer", "Trailer", "Trailer")],
+    346364: [("itTrailerAA", "Trailer", "Trailer")],
+}
+THEMES = {603: "themeAAAAAA", 70160: "hg1ThemeAAA"}
+# Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
+VIDEOS_RU = [
+    {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
+    {"site": "YouTube", "key": "ruTrailerAA", "type": "Trailer", "name": "Дублированный трейлер", "official": False, "size": 1080, "iso_639_1": "ru"},
+]
+
+
+def tmdb_answer(path, query):
+    """The stand-in's answer to a TMDB request for something in CATALOG, or None."""
+    one = lambda name, default="": query.get(name, [default])[0]
+    lang = "ru" if one("language", "en-US").startswith("ru") else "en"
+    parts = path.split("/")[2:]
+
+    def brief(kind, ident, t, lang):
+        title, date = ("title", "release_date") if kind == "movie" else ("name", "first_air_date")
+        return {"id": ident, title: t[lang]["title"], "original_" + title: t["original"], date: t["date"], "overview": t[lang]["overview"],
+                "vote_average": 7.6, "poster_path": f"/poster-{lang}.jpg"}
+
+    if parts[0] == "search" and len(parts) == 2:
+        # Like TMDB, it does not mind punctuation and finds every title that begins with the words asked for,
+        # but it does not know that "2" and "II" are one number, or what a "02." in front of a name is.
+        plain = lambda text: " ".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
+        text, year = plain(one("query")), one("year") or one("first_air_date_year")
+        fits = lambda name: plain(name) == text or plain(name).startswith(text + " ")
+        return {"results": [brief(kind, ident, t, lang) for (kind, ident), t in CATALOG.items()
+                            if kind == parts[1] and text and any(fits(n) for n in t["names"]) and (not year or year == t["date"][:4])]}
+    if len(parts) < 2 or not parts[1].isdigit() or (parts[0], int(parts[1])) not in CATALOG:
+        return None
+    kind, ident = parts[0], int(parts[1])
+    t = CATALOG[(kind, ident)]
+    if len(parts) == 2:
+        d = brief(kind, ident, t, lang)
+        d.update({
+            "tagline": t[lang]["tagline"], "genres": [{"id": n, "name": g} for n, g in enumerate(t[lang]["genres"])], "backdrop_path": "/backdrop.jpg",
+            "imdb_id": t["imdb"], "external_ids": {"imdb_id": t["imdb"]}, "production_companies": [{"name": "Studio"}], "networks": [{"name": "Network"}],
+            "credits": {"cast": [{"id": 1, "name": "Amy Poehler", "character": "Joy (voice)", "profile_path": None}],
+                        "crew": [{"id": 2, "name": "Kelsey Mann", "job": "Director"}]},
+            "images": {"backdrops": [], "logos": [{"iso_639_1": "en", "file_path": "/logo-en.png"}, {"iso_639_1": "ru", "file_path": "/logo-ru.png"}]},
+            "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]},
+            # A set has one id in every language, and a name in each.
+            "belongs_to_collection": {"id": zlib.crc32(t["en"]["collection"].encode()), "name": t[lang]["collection"]} if "collection" in t[lang] else None,
+        })
+        if "translations" in one("append_to_response"):
+            name = "title" if kind == "movie" else "name"
+            d["translations"] = {"translations": [
+                {"iso_639_1": code, "iso_3166_1": region, "data": {name: t[code]["title"], "overview": t[code]["overview"], "tagline": t[code]["tagline"]}}
+                for code, region in (("ru", "RU"), ("en", "US"))]}
+        return d
+    if parts[2] == "videos":
+        wanted = one("include_video_language", "en").split(",")
+        more = [{"site": "YouTube", "key": key, "type": kind_, "name": name, "official": True, "size": 1080, "iso_639_1": "en"}
+                for key, kind_, name in MORE_VIDEOS.get(ident, [])]
+        return {"id": ident, "results": [v for v in (VIDEOS_RU if ident == 1022789 else more) if v["iso_639_1"] in wanted]}
+    if parts[2] == "season" and len(parts) == 4 and int(parts[3]) in t.get("seasons", {}):
+        season = t["seasons"][int(parts[3])][lang]
+        return {"season_number": int(parts[3]), "name": season["name"], "overview": season["overview"], "air_date": t["date"], "poster_path": None,
+                "episodes": [{"episode_number": n, "name": name, "overview": text, "air_date": t["date"], "vote_average": 8.0} for n, name, text in season["episodes"]]}
+    return None
+
+
 class StandIn(http.server.BaseHTTPRequestHandler):
-    """Answers like TMDB (/3/…) and like the theme database (/themes/…)."""
+    """Answers like TMDB (/3/… and its pictures under /t/p/) and like the theme database (/themes/…)."""
     seen = []
     # (path with query, Authorization header) of every request, to see which key was sent and how.
     asked = []
+    # What every picture is: one small JPEG, made when the test starts.
+    picture = b""
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         StandIn.seen.append(self.path)
         StandIn.asked.append((self.path, self.headers.get("Authorization")))
+        if url.path.startswith("/t/p/") and StandIn.picture:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(StandIn.picture)))
+            self.end_headers()
+            self.wfile.write(StandIn.picture)
+            return
         body, code = {"status_message": "not found"}, 404
+        known = tmdb_answer(url.path, urllib.parse.parse_qs(url.query)) if url.path.startswith("/3/") else None
         if url.path == "/3/movie/603/videos":
             body, code = VIDEOS, 200
-        elif url.path == "/3/search/movie":
-            body, code = {"results": []}, 200
-        elif url.path == "/themes/movies/themoviedb/603.json":
-            body, code = {"id": 603, "title": "The Matrix", "youtube_theme_url": "https://www.youtube.com/watch?v=themeAAAAAA"}, 200
+        elif known is not None:
+            body, code = known, 200
+        elif url.path.startswith("/themes/movies/themoviedb/") and url.path[26:-5].isdigit() and int(url.path[26:-5]) in THEMES:
+            ident = int(url.path[26:-5])
+            body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + THEMES[ident]}, 200
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -174,7 +336,9 @@ def main():
         check("a new server asks to be set up", get("/auth/me").get("setup_needed") is True and fresh.get("needed") is True, str(fresh)[:200])
         check("the wizard is told what it needs",
               [k["kind"] for k in fresh["kinds"]] == ["movies", "shows", "photos", "homevideos"] and isinstance(fresh["suggestions"], list)
-              and fresh["tmdb"] == {"own_key": False, "builtin_key": False, "language": "en-US", "offline": True}
+              and {k: fresh["tmdb"][k] for k in ("own_key", "builtin_key", "language", "auto", "offline")}
+              == {"own_key": False, "builtin_key": False, "language": "auto", "auto": False, "offline": True}
+              and {"tag": "ru-RU", "name": "Russian"} in fresh["tmdb"]["languages"]
               and fresh["access"] == {"outside": "off", "home": "open", "accounts": 0, "min_password": 10}
               and fresh["address"] == f"http://127.0.0.1:{port}" and fresh["runs_as"], str(fresh)[:400])
         r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [os.path.join(tmp, "no-such-folder")]})
@@ -297,6 +461,56 @@ def main():
         r = call("POST", "/update/check")
         check("offline mode blocks update checks", "offline" in (r["state"]["error"] or ""))
 
+        print("A folder that goes away (a disk unplugged, a network share offline)")
+
+        def rescan():
+            """Scans the movie library and returns it once that scan is done."""
+            time.sleep(1.05 - (time.time() % 1.0))  # scans are stamped to the second: start in a fresh one
+            asked = int(time.time())
+            call("POST", "/libraries/1/scan")
+            lib = {}
+            for _ in range(300):
+                lib = [l for l in get("/libraries")["libraries"] if l["id"] == 1][0]
+                s = lib["scan"] or {}
+                if not s.get("running") and not s.get("queued") and (s.get("finished_at") or 0) >= asked:
+                    break
+                time.sleep(0.1)
+            return lib
+
+        films, away = os.path.join(media, "movies"), os.path.join(media, "movies.away")
+        os.rename(films, away)
+        os.mkdir(films)  # what an unmounted share looks like: the folder is there, with nothing in it
+        lib = rescan()
+        note = (lib["scan"] or {}).get("error") or ""
+        check("an empty folder is not taken for deleted films", lib["item_count"] == 5 and "is empty" in note and "kept" in note, f'{lib["item_count"]} {note}')
+        os.rmdir(films)
+        lib = rescan()
+        check("neither is a folder that is not there", lib["item_count"] == 5 and "Folder not found" in ((lib["scan"] or {}).get("error") or ""), str(lib["scan"]))
+        kept = get(f"/items/{matrix['id']}")
+        check("what was known about the films is still there", kept.get("title") == "The Matrix" and len(kept["files"]) >= 1 and kept["images"].get("poster"), str(kept)[:200])
+        os.rename(away, films)
+        lib = rescan()
+        check("when the folder is back, so is everything, with no complaint", lib["item_count"] == 5 and not (lib["scan"] or {}).get("error"), str(lib["scan"]))
+        if os.geteuid() != 0:
+            locked = os.path.join(films, "The Matrix (1999)")
+            os.chmod(locked, 0)
+            lib = rescan()
+            note = (lib["scan"] or {}).get("error") or ""
+            os.chmod(locked, 0o755)
+            check("a folder that cannot be read is not taken for deleted films", lib["item_count"] == 5 and "could not be read" in note and "Nothing from that folder was removed" in note,
+                  f'{lib["item_count"]} {note}')
+            lib = rescan()
+            check("…and the complaint goes when it can be read again", lib["item_count"] == 5 and not (lib["scan"] or {}).get("error"), str(lib["scan"]))
+        else:
+            print("  skip  the unreadable-folder check (root can read everything)")
+        extra = os.path.join(films, "Extra Film (2010)")
+        os.mkdir(extra)
+        shutil.copy(os.path.join(films, "Big Buck Bunny (2008)", "Big Buck Bunny (2008).mp4"), os.path.join(extra, "Extra Film (2010).mp4"))
+        added = rescan()["item_count"]
+        shutil.rmtree(extra)
+        lib = rescan()
+        check("films that are really deleted still leave the library", (added, lib["item_count"]) == (6, 5) and not (lib["scan"] or {}).get("error"), f'{added} {lib["item_count"]}')
+
         print("Access: home, outside and sign-in")
         outside = {"Via": "1.1 some-proxy"}  # anything that came through an unlisted proxy counts as outside
         me = get("/auth/me")
@@ -387,6 +601,28 @@ def main():
         check("…while existing sessions keep working", call("PUT", "/access", {"home": "open", "outside": "off"}, headers=owner).get("ok") is True)
         check("turning outside access off shuts out even signed-in sessions", call("GET", "/home", headers=owner).get("http_error") == 403 and get("/home").get("http_error") is None)
 
+        print("Right after a start")
+        server.terminate()
+        server.wait(timeout=10)
+        # An ffmpeg whose first answer takes two seconds, as on a cold or busy machine.
+        slow = os.path.join(tmp, "slow-ffmpeg")
+        with open(slow, "w") as f:
+            f.write('#!/bin/sh\ncase "$1" in -version) sleep 2 ;; esac\nexec ffmpeg "$@"\n')
+        os.chmod(slow, 0o755)
+        server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline", "--ffmpeg", slow], stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            try:
+                if get("/ping").get("product") == "kinoteka":
+                    break
+            except Exception:
+                time.sleep(0.1)
+        t = time.time()
+        p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB})
+        waited = time.time() - t
+        check("a film asked for while ffmpeg is still being looked at waits for the answer, and plays", p.get("method") == "hls" and waited > 0.5, f"{str(p)[:160]} after {waited:.1f}s")
+        if p.get("session"):
+            call("DELETE", f"/hls/{p['session']}")
+
         print("Pulling extras and music (second server, local stand-ins)")
         server.terminate()
         server.wait(timeout=10)
@@ -476,6 +712,586 @@ def main():
         check("library files cannot be removed through the API", r.get("http_error") == 400 and os.path.isfile(d["files"][0]["path"]), str(r)[:160])
         r = call("DELETE", f"/files/{new_trailer['id']}", headers=home)
         check("a pulled file can be removed again", r.get("ok") is True and not os.path.exists(new_trailer["path"]), str(r)[:160])
+
+        print("Names in Cyrillic, and the language of details (second server)")
+        cyr = os.path.join(tmp, "cyrillic")
+        clip = os.path.join(tmp, "clip.mkv")
+        ff = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        subprocess.run(ff + ["-f", "lavfi", "-t", "2", "-i", "testsrc2=size=160x90:rate=12", "-f", "lavfi", "-t", "2", "-i", "sine=frequency=440",
+                             "-f", "lavfi", "-t", "2", "-i", "sine=frequency=660", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264",
+                             "-preset", "ultrafast", "-c:a", "aac", "-metadata:s:a:0", "language=rus", "-metadata:s:a:0", "title=Дубляж",
+                             "-metadata:s:a:1", "language=eng", clip], check=True)
+        picture = os.path.join(tmp, "picture.jpg")
+        subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=teal:s=200x300", "-frames:v", "1", picture], check=True)
+        StandIn.picture = open(picture, "rb").read()
+
+        def place(rel):
+            path = os.path.join(cyr, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(clip, path)
+            return path
+
+        import unicodedata
+        inside_out = place("movies/Головоломка 2_2024_BDRip-AVC.mkv")
+        for rel in ["movies/Побег из Шоушенка (The Shawshank Redemption) 1994 BDRip.mkv", "movies/Ёлки (2010).mkv", "movies/Яма (1990).mkv",
+                    "movies/Иван Васильевич меняет профессию 1973г HDRip.mkv", "movies/Брат 2 (2000)/Брат 2.mkv",
+                    # The way macOS stores this name: "ё" and "й" as a letter and a mark each.
+                    "movies/" + unicodedata.normalize("NFD", "Тёмный рыцарь (2008).mkv"),
+                    "shows/Во все тяжкие/Сезон 1/Во все тяжкие - 1 сезон 1 серия.mkv", "shows/Во все тяжкие/Сезон 1/02 серия.mkv",
+                    "shows/Во все тяжкие/Сезон 1/3-я серия.mkv", "shows/Чернобыль. Сезон 1. Серия 2.mkv"]:
+            place(rel)
+        speech = ("1\n00:00:00,200 --> 00:00:01,000\nВы гангстеры? Нет, мы русские.\n\n2\n00:00:01,100 --> 00:00:01,900\n"
+                  "В чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n")
+        with open(os.path.join(cyr, "movies/Брат 2 (2000)/Брат 2.srt"), "wb") as f:
+            f.write(speech.encode("cp1251"))   # no language in its name, and in the encoding older files use
+        os.makedirs(os.path.join(cyr, "movies/Брат 2 (2000)/Субтитры"))
+        with open(os.path.join(cyr, "movies/Брат 2 (2000)/Субтитры/Брат 2.eng.srt"), "w") as f:
+            f.write("1\n00:00:00,200 --> 00:00:01,000\nAre you gangsters?\n")
+        # A name in Windows-1251 bytes, as an old FTP client would have left it. Some file systems refuse such names.
+        try:
+            with open(os.fsencode(os.path.join(cyr, "movies")) + b"/" + "Старый фильм (1985).mkv".encode("cp1251"), "wb") as f:
+                f.write(open(clip, "rb").read())
+            odd_name = True
+        except OSError:
+            odd_name = False
+        for name, kind in [("Фильмы", "movies"), ("Сериалы", "shows")]:
+            call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(cyr, kind)]}, headers=home)
+        for _ in range(600):
+            libs = call("GET", "/libraries", headers=home)["libraries"]
+            if all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
+                break
+            time.sleep(0.2)
+        lib = {l["name"]: l for l in libs}
+        films = call("GET", f"/items?kind=movie&library={lib['Фильмы']['id']}&limit=100", headers=home)["items"]
+        film = {m["title"]: m["id"] for m in films}
+        check("names in Cyrillic are read, and stand in the order of their alphabet (Ё with Е, not after Я)",
+              [(m["title"], m["year"]) for m in films] == [("Брат 2", 2000), ("Головоломка 2", 2024), ("Ёлки", 2010), ("Иван Васильевич меняет профессию", 1973),
+                                                           ("Побег из Шоушенка", 1994), ("Тёмный рыцарь", 2008), ("Яма", 1990)],
+              str([(m["title"], m["year"]) for m in films]))
+        shawshank = call("GET", f"/items/{film.get('Побег из Шоушенка', 0)}", headers=home)
+        check("a name that gives the title in two alphabets keeps the second as the original title", shawshank.get("original_title") == "The Shawshank Redemption",
+              str(shawshank.get("original_title")))
+        found = {q: [i["title"] for i in call("GET", "/items?kind=movie&q=" + urllib.parse.quote(q), headers=home)["items"]]
+                 for q in ["темный рыцарь", "ТЁМНЫЙ", "елки", "shawshank", "головоломка"]}
+        check("search finds them however the letters are typed or stored",
+              found == {"темный рыцарь": ["Тёмный рыцарь"], "ТЁМНЫЙ": ["Тёмный рыцарь"], "елки": ["Ёлки"], "shawshank": ["Побег из Шоушенка"],
+                        "головоломка": ["Головоломка 2"]}, str(found))
+        note = (lib["Фильмы"].get("scan") or {}).get("error") or ""
+        check("a name that is not UTF-8 is left out, and the library says so", not odd_name or ("not written in UTF-8" in note and "1 file or folder" in note), note)
+        brat = call("GET", f"/items/{film.get('Брат 2', 0)}", headers=home)
+        bfile = (brat.get("files") or [{}])[0]
+        labels = [x["label"] for x in bfile.get("subtitles", [])]
+        vtt = call("GET", f"/files/{bfile.get('id', 0)}/subtitles/s0.vtt", headers=home, raw=True)
+        check("subtitles: the language is told from the text when the name has none, the Субтитры folder is found, Windows-1251 is read",
+              labels == ["Russian", "English"] and vtt[0] == 200 and "мы русские" in vtt[2].decode("utf-8", "replace"), str(labels) + str(vtt[0]))
+        check("audio tracks carry the languages the file names", [a["label"] for a in bfile.get("audio", [])] == ["Russian — Дубляж (AAC Mono)", "English (AAC Mono)"],
+              str(bfile.get("audio")))
+        gfile = call("GET", f"/items/{film.get('Головоломка 2', 0)}", headers=home)["files"][0]
+        part = call("GET", f"/files/{gfile['id']}/stream", headers={**home, "Range": "bytes=0-99"}, raw=True)
+        check("a file with a Cyrillic name is served", part[0] == 206 and part[2] == open(inside_out, "rb").read(100), str(part[0]))
+        eps = {}
+        for show in call("GET", f"/items?kind=show&library={lib['Сериалы']['id']}", headers=home)["items"]:
+            eps[show["title"]] = sorted((e["season"], e["index"])
+                                        for e in call("GET", f"/items?root={show['id']}&kind=episode&limit=100", headers=home)["items"])
+        check("seasons and episodes named in Russian are read, in a show's folder and loose", eps == {"Во все тяжкие": [(1, 1), (1, 2), (1, 3)], "Чернобыль": [(1, 2)]}, str(eps))
+
+        def asked_for(prefix):
+            """The query of the last request the stand-in got for a path."""
+            for path, _ in reversed(StandIn.asked):
+                url = urllib.parse.urlparse(path)
+                if url.path == prefix:
+                    return {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            return {}
+
+        settings2 = call("GET", "/settings", headers=home)
+        check("the language of details starts on automatic, and nothing is fetched unasked",
+              settings2.get("tmdb.language") == "auto" and settings2.get("fetch.auto") is False and {"tag": "ru-RU", "name": "Russian"} in settings2.get("tmdb.languages", []),
+              str(settings2.get("tmdb.language")))
+        gid = film.get("Головоломка 2", 0)
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{gid}/fetch/search", headers=home)
+        sent = asked_for("/3/search/movie")
+        first = (r.get("results") or [{}])[0]
+        check("a title named in Cyrillic is looked up in Russian",
+              (sent.get("query"), sent.get("language"), sent.get("year")) == ("Головоломка 2", "ru-RU", "2024")
+              and (r.get("language"), r.get("language_name"), r.get("language_auto")) == ("ru-RU", "Russian", True)
+              and (first.get("title"), first.get("original_title"), first.get("tmdb_id")) == ("Головоломка 2", "Inside Out 2", 1022789), str(sent) + str(r)[:300])
+        out = call("POST", f"/items/{gid}/fetch", {"tmdb_id": 1022789}, headers=home)
+        sent = asked_for("/3/movie/1022789")
+        d = call("GET", f"/items/{gid}", headers=home)
+        check("…and fetched in Russian: title, description, genres, the Russian logo before the English one",
+              (sent.get("language"), sent.get("include_image_language")) == ("ru-RU", "ru,en,null") and "translations" in sent.get("append_to_response", "")
+              and (out.get("language"), out.get("from_english")) == ("ru-RU", 0)
+              and (d["title"], d["original_title"], d["year"], d["tagline"]) == ("Головоломка 2", "Inside Out 2", 2024, "Освободи место для новых эмоций")
+              and d["overview"].startswith("Райли") and sorted(d["genres"]) == ["Комедия", "Мультфильм"]
+              and d.get("collections") == [] and "Головоломка" not in [c["name"] for c in call("GET", "/collections", headers=home)["collections"]]
+              and any(p.startswith("/t/p/w500/logo-ru.png") for p in StandIn.seen) and not any("logo-en" in p for p in StandIn.seen)
+              and out.get("images", 0) >= 3, str(sent) + str(out) + str({k: d.get(k) for k in ("title", "original_title", "overview", "genres", "collections")}))
+        both = [i["title"] for i in call("GET", "/items?kind=movie&q=inside%20out", headers=home)["items"]]
+        check("…and is found by its original title too", both == ["Головоломка 2"], str(both))
+        listing = call("GET", f"/items/{gid}/pull?refresh=1", headers=home)
+        sent = asked_for("/3/movie/1022789/videos")
+        check("its trailers are asked for in Russian and English, the Russian one first",
+              sent.get("include_video_language") == "ru,en,null" and [v["key"] for v in listing.get("videos", [])] == ["youtube:ruTrailerAA", "youtube:enTrailerAA"],
+              str(sent) + str(listing)[:300])
+        sid = film.get("Побег из Шоушенка", 0)
+        out = call("POST", f"/items/{sid}/fetch", {"tmdb_id": 278}, headers=home)
+        d = call("GET", f"/items/{sid}", headers=home)
+        check("what TMDB lacks in Russian is filled in from English, and nothing else is",
+              out.get("from_english") == 1 and (d["title"], d["overview"], d["tagline"]) == ("Побег из Шоушенка", "A banker is sent to Shawshank prison.", None),
+              str(out) + str((d["title"], d["overview"], d["tagline"])))
+        # A title someone changed by hand is still found by the name its file has.
+        yid = film.get("Ёлки", 0)
+        call("PUT", f"/items/{yid}", {"title": "Новогодняя комедия"}, headers=home)
+        r = call("GET", f"/items/{yid}/fetch/search", headers=home)
+        check("a title is also looked up by the name its file has", r.get("query") == "Ёлки" and [c["tmdb_id"] for c in r.get("results", [])] == [39420], str(r)[:300])
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{mid}/fetch/search", headers=home)
+        check("a title named in Latin letters is looked up in English", asked_for("/3/search/movie").get("language") == "en-US"
+              and (r.get("language"), r.get("language_auto")) == ("en-US", True), str(asked_for("/3/search/movie")) + str(r)[:200])
+        tv = [i for i in call("GET", f"/items?kind=show&library={lib['Сериалы']['id']}", headers=home)["items"] if i["title"] == "Во все тяжкие"][0]["id"]
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{tv}/fetch/search", headers=home)
+        out = call("POST", f"/items/{tv}/fetch", {"tmdb_id": 1396}, headers=home)
+        season_asks = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query)["language"][0] for p, _ in StandIn.asked if p.startswith("/3/tv/1396/season/1")]
+        episodes = sorted(call("GET", f"/items?root={tv}&kind=episode&limit=100", headers=home)["items"], key=lambda e: e["index"])
+        texts = [(e["title"], call("GET", f"/items/{e['id']}", headers=home)["overview"]) for e in episodes]
+        check("a show: episodes TMDB has in Russian stay Russian, the others get their English name and description, with one more request",
+              asked_for("/3/search/tv").get("language") == "ru-RU" and (r.get("results") or [{}])[0].get("title") == "Во все тяжкие"
+              and season_asks == ["ru-RU", "en-US"] and (out.get("episodes"), out.get("from_english")) == (3, 5)
+              and texts == [("Пилот", "Уолтер узнаёт диагноз."), ("Cat's in the Bag...", "They clean up."), ("...And the Bag's in the River", "A decision.")],
+              str(season_asks) + str(out) + str(texts))
+        r = call("PUT", "/settings", {"tmdb.language": "klingon"}, headers=home)
+        check("a language that is not one is refused", r.get("http_error") == 400 and "ru-RU" in r["body"], str(r)[:200])
+        call("PUT", "/settings", {"tmdb.language": "en"}, headers=home)
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{gid}/fetch/search", headers=home)
+        fixed = (call("GET", "/settings", headers=home).get("tmdb.language"), asked_for("/3/search/movie").get("language"), r.get("language_auto"),
+                 (r.get("results") or [{}])[0].get("title"))
+        r = call("GET", f"/items/{gid}/fetch/search?language=ru", headers=home)
+        once = (asked_for("/3/search/movie").get("language"), r.get("language"), r.get("language_auto"), (r.get("results") or [{}])[0].get("title"))
+        r = call("GET", f"/items/{gid}/fetch/search?language=no%26such", headers=home)
+        check("one language can be set for everything, and another asked for one fetch",
+              fixed == ("en-US", "en-US", False, "Inside Out 2") and once == ("ru-RU", "ru-RU", False, "Головоломка 2") and r.get("http_error") == 400,
+              str(fixed) + str(once) + str(r)[:120])
+        call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
+
+        print("Film series, plain names, and fetching on its own (second server)")
+        hunger = ["01. Голодные игры (2012) BDRip 1080p [HEVC] 10 bit.mkv", "02. Голодные игры - И вспыхнет пламя (2013) BDRip 1080p [HEVC] 10 bit.mkv",
+                  "03. Голодные игры - Сойка-пересмешница. Часть 1(2014) BDRip 1080p [HEVC] 10 bit.mkv",
+                  "04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip 1080p [HEVC] 10 bit.mkv"]
+        for rel in ["series/The Hunger Games/" + f for f in hunger] + ["series/Ghibli/Princess Mononoke (1997).mkv", "series/Ghibli/Porco Rosso (1992).mkv", "series/Оно.mkv"]:
+            place(rel)
+        call("POST", "/libraries", {"name": "Серии", "kind": "movies", "paths": [os.path.join(cyr, "series")]}, headers=home)
+
+        def scans_done():
+            for _ in range(600):
+                libs = call("GET", "/libraries", headers=home)["libraries"]
+                if all(l["scanned_at"] and not (l["scan"] or {}).get("running") and not (l["scan"] or {}).get("queued") for l in libs):
+                    return {l["name"]: l for l in libs}
+                time.sleep(0.2)
+            return {}
+
+        def fetch_done():
+            """Waits for a run of the automatic fetch to end, and gives where it stands."""
+            for _ in range(600):
+                f = call("GET", "/fetch", headers=home)
+                if not f["run"]["running"] and f["run"]["finished_at"]:
+                    return f
+                time.sleep(0.2)
+            return call("GET", "/fetch", headers=home)
+
+        series_lib = scans_done()["Серии"]["id"]
+        every = call("GET", f"/items?kind=movie&library={series_lib}&sort=year&order=asc&limit=100", headers=home)
+        check("numbers that keep a series in order are not part of the names",
+              [i["title"] for i in every["items"] if i["year"]] == ["Porco Rosso", "Princess Mononoke", "Голодные игры", "Голодные игры - И вспыхнет пламя",
+                                                                    "Голодные игры - Сойка-пересмешница. Часть 1", "Голодные игры - Сойка-пересмешница. Часть 2"]
+              and every["grouped"] is False, str([i["title"] for i in every["items"]]))
+        cards = call("GET", f"/items?kind=movie&library={series_lib}&group=series&limit=100", headers=home)
+        as_cards = sorted((i["title"], (i.get("series") or {}).get("name"), (i.get("series") or {}).get("count")) for i in cards["items"])
+        check("films numbered in one folder are one series, listed once; films that only share a folder are not",
+              cards["grouped"] is True and cards["total"] == 4
+              and as_cards == [("Porco Rosso", None, None), ("Princess Mononoke", None, None), ("Голодные игры", "Голодные игры", 4), ("Оно", None, None)], str(as_cards))
+        series = [i["series"] for i in cards["items"] if i.get("series")][0]
+        in_order = [i["title"] for i in call("GET", f"/collections/{series['id']}", headers=home)["items"]]
+        check("the series lists its films in the order of their numbers", in_order == ["Голодные игры", "Голодные игры - И вспыхнет пламя",
+              "Голодные игры - Сойка-пересмешница. Часть 1", "Голодные игры - Сойка-пересмешница. Часть 2"], str(in_order))
+        home_row = [r for r in call("GET", "/home", headers=home)["rows"] if r["library"]["id"] == series_lib][0]
+        check("the home row shows the series once too", home_row["grouped"] is True and len(home_row["items"]) == 4
+              and sum(1 for i in home_row["items"] if i.get("series")) == 1, str([(i["title"], i.get("series")) for i in home_row["items"]])[:300])
+        filtered = call("GET", f"/items?kind=movie&library={series_lib}&group=series&q=" + urllib.parse.quote("голодные"), headers=home)
+        check("a search lists the films themselves", filtered["grouped"] is False and filtered["total"] == 4, str(filtered["total"]))
+        part2 = [i for i in every["items"] if i["title"].endswith("Часть 2")][0]
+        still = call("GET", f"/items/{part2['id']}/thumb?w=320", headers=home, raw=True)
+        check("a film without a poster has a still to show, and says which languages it can be heard in",
+              part2["images"]["poster"] is None and part2["images"]["thumb"] and still[0] == 200 and still[1].get("Content-Type") == "image/jpeg"
+              and part2["languages"] == ["ru", "en"], str(part2["images"]) + str(part2["languages"]) + str(still[0]))
+        StandIn.asked.clear()
+        r = call("GET", f"/items/{part2['id']}/fetch/search", headers=home)
+        tried = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query)["query"][0] for p, _ in StandIn.asked if p.startswith("/3/search/movie")]
+        check("Fetch finds a film TMDB spells differently, by trying plainer forms of its name",
+              r.get("query") == "Голодные игры" and [c["tmdb_id"] for c in r.get("results", [])] == [131634]
+              and tried[0] == "Голодные игры - Сойка-пересмешница. Часть 2" and tried[-1] == "Голодные игры", str(r)[:200] + str(tried))
+
+        StandIn.asked.clear()
+        pasted = "02. Голодные игры - И вспыхнет пламя (2013) BDRip 1080p [HEVC] 10 bit"
+        r = call("GET", f"/items/{part2['id']}/fetch/search?q=" + urllib.parse.quote(pasted), headers=home)
+        asked = [(q["query"][0], q.get("year", [""])[0]) for q in (urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/movie"))]
+        check("a name typed or pasted into Fetch is cleaned up the same way: no number, no rip tags, its year used",
+              [c["tmdb_id"] for c in r.get("results", [])] == [101299] and r.get("query") == "Голодные игры - И вспыхнет пламя" and r.get("year") == 2013
+              and asked[0] == (pasted, "") and asked[-1] == ("Голодные игры - И вспыхнет пламя", "2013"), str(r)[:200] + str(asked))
+
+        f = call("GET", "/fetch", headers=home)
+        check("fetching on its own is off until it is switched on", f["auto"] is False and f["possible"] is True and f["waiting"] >= 7 and f["run"]["running"] is False
+              and all(i["tmdb_id"] is None for i in [call("GET", f"/items/{i['id']}", headers=home) for i in every["items"]]), str(f)[:300])
+        # One film gets its language chosen by hand first: Russian, though its file is named in English.
+        mononoke = [i for i in every["items"] if i["title"] == "Princess Mononoke"][0]["id"]
+        call("POST", f"/items/{mononoke}/fetch", {"tmdb_id": 128, "language": "ru"}, headers=home)
+        call("PUT", "/settings", {"fetch.auto": True}, headers=home)
+        f = fetch_done()
+        after = {i["id"]: call("GET", f"/items/{i['id']}", headers=home) for i in every["items"]}
+        titles = sorted(d["title"] for d in after.values())
+        left = sorted((t["title"], t["why"]) for t in f["needs_a_look"] if t["id"] in after)
+        check("switched on, every film it can place is fetched in the language of its name",
+              f["auto"] is True and titles == ["Porco Rosso", "Голодные игры", "Голодные игры: И вспыхнет пламя", "Голодные игры: Сойка-пересмешница. Часть I",
+                                               "Голодные игры: Сойка-пересмешница. Часть II", "Оно", "Принцесса Мононоке"]
+              and after[part2["id"]]["tmdb_id"] == 131634 and after[part2["id"]]["overview"] == "Финал.", str(titles) + str(f["run"]))
+        check("a film it cannot place is left as it is and listed, with the reason",
+              left == [("Porco Rosso", "Nothing on TMDB under this name."), ("Оно", "More than one title on TMDB fits this name.")]
+              and f["run"]["unsure"] >= 2 and f["waiting"] == 0, str(left) + str(f["run"]))
+        every_set = [c["name"] for c in call("GET", "/collections", headers=home)["collections"]]
+        check("the series its folder makes stays one series, not a second one from TMDB",
+              [(c["id"], c["name"]) for c in after[part2["id"]]["collections"]] == [(series["id"], "Голодные игры")]
+              and every_set.count("Голодные игры") == 1 and "Голодные игры (Коллекция)" not in every_set, str(after[part2["id"]]["collections"]) + str(every_set))
+        # A new film appears: the scan that finds it is followed by its details, with nobody pressing anything.
+        place("series/Головоломка (2015).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        fetch_done()
+        new_film = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&q=" + urllib.parse.quote("головоломка"), headers=home)["items"]]
+        new_detail = call("GET", f"/items/{new_film[0]['id']}", headers=home) if new_film else {}
+        for _ in range(100):
+            if new_detail.get("tmdb_id"):
+                break
+            time.sleep(0.2)
+            new_detail = call("GET", f"/items/{new_film[0]['id']}", headers=home) if new_film else {}
+        check("a film added later is fetched after the scan that finds it", (new_detail.get("tmdb_id"), new_detail.get("overview")) == (150540, "Эмоции Райли."), str(new_detail)[:200])
+        sets = {c["name"]: c["count"] for c in call("GET", "/collections", headers=home)["collections"]}
+        check("the set TMDB keeps a film in is a collection once there are two films of it, under its plain name",
+              sets.get("Головоломка") == 2 and [c["name"] for c in new_detail.get("collections", [])] == ["Головоломка"]
+              and not any("Коллекция" in name or name.endswith("Collection") and name != "The Matrix Collection" for name in sets), str(sets))
+        # Another language is chosen: what was fetched is fetched again in it, except where a language was chosen by hand.
+        fetch_done()
+        call("PUT", "/settings", {"tmdb.language": "en"}, headers=home)
+        time.sleep(0.5)
+        f = fetch_done()
+        after = {i: call("GET", f"/items/{i}", headers=home) for i in after}
+        check("choosing another language fetches the titles again in it, but leaves a title whose language was chosen by hand",
+              after[part2["id"]]["title"] == "The Hunger Games: Mockingjay - Part 2" and after[part2["id"]]["overview"] == "The end."
+              and after[mononoke]["title"] == "Принцесса Мононоке", str((after[part2["id"]]["title"], after[mononoke]["title"])) + str(f["run"]))
+        def series_cards():
+            listed = call("GET", f"/items?kind=movie&library={series_lib}&group=series&limit=100", headers=home)["items"]
+            return [(i["series"]["id"], i["series"]["name"], i["series"]["count"], i["title"]) for i in listed if i.get("series")]
+
+        check("the series is then called what TMDB calls it in that language, and is the same series",
+              series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
+              and call("GET", f"/collections/{series['id']}", headers=home)["name"] == "The Hunger Games", str(series_cards()))
+        # A second copy of one of its films lies outside the folder, and is the first title fetched in another language.
+        # TMDB keeps it in the same set, so it stands in the series, which is still free to take the set's name.
+        call("PUT", "/settings", {"fetch.auto": False}, headers=home)
+        copy = place("series/Голодные игры - И вспыхнет пламя 720p (2013).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        loose = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"] if i["title"] == "Голодные игры - И вспыхнет пламя"]
+        call("PUT", "/settings", {"tmdb.language": "ru"}, headers=home)
+        one = call("POST", f"/items/{loose[0]['id']}/fetch/auto", headers=home) if len(loose) == 1 else {}
+        joined = call("GET", f"/items/{loose[0]['id']}", headers=home) if loose else {}
+        check("a copy of a film outside the folder of its series joins that series when it is fetched",
+              one.get("fetched") is True and joined.get("tmdb_id") == 101299 and joined.get("title") == "Голодные игры: И вспыхнет пламя"
+              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "The Hunger Games")], str(one)[:200] + str(joined.get("collections")))
+        # Two copies of one film are shown once: the lists leave the second out, and the film's page has both to play.
+        listed = lambda extra="": {i["id"]: i["title"] for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100{extra}", headers=home)["items"]}
+        second = [i for i, title in listed().items() if title == "The Hunger Games: Catching Fire"]
+        shown = call("GET", f"/items/{second[0]}", headers=home) if len(second) == 1 else {"files": []}
+        check("a second copy of a film is left out of the lists, and is a version on the film's page",
+              loose[0]["id"] not in listed() and len(second) == 1 and loose[0]["id"] in listed("&copies=true")
+              and series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
+              and [f.get("copy_item") for f in shown["files"]] == [None, loose[0]["id"]] and shown.get("copies") == [loose[0]["id"]]
+              and [f.get("copy_item") for f in joined["files"]] == [None] + second, str(listed()) + str(series_cards()) + str([f.get("copy_item") for f in shown["files"]]))
+        call("POST", "/fetch/run", {}, headers=home)
+        fetch_done()
+        in_series = [i["title"] for i in call("GET", f"/collections/{series['id']}", headers=home)["items"]]
+        check("…and the series still takes its name in that language, and shows each of its films once",
+              series_cards() == [(series["id"], "Голодные игры", 4, "Голодные игры")]
+              and in_series == ["Голодные игры", "Голодные игры: И вспыхнет пламя",
+                                "Голодные игры: Сойка-пересмешница. Часть I", "Голодные игры: Сойка-пересмешница. Часть II"]
+              and [c["name"] for c in call("GET", "/collections", headers=home)["collections"]].count("Голодные игры") == 1, str(series_cards()) + str(in_series))
+        # The copy goes again, and everything is as it was: English, fetched on its own.
+        os.remove(copy)
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        call("PUT", "/settings", {"tmdb.language": "en", "fetch.auto": True}, headers=home)
+        time.sleep(0.5)
+        fetch_done()
+        check("without the copy the series is as it was", series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")], str(series_cards()))
+        # Details are wanted in English and a new film is named in Russian. TMDB answers a search with names in the
+        # language asked for, so the film is looked for in the language of its own name, and then fetched in English.
+        StandIn.asked.clear()
+        new_film = place("series/Побег из Шоушенка (1994).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        time.sleep(0.5)
+        fetch_done()
+        found = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"] if i.get("year") == 1994]
+        searched = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/movie")]
+        fetched_as = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query).get("language") for p, _ in StandIn.asked if p.startswith("/3/movie/278?")]
+        check("a film named in Russian is found when details are wanted in English, and fetched in English",
+              len(found) == 1 and found[0]["title"] == "The Shawshank Redemption" and found[0]["fetched"] is True
+              and [(q["query"], q["language"]) for q in searched] == [(["Побег из Шоушенка"], ["ru-RU"])] and fetched_as[:1] == [["en-US"]],
+              str([(i["title"], i["fetched"]) for i in found]) + str(searched) + str(fetched_as))
+        os.remove(new_film)
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        r = call("POST", "/fetch/run", {"again": True}, headers=home)
+        f = fetch_done()
+        check("the unplaced can be tried again, and stay unplaced when nothing changed", r.get("started") is True and f["run"]["unsure"] >= 2 and f["run"]["fetched"] == 0
+              and len([t for t in f["needs_a_look"] if t["id"] in after]) == 2, str(r) + str(f["run"]))
+        # Renamed by hand, the series keeps that name, and a film that joins its folder later still joins it.
+        call("PUT", f"/collections/{series['id']}", {"name": "Сойка"}, headers=home)
+        place("series/The Hunger Games/05. Голодные игры - Баллада о змеях и певчих птицах (2023) BDRip 1080p [HEVC] 10 bit.mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        fifth = {}
+        for _ in range(100):
+            fifth = ([t for t in call("GET", "/fetch", headers=home)["needs_a_look"] if "Баллада" in t["title"]] or [{}])[0]
+            if fifth:
+                break
+            time.sleep(0.2)
+        fetch_done()
+        check("a series renamed by hand keeps its name and its place among the films, and takes in a film its folder gains",
+              series_cards() == [(series["id"], "Сойка", 5, "The Hunger Games")], str(series_cards()))
+        newest_home = [r for r in call("GET", "/home", headers=home)["rows"] if r["library"]["id"] == series_lib][0]["items"][0]
+        newest_grid = call("GET", f"/items?kind=movie&library={series_lib}&group=series&sort=added&order=desc&limit=1", headers=home)["items"][0]
+        check("a series that gains a film comes first among the recently added",
+              (newest_home.get("series") or {}).get("id") == series["id"] and (newest_grid.get("series") or {}).get("id") == series["id"],
+              str((newest_home["title"], newest_home.get("series"), newest_grid["title"], newest_grid.get("series"))))
+        check("a film TMDB has only namesakes of is left alone, and the reason says so",
+              (fifth.get("title"), fifth.get("why"), fifth.get("kind")) == ("Голодные игры - Баллада о змеях и певчих птицах",
+                                                                         "TMDB has titles like this one, but none with the same name and year.", "movie"), str(fifth))
+        # Switched off, nothing is fetched when the language changes: the titles are counted, and fetched when asked.
+        call("PUT", "/settings", {"fetch.auto": False, "tmdb.language": "auto"}, headers=home)
+        f = call("GET", "/fetch", headers=home)
+        still_english = call("GET", f"/items/{part2['id']}", headers=home)["title"]
+        check("with the switch off a change of language only counts the titles it concerns",
+              f["auto"] is False and f["run"]["running"] is False and f["other_language"] >= 4 and f["waiting"] == 0
+              and still_english == "The Hunger Games: Mockingjay - Part 2", str({k: f[k] for k in ("auto", "waiting", "other_language")}) + still_english)
+        r = call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        back = call("GET", f"/items/{part2['id']}", headers=home)["title"]
+        check("…and Fetch now brings them into that language", r.get("started") is True and f["other_language"] == 0 and f["run"]["fetched"] >= 4
+              and back == "Голодные игры: Сойка-пересмешница. Часть II" and series_cards() == [(series["id"], "Сойка", 5, "Голодные игры")], back + str(f["run"]) + str(series_cards()))
+        print("Media for every film: what a fetch also gets (second server)")
+        by_tmdb = {}
+        for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"]:
+            by_tmdb[call("GET", f"/items/{i['id']}", headers=home).get("tmdb_id")] = i["id"]
+        hg1, hg2, hg4 = by_tmdb[70160], by_tmdb[101299], by_tmdb[131634]
+
+        def media_of(item):
+            d = call("GET", f"/items/{item}", headers=home)
+            return sorted(f["origin"] for f in d["extras"] if f.get("origin")), sorted(f["origin"] for f in d["music"] if f.get("origin"))
+
+        def pulls_done(item):
+            jobs = []
+            for _ in range(300):
+                jobs = call("GET", f"/pulls?item={item}", headers=home)["jobs"]
+                if jobs and all(j["state"] not in ("queued", "running") for j in jobs):
+                    break
+                time.sleep(0.2)
+            return jobs
+
+        f = call("GET", "/fetch", headers=home)
+        check("a fetch gets no media unless some is chosen", call("GET", "/settings", headers=home)["fetch.media"] == [] and f["media"]["kinds"] == []
+              and f["media"]["waiting"] == 0 and f["media"]["downloader"] is True and media_of(hg1) == ([], []), str(f["media"]))
+        r = call("PUT", "/settings", {"fetch.media": ["theme", "posters"]}, headers=home)
+        call("PUT", "/settings", {"fetch.media": ["theme", "trailer"]}, headers=home)
+        f = call("GET", "/fetch", headers=home)
+        check("the media a fetch also gets is chosen from trailer, extras and theme", r.get("http_error") == 400
+              and call("GET", "/settings", headers=home)["fetch.media"] == ["trailer", "theme"] and f["media"]["kinds"] == ["trailer", "theme"]
+              and f["media"]["waiting"] >= 6 and f["run"]["running"] is False and media_of(hg1) == ([], []), str(r)[:120] + str(f["media"]))
+        r = call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        run1 = f["run"]
+        check("Fetch all then goes through every title and downloads its trailer and its theme song",
+              r.get("started") is True and run1["phase"] == "media" and run1["media_total"] >= 6 and run1["media_done"] == run1["media_total"]
+              and run1["download_failed"] == 0 and run1["downloaded"] >= 4 and f["media"]["waiting"] == 0
+              and media_of(hg1) == (["youtube:hg1TrailerA"], ["youtube:hg1ThemeAAA"]) and media_of(hg2) == (["youtube:hg2TrailerA"], [])
+              and media_of(hg4) == (["youtube:hg4TrailerA"], []), str(run1) + str(media_of(hg1)) + str(media_of(hg4)))
+        r = call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        check("a second run finds nothing left to do", f["run"]["media_total"] == 0 and f["run"]["downloaded"] == 0, str(f["run"]))
+        # Every extra is asked for as well: the titles are gone through once more, and what is there is not downloaded twice.
+        call("PUT", "/settings", {"fetch.media": ["trailer", "extras", "theme"]}, headers=home)
+        waiting = call("GET", "/fetch", headers=home)["media"]["waiting"]
+        call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        run2 = f["run"]
+        check("with every extra chosen the rest comes down too; a video that is gone fails without holding up the others",
+              waiting == run1["media_total"] and run2["media_done"] == run2["media_total"] == waiting and run2["download_failed"] >= 1 and run2["error"] is None
+              and media_of(hg1) == (["youtube:hg1FeaturAA", "youtube:hg1TrailerA"], ["youtube:hg1ThemeAAA"])
+              and media_of(hg4) == (["youtube:hg4ClipAAAA", "youtube:hg4TrailerA"], []) and f["media"]["waiting"] == 0, str(run2) + str(media_of(hg1)))
+        gone = [j for j in call("GET", f"/pulls?item={hg1}", headers=home)["jobs"] if j["key"] == "youtube:goneBBBBBBB"]
+        check("a download of a run says it was one, and why it failed", len(gone) == 1 and gone[0]["auto"] is True and gone[0]["state"] == "failed"
+              and "Video unavailable" in (gone[0]["error"] or ""), str(gone)[:300])
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        f = fetch_done()
+        check("the failed downloads can be tried again", f["run"]["media_total"] == waiting and f["run"]["downloaded"] == 0
+              and f["run"]["download_failed"] == run2["download_failed"], str(f["run"]))
+        # One click on one title: its details, and its media ahead of any run.
+        place("series/Heat (1995).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        heat = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&q=heat", headers=home)["items"]][0]
+        ono = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&q=" + urllib.parse.quote("оно"), headers=home)["items"]][0]
+        outside = call("POST", f"/items/{heat['id']}/fetch/auto", {})
+        r = call("POST", f"/items/{heat['id']}/fetch/auto", {}, headers=home)
+        jobs = pulls_done(heat["id"])
+        after_click = call("GET", f"/items?kind=movie&library={series_lib}&q=heat", headers=home)["items"][0]
+        check("one click fetches one title: its details, and the media a fetch gets",
+              heat["fetched"] is False and heat["images"]["poster"] is None and outside.get("http_error") in (401, 403)
+              and (r.get("fetched"), r.get("why"), r.get("media_queued")) == (True, None, 1) and r["item"]["title"] == "Heat"
+              and after_click["fetched"] is True and after_click["images"]["poster"] and [(j["state"], j["auto"]) for j in jobs] == [("done", False)]
+              and media_of(heat["id"]) == (["youtube:heatTrailer"], []), str(r)[:300] + str(jobs)[:200])
+        r = call("POST", f"/items/{ono['id']}/fetch/auto", {}, headers=home)
+        check("…and says why when it cannot tell which title it is", (r.get("fetched"), r.get("why"), r.get("media_queued")) == (False, "More than one title on TMDB fits this name.", 0)
+              and ono["fetched"] is False, str(r)[:300])
+        r = call("POST", f"/items/{ono['id']}/fetch", {"tmdb_id": 346364}, headers=home)
+        jobs = pulls_done(ono["id"])
+        check("a title placed by hand gets its media as well", r.get("media_queued") == 1 and media_of(ono["id"]) == (["youtube:itTrailerAA"], []), str(r)[:200] + str(jobs)[:200])
+        # A run can be stopped while it downloads; what it did not get to waits for the next one.
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        call("POST", "/fetch/stop", headers=home)
+        f = fetch_done()
+        check("a run that is going through the media can be stopped", f["run"]["stopped"] is True and f["run"]["media_done"] < f["run"]["media_total"], str(f["run"]))
+        # A run over the library leaves room on the disk. With less left than it is to leave, it downloads nothing and says why.
+        refused = [call("PUT", "/settings", {"fetch.keep_free_gb": wrong}, headers=home).get("http_error") for wrong in (-1, 2.5, "plenty")]
+        as_installed = call("GET", "/settings", headers=home)["fetch.keep_free_gb"]
+        call("PUT", "/settings", {"fetch.keep_free_gb": 1000000000}, headers=home)
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        f = fetch_done()
+        check("a run over the library stops while the disk has less room than it is to leave, and says why",
+              refused == [400, 400, 400] and as_installed == 5 and f["media"]["keep_free_gb"] == 1000000000 and f["run"]["stopped"] is False
+              and "less than 1000000000 GB is left on the disk" in (f["run"]["error"] or "") and f["run"]["downloaded"] == 0 and f["run"]["media_done"] == 0
+              and f["media"]["waiting"] >= 1, str(refused) + str(as_installed) + str(f["run"]))
+        call("PUT", "/settings", {"fetch.keep_free_gb": 0}, headers=home)
+        call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        check("…and with no room to leave it goes on where it was", f["run"]["error"] is None and f["run"]["media_done"] >= 1 and f["media"]["waiting"] == 0, str(f["run"]))
+        call("PUT", "/settings", {"fetch.keep_free_gb": 5}, headers=home)
+        call("PUT", "/settings", {"fetch.media": []}, headers=home)
+
+        print("Deleting a title from disk (second server)")
+        doomed = os.path.join(tmp, "doomed")
+
+        def put(rel, what=None):
+            """A file in the folder the next checks delete from: a clip, a picture, or a line of text."""
+            path = os.path.join(doomed, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if what is None:
+                shutil.copyfile(clip if rel.endswith(".mkv") else picture, path)
+            else:
+                open(path, "w").write(what)
+            return path
+
+        # A film in a folder of its own with subtitles, notes, a poster and a file that is none of the film's;
+        # a loose film with subtitles; one to keep; and a show with two episodes.
+        own = [put("films/Own Folder (2001)/Own Folder (2001).mkv"), put("films/Own Folder (2001)/Own Folder (2001).ru.srt", "1\n00:00:00,000 --> 00:00:01,000\nПривет\n"),
+               put("films/Own Folder (2001)/movie.nfo", "<movie><title>Own Folder</title></movie>"), put("films/Own Folder (2001)/poster.jpg")]
+        stray = put("films/Own Folder (2001)/shopping list.txt", "milk")
+        loose = [put("films/Loose (2002).mkv"), put("films/Loose (2002).srt", "1\n00:00:00,000 --> 00:00:01,000\nHello\n")]
+        keep = put("films/Keep (2003).mkv")
+        episodes = [put("shows/Short Show (2010)/Season 01/Short Show S01E01.mkv"), put("shows/Short Show (2010)/Season 01/Short Show S01E02.mkv")]
+        show_notes = put("shows/Short Show (2010)/tvshow.nfo", "<tvshow><title>Short Show</title></tvshow>")
+        call("POST", "/libraries", {"name": "Doomed films", "kind": "movies", "paths": [os.path.join(doomed, "films")]}, headers=home)
+        call("POST", "/libraries", {"name": "Doomed shows", "kind": "shows", "paths": [os.path.join(doomed, "shows")]}, headers=home)
+        libs = scans_done()
+        films = {i["title"]: i for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"]}
+        show = call("GET", f"/items?kind=show&library={libs['Doomed shows']['id']}", headers=home)["items"][0]
+        plan = call("GET", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        refused = call("DELETE", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("as installed nothing can be deleted from disk",
+              call("GET", "/settings", headers=home)["files.delete"] is False and call("GET", "/auth/me", headers=home)["can_delete"] is False
+              and plan["cannot"] == "Deleting from disk is switched off in Settings." and refused.get("http_error") == 403 and all(os.path.exists(f) for f in own),
+              str(plan)[:300] + str(refused)[:200])
+        call("PUT", "/settings", {"files.delete": True}, headers=home)
+        plan = call("GET", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("switched on, a film's files are listed: the film, its subtitles, its notes and its poster, and nothing else in its folder",
+              call("GET", "/auth/me", headers=home)["can_delete"] is True and plan["cannot"] is None
+              and sorted((os.path.basename(f["path"]), f["what"]) for f in plan["files"])
+              == [("Own Folder (2001).mkv", "film"), ("Own Folder (2001).ru.srt", "subtitles"), ("movie.nfo", "notes"), ("poster.jpg", "picture")]
+              and plan["bytes"] == sum(os.path.getsize(f) for f in own), str(plan)[:600])
+        r = call("DELETE", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("deleting removes exactly those files, keeps the folder for what else is in it, and takes the film out of the library",
+              (r.get("deleted"), r.get("kept"), r.get("gone"), r.get("folders")) == (4, [], True, 0) and not any(os.path.exists(f) for f in own)
+              and os.path.exists(stray) and os.path.exists(keep) and call("GET", f"/items/{films['Own Folder']['id']}", headers=home).get("http_error") == 404
+              and sorted(i["title"] for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"]) == ["Keep", "Loose"], str(r)[:300])
+        r = call("DELETE", f"/items/{films['Loose']['id']}/disk", headers=home)
+        check("a loose film goes with its subtitles; the library's own folder is never removed",
+              r.get("deleted") == 2 and r.get("gone") is True and not any(os.path.exists(f) for f in loose) and os.path.isdir(os.path.join(doomed, "films")) and os.path.exists(keep), str(r)[:300])
+        season = (call("GET", f"/items?parent={show['id']}", headers=home).get("items") or [{}])[0]
+        first = sorted(call("GET", f"/items?parent={season.get('id')}", headers=home).get("items") or [{}], key=lambda e: e.get("index_number") or 0)[0]
+        r = call("DELETE", f"/items/{first.get('id')}/disk", headers=home)
+        left = call("GET", f"/items/{show['id']}", headers=home)
+        check("one episode can be deleted and the show stays",
+              r.get("deleted") == 1 and r.get("gone") is True and not os.path.exists(episodes[0]) and os.path.exists(episodes[1]) and left.get("title") == "Short Show", str(r)[:300] + str(first)[:200])
+        plan = call("GET", f"/items/{show['id']}/disk", headers=home)
+        r = call("DELETE", f"/items/{show['id']}/disk", headers=home)
+        check("a whole show goes with its notes, and its folders with it once they are empty",
+              sorted(os.path.basename(f["path"]) for f in plan["files"]) == ["Short Show S01E02.mkv", "tvshow.nfo"] and r.get("deleted") == 2 and r.get("gone") is True
+              and r.get("folders") == 2 and not os.path.exists(os.path.join(doomed, "shows", "Short Show (2010)")) and os.path.isdir(os.path.join(doomed, "shows"))
+              and call("GET", f"/items/{show['id']}", headers=home).get("http_error") == 404, str(plan)[:300] + str(r)[:300])
+        if os.geteuid() != 0:
+            # A folder the server's user may not change (root may change everything, so this is only for an ordinary user).
+            locked = put("films/Locked (2004)/Locked (2004).mkv")
+            call("POST", f"/libraries/{libs['Doomed films']['id']}/scan", headers=home)
+            scans_done()
+            lock_id = [i for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"] if i["title"] == "Locked"][0]["id"]
+            os.chmod(os.path.dirname(locked), 0o555)
+            plan = call("GET", f"/items/{lock_id}/disk", headers=home)
+            r = call("DELETE", f"/items/{lock_id}/disk", headers=home)
+            os.chmod(os.path.dirname(locked), 0o755)
+            check("where the system does not allow it, nothing is deleted and the reason is given",
+                  "has no right to change it" in (plan.get("cannot") or "") and r.get("http_error") == 403 and "has no right" in r.get("body", "") and os.path.exists(locked), str(plan)[:300] + str(r)[:200])
+        off = call("DELETE", f"/items/{films['Keep']['id']}/disk")
+        check("deleting from disk is the owner's business", off.get("http_error") in (401, 403) and os.path.exists(keep), str(off)[:120])
+        call("PUT", "/settings", {"files.delete": False}, headers=home)
+        for name in ("Doomed films", "Doomed shows"):
+            call("DELETE", f"/libraries/{libs[name]['id']}", headers=home)
+
+        print("The frame that stands for a film without a poster (second server)")
+        # A film that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
+        dark = os.path.join(tmp, "dark")
+        os.makedirs(dark)
+        subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=black:s=320x180:r=12:d=9", "-f", "lavfi", "-i", "color=c=0x1a1c1e:s=320x180:r=12:d=12",
+                             "-f", "lavfi", "-i", "testsrc2=s=320x180:r=12:d=9", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=12:d=30", "-filter_complex",
+                             "[1:v]noise=alls=6:allf=t[wall];[3:v]gblur=sigma=12,eq=brightness=-0.3[blur];[0:v][wall][2:v][blur]concat=n=4:v=1[v]",
+                             "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-pix_fmt", "yuv420p",
+                             os.path.join(dark, "Dark Start (2001).mkv")], check=True)
+        call("POST", "/libraries", {"name": "Dark", "kind": "movies", "paths": [dark]}, headers=home)
+        dark_lib = scans_done()["Dark"]["id"]
+        film = call("GET", f"/items?kind=movie&library={dark_lib}", headers=home)["items"][0]
+        st, hd, body = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
+        # What the frame shows: how bright it is, and how much its neighbouring pixels differ.
+        grey = subprocess.run(ff + ["-f", "image2pipe", "-i", "-", "-vf", "scale=96:54:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                              input=body if st == 200 else b"", capture_output=True).stdout
+        bright = sum(grey) / max(len(grey), 1)
+        detail = sum(abs(grey[y * 96 + x] - grey[y * 96 + x + 1]) for y in range(54) for x in range(95)) / (54 * 95) if len(grey) == 96 * 54 else 0
+        check("the frame for a film is the best-looking of several moments, not black, a wall or a blur",
+              st == 200 and body[:2] == b"\xff\xd8" and bright > 80 and detail > 4, f"{st} brightness {bright:.1f} detail {detail:.2f}")
+        again = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
+        check("…and is made once", again[0] == 200 and again[2] == body)
+        call("DELETE", f"/libraries/{dark_lib}", headers=home)
+        off = call("GET", "/fetch")
+        check("the automatic fetch is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
         stand_in.shutdown()
         stand_in.server_close()
         r = call("GET", f"/items/{mid}/fetch/search", headers=home)

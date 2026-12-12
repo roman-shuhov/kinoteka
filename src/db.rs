@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -163,6 +163,49 @@ CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
 ALTER TABLE files ADD COLUMN origin TEXT;   -- e.g. youtube:<id> for a pulled trailer
 "#;
 
+/// Version 4: what the automatic fetch needs to remember about a title, what
+/// a series of films needs to keep its name in step with them, and a quicker
+/// way from a film to the series it is in.
+const SCHEMA_V4: &str = r#"
+ALTER TABLE items ADD COLUMN meta_lang TEXT;        -- the language its fetched details are in, as TMDB's tag (ru-RU)
+ALTER TABLE items ADD COLUMN meta_lang_chosen INTEGER NOT NULL DEFAULT 0;  -- 1: someone chose that language for this title by hand
+ALTER TABLE items ADD COLUMN fetch_tried INTEGER;   -- when it was last looked up or fetched
+ALTER TABLE items ADD COLUMN fetch_note TEXT;       -- why the automatic fetch left it alone; NULL once details are fetched
+ALTER TABLE items ADD COLUMN set_tmdb INTEGER;      -- the set of films TMDB puts a fetched film in, by TMDB's id
+ALTER TABLE items ADD COLUMN set_name TEXT;         -- and what TMDB calls that set, in the language of the fetch
+ALTER TABLE collections ADD COLUMN scan_name TEXT;  -- what a scan calls a series it made from a folder; `name` may change, this finds it again
+CREATE INDEX idx_collection_items_item ON collection_items(item_id);
+"#;
+
+/// Version 5: which kinds of media (trailer, extras, theme) have been looked
+/// for and downloaded for a title by a fetch that also gets media.
+const SCHEMA_V5: &str = r#"
+ALTER TABLE items ADD COLUMN media_kinds TEXT;      -- "trailer,theme": the kinds a run has been through for this title; NULL: none yet
+"#;
+
+/// Version 6: two copies of one film are found by the film TMDB knows them as.
+const SCHEMA_V6: &str = r#"
+CREATE INDEX items_tmdb ON items(tmdb_id) WHERE tmdb_id IS NOT NULL;
+"#;
+
+/// Version 3 adds no tables. Titles are found and put in order by keys kept
+/// next to them, and the way those keys are made changed: accents and "ё" no
+/// longer stand in the way, and names a Mac stored letter-by-part are whole.
+/// Every key is made again, once.
+fn rekey_titles(tx: &Connection) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String, Option<String>, String)> = {
+        let mut stmt = tx.prepare("SELECT id, title, original_title, sort_title FROM items")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut update = tx.prepare("UPDATE items SET search=?1, sort_title=?2 WHERE id=?3")?;
+    for (id, title, original, sort) in rows {
+        let search = crate::util::search_key(&[Some(&title), original.as_deref()]);
+        update.execute(params![search, crate::util::sort_key_again(&sort), id])?;
+    }
+    Ok(())
+}
+
 pub struct Db {
     path: PathBuf,
     idle: Mutex<Vec<Connection>>,
@@ -208,6 +251,20 @@ impl Db {
             if version > SCHEMA_VERSION {
                 anyhow::bail!("database {} was created by a newer version (schema {version}); refusing to open it", path.display());
             }
+            if version == 0 {
+                // A new database is empty. One that already has tables was made by
+                // something else: the earlier Python Kinoteka kept a file with this
+                // very name. Mixing this server's tables into it helps nobody.
+                let tables: i64 =
+                    c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0))?;
+                if tables > 0 {
+                    anyhow::bail!(
+                        "{} is the database of another program (an earlier, different Kinoteka perhaps), not of this server. \
+                         Give this server a data folder of its own with --data, or move that folder's old contents away",
+                        path.display()
+                    );
+                }
+            }
             if version < SCHEMA_VERSION {
                 // Each step runs once; a database from any older release is brought forward in order.
                 let tx = c.transaction()?;
@@ -215,6 +272,18 @@ impl Db {
                     if version <= step as i64 {
                         tx.execute_batch(sql)?;
                     }
+                }
+                if (1..3).contains(&version) {
+                    rekey_titles(&tx)?;
+                }
+                if version < 4 {
+                    tx.execute_batch(SCHEMA_V4)?;
+                }
+                if version < 5 {
+                    tx.execute_batch(SCHEMA_V5)?;
+                }
+                if version < 6 {
+                    tx.execute_batch(SCHEMA_V6)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;
@@ -276,4 +345,90 @@ pub fn placeholders(n: usize) -> String {
         s.push('?');
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_database_is_created_and_reopened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        let db = Db::open(&path).unwrap();
+        db.set_setting("server.name", "Living room").unwrap();
+        drop(db);
+        assert_eq!(Db::open(&path).unwrap().setting("server.name").as_deref(), Some("Living room"));
+    }
+
+    #[test]
+    fn an_older_database_gets_its_title_keys_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        // A database as version 2 left it, with keys made the old way.
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(SCHEMA_V2).unwrap();
+        old.execute_batch("PRAGMA user_version = 2").unwrap();
+        old.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0)", []).unwrap();
+        let apart = "Те\u{0308}мныи\u{0306} рыцарь";
+        for (n, (title, original, sort, search)) in [
+            ("Ёлки", None, "ёлки", "елки"),
+            (apart, Some("The Dark Knight"), "те\u{0308}мныи\u{0306} рыцарь", "те\u{0308}мныи\u{0306} рыцарь the dark knight"),
+            ("An Education", None, "education", "an education"),
+            ("Amélie", None, "amélie", "amélie"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            old.execute(
+                "INSERT INTO items(library_id, kind, path, title, original_title, sort_title, search, added_at, updated_at)
+                 VALUES(1, 'movie', ?1, ?2, ?3, ?4, ?5, 0, 0)",
+                params![format!("/m/{n}"), title, original, sort, search],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let db = Db::open(&path).unwrap();
+        let c = db.get().unwrap();
+        let keys: Vec<(String, String)> = c
+            .prepare("SELECT sort_title, search FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        let expect =
+            [("елки", "елки"), ("темный рыцарь", "темный рыцарь the dark knight"), ("education", "an education"), ("amelie", "amelie")];
+        assert_eq!(keys, expect.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        // Opened again, nothing is done twice.
+        drop(c);
+        drop(db);
+        assert!(Db::open(&path).is_ok());
+    }
+
+    #[test]
+    fn another_programs_database_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        // What the earlier Python Kinoteka might have left under the same name.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other
+            .execute_batch("CREATE TABLE movies(id INTEGER PRIMARY KEY, title TEXT); INSERT INTO movies(title) VALUES ('Stalker');")
+            .unwrap();
+        drop(other);
+        let refused = Db::open(&path).err().expect("must not be opened").to_string();
+        assert!(refused.contains("database of another program") && refused.contains("--data"), "{refused}");
+        // Nothing was added to it.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        let tables: Vec<String> = other
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(tables, vec!["movies".to_string()]);
+    }
 }

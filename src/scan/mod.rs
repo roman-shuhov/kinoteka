@@ -52,7 +52,12 @@ pub struct Scanner {
     pending: Mutex<HashMap<i64, Instant>>,
     watched: Mutex<Vec<(PathBuf, i64)>>,
     pool: rayon::ThreadPool,
+    /// Called with the library's id when a scan of it has ended well.
+    after_scan: Mutex<Option<AfterScan>>,
 }
+
+/// What is run when a scan ends: it is handed the library's id.
+type AfterScan = Box<dyn Fn(i64) + Send + Sync>;
 
 enum Probed {
     Video(Result<Box<probe::Probe>>),
@@ -72,6 +77,7 @@ impl Scanner {
             watcher: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             watched: Mutex::new(Vec::new()),
+            after_scan: Mutex::new(None),
             pool: rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("probe-{i}")).build().expect("probe pool"),
         });
 
@@ -88,7 +94,13 @@ impl Scanner {
                         q = worker.wake.wait(q).unwrap();
                     }
                 };
-                if let Err(e) = worker.scan_library(id) {
+                let scanned = worker.scan_library(id);
+                if scanned.is_ok() {
+                    if let Some(then) = worker.after_scan.lock().unwrap().as_ref() {
+                        then(id);
+                    }
+                }
+                if let Err(e) = scanned {
                     tracing::error!("scan of library {id} failed: {e:#}");
                     worker.update(id, |s| {
                         s.running = false;
@@ -159,6 +171,11 @@ impl Scanner {
         }
         self.update(id, |s| s.queued = true);
         self.wake.notify_one();
+    }
+
+    /// What to do each time a library has been scanned (the automatic fetch hangs on here).
+    pub fn after_each_scan(&self, then: impl Fn(i64) + Send + Sync + 'static) {
+        *self.after_scan.lock().unwrap() = Some(Box::new(then));
     }
 
     pub fn request_all(&self) {
@@ -298,23 +315,62 @@ impl Scanner {
         });
         self.events.emit("library.scan.started", json!({ "library": lib }));
 
+        // A folder that cannot be looked at properly is not a folder whose
+        // contents are gone. Only under `roots_ok` may this scan remove
+        // anything; under the others everything known stays, and the library
+        // says why. A disk that is unplugged or a network share that is
+        // offline shows up as one of the three.
         let mut found = Vec::new();
         let mut roots_ok = Vec::new();
         let mut missing = Vec::new();
+        let mut empty = Vec::new();
+        let mut unreadable = Vec::new();
+        let mut odd_names: Vec<(String, usize, String)> = Vec::new();
         for p in &lib.paths {
             let path = Path::new(p);
             if !path.is_dir() {
                 missing.push(p.clone());
                 continue;
             }
-            roots_ok.push(p.clone());
+            let before = found.len();
+            walk::take_read_errors();
             match lib.kind.as_str() {
                 "movies" => walk::walk_movies(path, &mut found),
                 "shows" => walk::walk_shows(path, &mut found),
                 "photos" => walk::walk_personal(path, true, &mut found),
                 _ => walk::walk_personal(path, false, &mut found),
             }
+            let errors = walk::take_read_errors();
+            if let Some(first) = &errors.first_odd_name {
+                odd_names.push((p.clone(), errors.odd_names, first.to_string_lossy().into_owned()));
+            }
+            if let Some((place, why)) = &errors.first {
+                let more = if errors.count > 1 { format!(", and {} more", errors.count - 1) } else { String::new() };
+                unreadable.push(format!("{p} ({} could not be read: {why}{more})", place.display()));
+            } else if found.len() == before && std::fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(true) {
+                // Nothing at all inside: what an unmounted share looks like.
+                empty.push(p.clone());
+            } else {
+                roots_ok.push(p.clone());
+            }
         }
+        // An empty folder is only worth a word when the library knows files from it.
+        let kept_in_empty: Vec<(String, i64)> = {
+            let conn = self.db.get()?;
+            let mut kept = Vec::new();
+            for p in &empty {
+                let prefix = format!("{}/", p.trim_end_matches('/'));
+                let known: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1 AND substr(f.path, 1, ?2)=?3",
+                    params![id, prefix.chars().count() as i64, prefix],
+                    |r| r.get(0),
+                )?;
+                if known > 0 {
+                    kept.push((p.clone(), known));
+                }
+            }
+            kept
+        };
 
         self.update(id, |s| s.phase = "Updating library".into());
         let first_scan = lib.scanned_at.is_none();
@@ -348,7 +404,32 @@ impl Scanner {
         for removed in &res.removed_ids {
             let _ = std::fs::remove_dir_all(self.cfg.meta_dir().join("items").join(removed.to_string()));
         }
-        let error = (!missing.is_empty()).then(|| format!("Folder not found: {}", missing.join(", ")));
+        let mut notes = Vec::new();
+        if !missing.is_empty() {
+            notes.push(format!("Folder not found: {}.", missing.join(", ")));
+        }
+        for (p, known) in &kept_in_empty {
+            notes.push(format!(
+                "{p} is empty, so its {known} {} kept. If a disk or a network share is not connected, connect it and scan again; \
+                 to drop them, take the folder out of this library.",
+                if *known == 1 { "file is" } else { "files are" }
+            ));
+        }
+        for u in &unreadable {
+            notes.push(format!("Not everything could be read in {u}. Nothing from that folder was removed this time."));
+        }
+        for (p, n, first) in &odd_names {
+            // Names in an encoding from before UTF-8 (Windows-1251, KOI8-R), as old FTP and Windows clients wrote them.
+            let (what, it) = if *n == 1 { ("file or folder was", "it") } else { ("files or folders were", "them") };
+            notes.push(format!(
+                "{n} {what} left out of {p}: a name that is not written in UTF-8, as all the others are, cannot be kept and \
+                 found again (the first is {first}). Rename {it} and scan again."
+            ));
+        }
+        if !missing.is_empty() || !kept_in_empty.is_empty() || !unreadable.is_empty() || !odd_names.is_empty() {
+            tracing::warn!("scan of \"{}\": {}", lib.name, notes.join(" "));
+        }
+        let error = (!notes.is_empty()).then(|| notes.join(" "));
         self.update(id, |s| {
             s.running = false;
             s.phase = "Done".into();
@@ -381,6 +462,8 @@ impl Scanner {
             json!({
                 "library": lib, "first_scan": first_scan, "added": res.added.len(), "removed": res.removed.len(),
                 "updated": res.updated, "missing_folders": missing,
+                "empty_folders": kept_in_empty.iter().map(|(p, _)| p).collect::<Vec<_>>(), "unreadable_folders": unreadable.len(),
+                "odd_names": odd_names.iter().map(|(_, n, _)| n).sum::<usize>(),
             }),
         );
         Ok(())

@@ -2,6 +2,8 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
+# The commit this image is built from, for Settings to show: an image build has no .git to ask.
+ARG KINOTEKA_COMMIT=""
 # Where this build looks for its own updates: owner/repository on GitHub.
 ARG KINOTEKA_UPDATE_REPO=""
 # Optional: a TMDB key of your own to ship inside this build, so the Fetch
@@ -10,7 +12,7 @@ ARG KINOTEKA_UPDATE_REPO=""
 # this purpose. A key typed into Settings always takes its place. To give a
 # key to one server only, set KINOTEKA_TMDB_KEY when you run it instead.
 ARG KINOTEKA_BUILD_TMDB_KEY=""
-ENV KINOTEKA_UPDATE_REPO=${KINOTEKA_UPDATE_REPO} KINOTEKA_BUILD_TMDB_KEY=${KINOTEKA_BUILD_TMDB_KEY}
+ENV KINOTEKA_UPDATE_REPO=${KINOTEKA_UPDATE_REPO} KINOTEKA_BUILD_TMDB_KEY=${KINOTEKA_BUILD_TMDB_KEY} KINOTEKA_COMMIT=${KINOTEKA_COMMIT}
 RUN cargo build --release --locked
 
 # Optional helpers for pulling trailers and theme music, both from GitHub:

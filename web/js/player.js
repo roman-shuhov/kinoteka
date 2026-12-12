@@ -57,7 +57,14 @@ export async function playItem(item, opts = {}) {
   }
 
   const video = h('video', { playsinline: true, preload: 'auto' });
-  const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null };
+  const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null, onTv: false };
+  // A television, in the two ways browsers offer. Safari, and every browser on an iPhone or iPad, hands
+  // what plays here to an AirPlay device, which then fetches it by itself: so in those browsers the element
+  // is always given an address to play (the file, or the converted stream) and never a stream fed to it
+  // from memory, which nothing else can fetch. Chrome and Edge send what the element plays to a Chromecast
+  // themselves, through the Remote Playback API, whatever it plays from.
+  const airplay = typeof video.webkitShowPlaybackTargetPicker === 'function';
+  const remote = !airplay && video.remote && typeof video.remote.prompt === 'function' ? video.remote : null;
 
   // ── chrome ──
   const title = h('b', {});
@@ -72,12 +79,18 @@ export async function playItem(item, opts = {}) {
   const playBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Play', onclick: () => toggle() }, icon('play'));
   const nextBtn = h('button', { class: 'text-btn', type: 'button', hidden: true, onclick: () => playNext() }, icon('skip'), h('span', { class: 'hide-narrow' }, 'Next episode'));
   const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu() }, icon('gear'), h('span', { class: 'hide-narrow' }, 'Audio and subtitles'));
+  // Opens the browser's own list of televisions. There in every browser that has one, found or not:
+  // the list is where the browser says what it found.
+  const tvBtn = h('button', { class: 'icon-btn', type: 'button', hidden: !(airplay || remote), 'aria-label': 'Play on a television', title: 'Play on a television', onclick: () => toTv() }, icon('tv'));
+  const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), 'Playing on a television');
   const root = h('div', { class: 'player' },
     video,
     h('div', { class: 'chrome' },
       h('div', { class: 'p-top' },
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close player', onclick: () => close() }, icon('back')),
-        h('div', { class: 'what' }, title, subtitle)),
+        h('div', { class: 'what' }, title, subtitle),
+        h('span', { class: 'grow' }),
+        onTv),
       mid,
       h('div', { class: 'p-bottom' },
         seek,
@@ -88,8 +101,31 @@ export async function playItem(item, opts = {}) {
           time,
           h('span', { class: 'grow' }),
           nextBtn,
+          tvBtn,
           optionsBtn,
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Full screen', onclick: () => fullscreen() }, icon('full'))))));
+  function paintTv(there) {
+    st.onTv = there;
+    onTv.hidden = !there;
+    tvBtn.classList.toggle('on', there);
+    wake();
+  }
+  function toTv() {
+    if (airplay) {
+      video.webkitShowPlaybackTargetPicker();
+      return;
+    }
+    remote.prompt().catch((e) => {
+      // The list was closed without a choice: nothing to say. Anything else is the browser saying it cannot.
+      if (e.name === 'NotAllowedError' || e.name === 'AbortError') return;
+      toast(e.name === 'NotFoundError' ? 'No television was found on this network.' : 'This browser cannot send this film to a television.', 'error');
+    });
+  }
+  if (airplay) {
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => paintTv(!!video.webkitCurrentPlaybackTargetIsWireless));
+  } else if (remote) {
+    for (const change of ['connecting', 'connect', 'disconnect']) remote.addEventListener(change, () => paintTv(remote.state !== 'disconnected'));
+  }
 
   function describe() {
     if (isExtra) {
@@ -147,7 +183,8 @@ export async function playItem(item, opts = {}) {
     seek.setAttribute('aria-valuemax', String(Math.round(st.duration)));
     const startAt = () => { if (at > 0) video.currentTime = at; };
 
-    if (info.method === 'direct') {
+    if (info.method === 'direct' || (airplay && video.canPlayType('application/vnd.apple.mpegurl'))) {
+      // The file as it is; or, in Safari, the converted stream by its address, which Safari plays by itself.
       video.src = info.url;
       video.addEventListener('loadedmetadata', startAt, { once: true });
     } else if (window.Hls && window.Hls.isSupported()) {
@@ -290,7 +327,7 @@ export async function playItem(item, opts = {}) {
     root.classList.remove('idle');
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (!video.paused && !st.menu && st.seeking === null && !mid.querySelector('.notice')) root.classList.add('idle');
+      if (!video.paused && !st.menu && st.seeking === null && !st.onTv && !mid.querySelector('.notice')) root.classList.add('idle');
     }, 3500);
   }
   root.addEventListener('pointermove', wake);

@@ -52,6 +52,9 @@ pub struct FoundItem {
     pub files: Vec<FoundFile>,
     pub images: Vec<FoundImage>,
     pub children: Vec<FoundItem>,
+    /// The film series this film is part of, going by the folder it is kept
+    /// in with the others, and its place in it (0 when the names give none).
+    pub series: Option<(String, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,19 +84,99 @@ struct Listing {
     files: Vec<Entry>,
 }
 
+/// What a walk could not read: how many places, and the first of them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ReadErrors {
+    pub count: usize,
+    pub first: Option<(PathBuf, String)>,
+    /// Files and folders left out because their names are not UTF-8 text, and
+    /// the first of them. They are there and readable; it is the library that
+    /// cannot keep such a name and find the file by it again.
+    pub odd_names: usize,
+    pub first_odd_name: Option<PathBuf>,
+}
+
+thread_local! {
+    // A walk runs on one thread; its caller collects this afterwards.
+    static READ_ERRORS: std::cell::RefCell<ReadErrors> = std::cell::RefCell::new(ReadErrors::default());
+}
+
+/// The read errors since the last call, on this thread. A folder that could
+/// not be read is not an empty folder: the caller must not conclude that
+/// what used to be in it is gone. Network shares fail this way when the
+/// server sleeps, restarts or drops off the network in the middle of a scan.
+pub fn take_read_errors() -> ReadErrors {
+    READ_ERRORS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+fn note_read_error(path: &Path, error: &std::io::Error) {
+    // Something that is simply not there (deleted meanwhile, a dangling link)
+    // or a link that points at itself says nothing about the storage.
+    const ELOOP: i32 = 40;
+    if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(ELOOP) {
+        return;
+    }
+    READ_ERRORS.with(|e| {
+        let mut e = e.borrow_mut();
+        e.count += 1;
+        if e.first.is_none() {
+            e.first = Some((path.to_path_buf(), error.to_string()));
+        }
+    });
+}
+
+/// A name in an encoding from before UTF-8 (Windows-1251, KOI8-R: bytes an old
+/// FTP or Windows client wrote as they were) cannot be stored as text and
+/// found again. Such a file is left out and counted, not shown as "������".
+fn name_as_text(path: &Path, name: &std::ffi::OsStr) -> Option<String> {
+    match name.to_str() {
+        Some(text) => Some(text.to_string()),
+        None => {
+            READ_ERRORS.with(|e| {
+                let mut e = e.borrow_mut();
+                e.odd_names += 1;
+                if e.first_odd_name.is_none() {
+                    e.first_odd_name = Some(path.to_path_buf());
+                }
+            });
+            None
+        }
+    }
+}
+
 fn list_dir(dir: &Path) -> Listing {
     let mut l = Listing::default();
-    let Ok(rd) = std::fs::read_dir(dir) else { return l };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            note_read_error(dir, &e);
+            return l;
+        }
+    };
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(error) => {
+                note_read_error(dir, &error);
+                continue;
+            }
+        };
+        let path = e.path();
+        let Some(name) = name_as_text(&path, &e.file_name()) else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let path = e.path();
-        let Ok(meta) = std::fs::metadata(&path) else { continue }; // follows symlinks
+        // Follows symlinks.
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                note_read_error(&path, &error);
+                continue;
+            }
+        };
         if meta.is_dir() {
             if !is_junk_dir(&name) {
-                l.dirs.push((path, name));
+                l.dirs.push((path, crate::util::nfc(&name)));
             }
         } else if meta.is_file() {
             l.files.push(Entry { stem: stem_of(&path), ext: ext_of(&path), size: meta.len(), mtime: mtime_of(&meta), path });
@@ -117,14 +200,9 @@ fn sidecars_for(video_stem: &str, subs: &[&Entry], accept_any: bool) -> Vec<Side
     subs.iter()
         .filter_map(|s| {
             let tags = sidecar_tags(video_stem, &s.stem, accept_any)?;
-            Some(Sidecar {
-                path: path_str(&s.path),
-                lang: tags.lang,
-                format: s.ext.clone(),
-                forced: tags.forced,
-                sdh: tags.sdh,
-                title: tags.title,
-            })
+            // "Film.srt" says nothing about its language; the text inside often does.
+            let lang = tags.lang.or_else(|| crate::media::subs::guess_language(&s.path).map(str::to_string));
+            Some(Sidecar { path: path_str(&s.path), lang, format: s.ext.clone(), forced: tags.forced, sdh: tags.sdh, title: tags.title })
         })
         .collect()
 }
@@ -197,13 +275,46 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         mains = tagged.drain(..).map(|t| t.0).collect();
     }
     if mains.is_empty() {
+        // Perhaps a series kept one film to a folder: "The Hunger Games/01. Голодные игры (2012)/…".
+        let mut films: Vec<usize> = Vec::new();
         for (sub, _) in &l.dirs {
+            let before = out.len();
             visit_movie_dir(sub, false, depth + 1, out);
+            if out.len() == before + 1 && out[before].kind == "movie" && out[before].key == path_str(sub) {
+                films.push(before);
+            }
+        }
+        let titles: Vec<String> = films.iter().map(|i| out[*i].name.title.clone()).collect();
+        let numbers = numbering(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        for (n, i) in films.iter().enumerate() {
+            if let (Some(_), Some((_, rest))) = (numbers[n], order_prefix(&titles[n])) {
+                out[*i].name.title = rest.trim().to_string();
+            }
+        }
+        if !is_root {
+            let clean: Vec<String> = films.iter().map(|i| out[*i].name.title.clone()).collect();
+            let folder = parse_movie_name(&name_of(dir)).title;
+            if let Some(series) =
+                series_name(&folder, &clean.iter().map(String::as_str).collect::<Vec<_>>(), numbers.iter().any(Option::is_some))
+            {
+                for (n, i) in films.iter().enumerate() {
+                    out[*i].series = Some((series.clone(), numbers[n].map(|n| n as i32).unwrap_or(0)));
+                }
+            }
         }
         return;
     }
 
-    let parsed: Vec<ParsedName> = mains.iter().map(|f| parse_movie_name(&f.stem)).collect();
+    // "01. Голодные игры (2012)", "02. …": numbers that keep a series in order are not part of the names.
+    let numbers = numbering(&mains.iter().map(|f| f.stem.as_str()).collect::<Vec<_>>());
+    let parsed: Vec<ParsedName> = mains
+        .iter()
+        .zip(&numbers)
+        .map(|(f, number)| match (number, order_prefix(&f.stem)) {
+            (Some(_), Some((_, rest))) => parse_movie_name(rest),
+            _ => parse_movie_name(&f.stem),
+        })
+        .collect();
     let same_movie = parsed.iter().all(|p| norm_title(&p.title) == norm_title(&parsed[0].title) && p.year == parsed[0].year);
     let subs: Vec<&Entry> = l.files.iter().filter(|f| is_subtitle_ext(&f.ext)).collect();
     let images: Vec<&Entry> = l.files.iter().filter(|f| is_image_ext(&f.ext)).collect();
@@ -217,12 +328,13 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         if mains.len() == 1 {
             name.edition = name.edition.clone().or(parsed[0].edition.clone());
         }
-        let mut item = FoundItem { kind: "movie", key: path_str(dir), name, ..Default::default() };
+        let alt_title = name.alt.clone();
+        let mut item = FoundItem { kind: "movie", key: path_str(dir), name, alt_title, ..Default::default() };
 
         let mut extra_subs: Vec<Entry> = Vec::new();
         for (sub, sub_name) in &l.dirs {
             let lower = sub_name.to_lowercase();
-            if matches!(lower.as_str(), "sample" | "samples") {
+            if is_sample_dir(sub_name) {
                 continue;
             } else if let Some(kind) = extra_type_for_dir(sub_name) {
                 collect_extras(sub, kind, 0, &mut item.files);
@@ -232,7 +344,7 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
                 for f in list_dir(sub).files.iter().filter(|f| is_image_ext(&f.ext)) {
                     item.images.push(f.image("backdrop"));
                 }
-            } else if matches!(lower.as_str(), "subs" | "subtitles" | "subtitle") {
+            } else if is_subs_dir(sub_name) {
                 extra_subs.extend(list_dir(sub).files.into_iter().filter(|f| is_subtitle_ext(&f.ext)));
             } else {
                 visit_movie_dir(sub, false, depth + 1, out);
@@ -277,10 +389,17 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         }
         out.push(item);
     } else {
-        // A folder of loose movies: every file stands on its own.
+        // A folder of loose movies: every file stands on its own. Kept in a folder
+        // of their own and numbered or named alike, they are a series.
+        let titles: Vec<&str> = parsed.iter().map(|p| p.title.as_str()).collect();
+        let series =
+            if is_root { None } else { series_name(&parse_movie_name(&name_of(dir)).title, &titles, numbers.iter().any(Option::is_some)) };
         for (i, f) in mains.iter().enumerate() {
             let stem = f.stem.to_lowercase();
-            let mut item = FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), ..Default::default() };
+            let alt_title = parsed[i].alt.clone();
+            let series = series.clone().map(|name| (name, numbers[i].map(|n| n as i32).unwrap_or(0)));
+            let mut item =
+                FoundItem { kind: "movie", key: path_str(&f.path), name: parsed[i].clone(), alt_title, series, ..Default::default() };
             let mut file = f.file(None, None);
             file.sidecars = sidecars_for(&f.stem, &subs, false);
             item.files.push(file);
@@ -298,9 +417,8 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
             out.push(item);
         }
         for (sub, sub_name) in &l.dirs {
-            let lower = sub_name.to_lowercase();
             let skip = extra_type_for_dir(sub_name).is_some() || music_type_for_dir(sub_name).is_some();
-            if !skip && !matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+            if !skip && !is_sample_dir(sub_name) && !is_subs_dir(sub_name) {
                 visit_movie_dir(sub, false, depth + 1, out);
             }
         }
@@ -409,8 +527,7 @@ impl ShowBuilder {
         }
 
         for (sub, name) in &l.dirs {
-            let lower = name.to_lowercase();
-            if matches!(lower.as_str(), "sample" | "samples" | "subs" | "subtitles") {
+            if is_sample_dir(name) || is_subs_dir(name) {
                 continue;
             }
             if let Some(n) = parse_season_dir(name) {
@@ -437,6 +554,7 @@ impl ShowBuilder {
         Some(FoundItem {
             kind: "show",
             key: self.key,
+            alt_title: name.alt.clone(),
             name,
             nfo: self.nfo,
             files: self.extras,
@@ -484,10 +602,19 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
     let mut albums: BTreeMap<PathBuf, Vec<FoundItem>> = BTreeMap::new();
     let walker = walkdir::WalkDir::new(root).follow_links(true).max_depth(24).into_iter().filter_entry(|e| {
         e.depth() == 0
-            || !(e.file_type().is_dir() && is_junk_dir(&e.file_name().to_string_lossy()))
-                && !e.file_name().to_string_lossy().starts_with('.')
+            || name_as_text(e.path(), e.file_name())
+                .is_some_and(|name| !(e.file_type().is_dir() && is_junk_dir(&name)) && !name.starts_with('.'))
     });
-    for e in walker.flatten() {
+    for e in walker {
+        let e = match e {
+            Ok(e) => e,
+            Err(error) => {
+                if let Some(io) = error.io_error() {
+                    note_read_error(error.path().unwrap_or(root), io);
+                }
+                continue;
+            }
+        };
         if !e.file_type().is_file() {
             continue;
         }
@@ -517,7 +644,7 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
     }
     for (dir, mut children) in albums {
         children.sort_by(|a, b| a.key.cmp(&b.key));
-        let rel = dir.strip_prefix(root).ok().map(path_str).filter(|r| !r.is_empty());
+        let rel = dir.strip_prefix(root).ok().map(|r| crate::util::nfc(&path_str(r))).filter(|r| !r.is_empty());
         out.push(FoundItem {
             kind: "album",
             key: path_str(&dir),
@@ -532,12 +659,209 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_cannot_be_read_is_reported_not_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let film = tmp.path().join("Film (2000)");
+        std::fs::create_dir_all(&film).unwrap();
+        std::fs::write(film.join("Film (2000).mkv"), b"x").unwrap();
+        // Links that lead nowhere or to themselves say nothing about the storage.
+        std::os::unix::fs::symlink("nowhere", tmp.path().join("gone")).unwrap();
+        std::os::unix::fs::symlink("loop", tmp.path().join("loop")).unwrap();
+        take_read_errors();
+        let mut out = Vec::new();
+        walk_movies(tmp.path(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(take_read_errors(), ReadErrors::default());
+        let mut personal = Vec::new();
+        walk_personal(tmp.path(), false, &mut personal);
+        assert_eq!(take_read_errors(), ReadErrors::default());
+
+        // SAFETY: no arguments, no failure mode.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads everything; the rest needs an ordinary user
+        }
+        let locked = tmp.path().join("Locked (2001)");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("Locked (2001).mkv"), b"x").unwrap();
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let mut out = Vec::new();
+        walk_movies(tmp.path(), &mut out);
+        let errors = take_read_errors();
+        let mut personal = Vec::new();
+        walk_personal(tmp.path(), false, &mut personal);
+        let personal_errors = take_read_errors();
+        std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(out.len(), 1, "the readable film is still found");
+        assert_eq!((errors.count, errors.first.as_ref().map(|(p, _)| p.clone())), (1, Some(locked.clone())));
+        assert_eq!(personal_errors.count, 1);
+        // Asking again starts from nothing.
+        assert_eq!(take_read_errors(), ReadErrors::default());
+    }
     use std::fs;
 
     fn touch(root: &Path, rel: &str) {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn names_in_cyrillic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "Головоломка 2_2024_BDRip-AVC.mkv",
+            "Побег из Шоушенка (The Shawshank Redemption) 1994 BDRip.mkv",
+            // The way macOS stores "Тёмный рыцарь": letters and their marks apart.
+            "Те\u{0308}мныи\u{0306} рыцарь (2008).mkv",
+            "Те\u{0308}мныи\u{0306} рыцарь (2008).en.srt",
+            "Брат 2 (2000)/Брат 2.mkv",
+            "Брат 2 (2000)/Субтитры/Брат 2.eng.srt",
+            "Брат 2 (2000)/Трейлеры/Трейлер.mp4",
+            "Брат 2 (2000)/Сэмпл/sample.mkv",
+            "Сериалы/Во все тяжкие (2008)/Сезон 1/Во все тяжкие - 1 сезон 1 серия.mkv",
+            "Сериалы/Во все тяжкие (2008)/Сезон 1/02 серия.mkv",
+            "Сериалы/Во все тяжкие (2008)/2-й сезон/3-я серия.mkv",
+            "Сериалы/Чернобыль. Сезон 1. Серия 2.mkv",
+            "Сериалы/Чернобыль s01e01.mkv",
+        ] {
+            touch(r, f);
+        }
+        // A subtitle file that does not name its language, in Windows-1251 as most older ones are.
+        let speech = "1\n00:00:01,000 --> 00:00:04,000\nВы гангстеры? Нет, мы русские.\n\n2\n00:00:05,000 --> 00:00:08,000\n\
+                      В чём сила, брат? Сила в правде, у кого правда, тот и сильней.\n";
+        fs::write(r.join("Брат 2 (2000)/Брат 2.srt"), encoding_rs::WINDOWS_1251.encode(speech).0).unwrap();
+
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        out.retain(|i| !i.key.contains("Сериалы"));
+        out.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        let titles: Vec<_> = out.iter().map(|i| (i.name.title.as_str(), i.name.year, i.alt_title.as_deref())).collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("Брат 2", Some(2000), None),
+                ("Головоломка 2", Some(2024), None),
+                ("Побег из Шоушенка", Some(1994), Some("The Shawshank Redemption")),
+                ("Тёмный рыцарь", Some(2008), None),
+            ]
+        );
+        let brat = &out[0];
+        let subs: Vec<_> = brat.files[0].sidecars.iter().map(|s| s.lang.as_deref()).collect();
+        assert_eq!(subs, vec![Some("ru"), Some("en")], "one told by its text, one by its name in the Субтитры folder");
+        let extras: Vec<_> = brat.files.iter().filter_map(|f| f.extra_type).collect();
+        assert_eq!(extras, vec!["trailer"], "the trailer is an extra, the sample is nothing");
+        // The subtitle next to the film stored the macOS way is found whatever form its own name is in.
+        assert_eq!(out[3].files[0].sidecars.len(), 1);
+
+        let mut shows = Vec::new();
+        walk_shows(&r.join("Сериалы"), &mut shows);
+        shows.sort_by(|a, b| a.name.title.cmp(&b.name.title));
+        let episodes = |show: &FoundItem| -> Vec<(i32, i32)> {
+            show.children.iter().flat_map(|s| s.children.iter().map(|e| (e.season.unwrap(), e.index.unwrap()))).collect()
+        };
+        assert_eq!(
+            (shows[0].name.title.as_str(), shows[0].name.year, episodes(&shows[0])),
+            ("Во все тяжкие", Some(2008), vec![(1, 1), (1, 2), (2, 3)])
+        );
+        assert_eq!((shows[1].name.title.as_str(), episodes(&shows[1])), ("Чернобыль", vec![(1, 1), (1, 2)]));
+    }
+
+    #[test]
+    fn films_kept_together_are_a_series_without_their_numbers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            // Loose in one folder, numbered: the layout of the library this was written for.
+            "The Hunger Games/01. Голодные игры (2012) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/02. Голодные игры - И вспыхнет пламя (2013) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/03. Голодные игры - Сойка-пересмешница. Часть 1(2014) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip 1080p [HEVC] 10 bit.mkv",
+            "The Hunger Games/04. Голодные игры - Сойка-пересмешница. Часть 2(2015) BDRip 1080p [HEVC] 10 bit.ru.srt",
+            // One film to a folder, numbered.
+            "Брат/1. Брат (1997)/Брат.mkv",
+            "Брат/2. Брат 2 (2000)/Брат 2.mkv",
+            // Named alike, no numbers.
+            "Назад в будущее/Назад в будущее (1985).mkv",
+            "Назад в будущее/Назад в будущее 2 (1989).mkv",
+            "Назад в будущее/Назад в будущее 3 (1990).mkv",
+            // Films that only share a folder.
+            "Ghibli/Princess Mononoke (1997).mkv",
+            "Ghibli/Porco Rosso (1992).mkv",
+            // Numbered, but not a series by name: the folder says what they are.
+            "Советские комедии/1. Бриллиантовая рука (1968).mkv",
+            "Советские комедии/2. Кавказская пленница (1966).mkv",
+            // One numbered name among others is a title.
+            "Разное/1. Mai (2008).mkv",
+            "Разное/Heat (1995).mkv",
+            // In the library's own folder numbers go, and nothing is a series.
+            "001. Сталкер (1979).mkv",
+            "002. Солярис (1972).mkv",
+        ] {
+            touch(r, f);
+        }
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        // A film as the walk found it: its title, its year, and the series it is in with its place there.
+        type Seen = (String, Option<i32>, Option<(String, i32)>);
+        let mut seen: Vec<Seen> = out.iter().map(|i| (i.name.title.clone(), i.name.year, i.series.clone())).collect();
+        seen.sort();
+        let series = |name: &str, place: i32| Some((name.to_string(), place));
+        let film = |title: &str, year: i32, series: Option<(String, i32)>| -> Seen { (title.to_string(), Some(year), series) };
+        let mut expect: Vec<Seen> = vec![
+            film("1. Mai", 2008, None),
+            film("Heat", 1995, None),
+            film("Porco Rosso", 1992, None),
+            film("Princess Mononoke", 1997, None),
+            film("Бриллиантовая рука", 1968, series("Советские комедии", 1)),
+            film("Брат", 1997, series("Брат", 1)),
+            film("Брат 2", 2000, series("Брат", 2)),
+            film("Голодные игры", 2012, series("Голодные игры", 1)),
+            film("Голодные игры - И вспыхнет пламя", 2013, series("Голодные игры", 2)),
+            film("Голодные игры - Сойка-пересмешница. Часть 1", 2014, series("Голодные игры", 3)),
+            film("Голодные игры - Сойка-пересмешница. Часть 2", 2015, series("Голодные игры", 4)),
+            film("Кавказская пленница", 1966, series("Советские комедии", 2)),
+            film("Назад в будущее", 1985, series("Назад в будущее", 0)),
+            film("Назад в будущее 2", 1989, series("Назад в будущее", 0)),
+            film("Назад в будущее 3", 1990, series("Назад в будущее", 0)),
+            film("Солярис", 1972, None),
+            film("Сталкер", 1979, None),
+        ];
+        expect.sort();
+        assert_eq!(seen, expect);
+        // The subtitle next to a numbered film is still found by the file's whole name.
+        let part2 = out.iter().find(|i| i.name.title.ends_with("Часть 2")).unwrap();
+        assert_eq!(part2.files[0].sidecars.len(), 1);
+    }
+
+    #[test]
+    fn names_that_are_not_text_are_left_out_and_counted() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        touch(r, "Сталкер (1979).mkv");
+        // "Старый фильм (1985).mkv" and a folder "Кино", as bytes of Windows-1251: what an old FTP client left behind.
+        let odd_file = r.join(std::ffi::OsStr::from_bytes(b"\xd1\xf2\xe0\xf0\xfb\xe9 \xf4\xe8\xeb\xfc\xec (1985).mkv"));
+        let odd_dir = r.join(std::ffi::OsStr::from_bytes(b"\xca\xe8\xed\xee"));
+        if fs::write(&odd_file, b"x").is_err() || fs::create_dir(&odd_dir).is_err() {
+            return; // this file system only takes UTF-8 names, so there is nothing to meet
+        }
+        fs::write(odd_dir.join("Inside (2000).mkv"), b"x").unwrap();
+        take_read_errors();
+        let mut out = Vec::new();
+        walk_movies(r, &mut out);
+        let errors = take_read_errors();
+        assert_eq!(out.iter().map(|i| i.name.title.as_str()).collect::<Vec<_>>(), vec!["Сталкер"]);
+        assert_eq!((errors.count, errors.odd_names), (0, 2), "left out, and not taken for storage that cannot be read");
+        assert!(errors.first_odd_name.is_some_and(|p| p == odd_file || p == odd_dir));
+
+        let mut personal = Vec::new();
+        walk_personal(r, false, &mut personal);
+        let errors = take_read_errors();
+        assert_eq!(personal.iter().map(|a| a.children.len()).sum::<usize>(), 1);
+        assert_eq!((errors.count, errors.odd_names), (0, 2));
     }
 
     #[test]
