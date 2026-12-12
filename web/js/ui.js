@@ -1,5 +1,10 @@
 // DOM helpers, formatting and the small shared widgets (cards, dialogs, toasts).
 
+import { t, tn, tServer, language } from './i18n.js';
+
+// Dates in the language of the menus; in the browser's own way of writing them when that is the same language.
+const locale = () => ((navigator.language || '').slice(0, 2).toLowerCase() === language() ? undefined : language());
+
 const SVG = {
   play: '<svg viewBox="0 0 24 24" class="solid"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l13-7.5a1 1 0 0 0 0-1.72l-13-7.5A1 1 0 0 0 7 4.5z"/></svg>',
   pause: '<svg viewBox="0 0 24 24" class="solid"><rect x="5.5" y="4" width="4.6" height="16" rx="1.2"/><rect x="13.9" y="4" width="4.6" height="16" rx="1.2"/></svg>',
@@ -54,9 +59,9 @@ export const fmt = {
   duration(sec) {
     if (!sec || sec < 1) return '';
     const m = Math.round(sec / 60);
-    if (m < 1) return `${Math.round(sec)} s`;
-    if (m < 60) return `${m} min`;
-    return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+    if (m < 1) return t`${Math.round(sec)} s`;
+    if (m < 60) return t`${m} min`;
+    return m % 60 ? t`${Math.floor(m / 60)} h ${m % 60} min` : t`${m / 60} h`;
   },
   /** 3723 -> "1:02:03" */
   clock(sec) {
@@ -67,19 +72,19 @@ export const fmt = {
   },
   // Capture times are stored as wall-clock values, so they are shown in UTC.
   day(ts) {
-    return new Date(ts * 1000).toLocaleDateString(undefined, { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    return new Date(ts * 1000).toLocaleDateString(locale(), { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   },
   date(ts) {
-    return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    return new Date(ts * 1000).toLocaleDateString(locale(), { year: 'numeric', month: 'short', day: 'numeric' });
   },
   dateTime(ts) {
-    return new Date(ts * 1000).toLocaleString(undefined, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return new Date(ts * 1000).toLocaleString(locale(), { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   },
   ago(ts) {
     const s = Math.max(0, Date.now() / 1000 - ts);
-    if (s < 90) return 'just now';
-    if (s < 3600) return `${Math.round(s / 60)} min ago`;
-    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    if (s < 90) return t('just now');
+    if (s < 3600) return t`${Math.round(s / 60)} min ago`;
+    if (s < 86400) return t`${Math.round(s / 3600)} h ago`;
     return fmt.date(ts);
   },
   bytes(n) {
@@ -87,12 +92,12 @@ export const fmt = {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+    return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${t(units[i])}`;
   },
   episode(it) {
     if (it.season === null || it.season === undefined) return '';
     const e = it.index_end ? `${it.index}–${it.index_end}` : it.index;
-    return it.season === 0 ? `Special ${e}` : `S${it.season} E${e}`;
+    return it.season === 0 ? t`Special ${e}` : t`S${it.season} E${e}`;
   },
 };
 
@@ -111,11 +116,11 @@ export function img(url, { widths = [320, 480, 780], sizes = '30vw', alt = '', e
 
 function playedMark(it) {
   if (it.kind === 'show' || it.kind === 'season') {
-    if (it.unplayed === 0 && it.children > 0) return h('span', { class: 'mark done', title: 'Watched' }, icon('check'));
-    if (it.unplayed > 0) return h('span', { class: 'mark', title: `${it.unplayed} unwatched` }, String(it.unplayed));
+    if (it.unplayed === 0 && it.children > 0) return h('span', { class: 'mark done', title: t('Watched') }, icon('check'));
+    if (it.unplayed > 0) return h('span', { class: 'mark', title: t`${it.unplayed} unwatched` }, String(it.unplayed));
     return null;
   }
-  return it.state && it.state.played ? h('span', { class: 'mark done', title: 'Watched' }, icon('check')) : null;
+  return it.state && it.state.played ? h('span', { class: 'mark done', title: t('Watched') }, icon('check')) : null;
 }
 
 function progressBar(it) {
@@ -145,7 +150,7 @@ const languageName = (() => {
 export function languageBoxes(it, max = 3) {
   const langs = (it.languages || []).filter(Boolean);
   if (!langs.length) return null;
-  const label = `Audio in ${langs.map(languageName).join(', ')}`;
+  const label = t`Audio in ${langs.map(languageName).join(', ')}`;
   return h('span', { class: 'langs', title: label, 'aria-label': label },
     langs.slice(0, max).map((l) => h('b', {}, l.toUpperCase())), langs.length > max ? h('b', {}, `+${langs.length - max}`) : null);
 }
@@ -163,15 +168,15 @@ export function posterCard(it, opts = {}) {
     it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
     series ? null : progressBar(it), series ? null : playedMark(it));
   const sub = opts.sub !== undefined ? opts.sub
-    : series ? `${series.count} films`
-      : it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '';
+    : series ? tn(series.count, '{0} film', '{0} films')
+      : it.kind === 'season' ? tn(it.children, '{0} episode', '{0} episodes') : it.year || '';
   const boxes = series || opts.sub !== undefined ? null : languageBoxes(it);
   const card = h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
     h('div', { class: 'title' }, title), sub || boxes ? h('div', { class: 'sub' }, sub ? h('span', {}, sub) : null, boxes) : null);
   if (!opts.onFetch || series || it.fetched || !['movie', 'show'].includes(it.kind)) return card;
   // The button sits on the card, not in it: a link cannot hold a button. A remote's arrows pass it by.
   return h('div', { class: 'card-wrap' }, card,
-    h('button', { class: 'fetch-one', type: 'button', title: 'Fetch its details', 'aria-label': `Fetch details for ${title}`, 'data-nav': 'skip',
+    h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch')));
 }
 
@@ -180,7 +185,7 @@ export function wideCard(it, opts = {}) {
   const title = opts.title || (it.kind === 'episode' && it.root_title ? it.root_title : it.title);
   const sub = opts.sub !== undefined ? opts.sub
     : it.kind === 'episode' ? `${fmt.episode(it)}  ${it.title}`
-      : it.kind === 'album' ? `${it.children} item${it.children === 1 ? '' : 's'}`
+      : it.kind === 'album' ? tn(it.children, '{0} item', '{0} items')
         : it.taken_at ? fmt.date(it.taken_at) : (it.year || '');
   const art = h('div', { class: 'art' },
     img(opts.image || it.images.thumb, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
@@ -232,7 +237,7 @@ export function dialog(title, build, { large = false } = {}) {
     const close = (value) => { result = value; dlg.close(); };
     const parts = build(close);
     dlg.append(h('div', { class: 'd-wrap' },
-      h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('close'))),
+      h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Close'), onclick: () => close() }, icon('close'))),
       h('div', { class: 'd-body' }, parts.body),
       parts.footer ? h('footer', {}, parts.footer) : null));
     dlg.addEventListener('close', () => { if (parts.onClose) parts.onClose(); dlg.remove(); resolve(result); });
@@ -245,7 +250,7 @@ export function confirmDialog(title, text, okLabel, danger) {
   return dialog(title, (close) => ({
     body: h('p', { class: 'lede' }, text),
     footer: [
-      h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, t('Cancel')),
       h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'button', onclick: () => close(true) }, okLabel),
     ],
   })).then(Boolean);

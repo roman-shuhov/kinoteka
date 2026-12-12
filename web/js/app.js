@@ -10,6 +10,7 @@ import { who, loadWho, signInForm, accountSheet } from './auth.js';
 import { stopMusic } from './music.js';
 import { setupWizard } from './setup.js';
 import { watchTelevisions } from './castbar.js';
+import { t, followSetting } from './i18n.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -29,6 +30,12 @@ history.scrollRestoration = 'manual';
   document.documentElement.classList.toggle('tv', saved !== null ? saved === '1' : guess);
 }
 document.getElementById('settings-link').append(icon('gear'));
+// The page around the views is written in English; its few words follow the menus too.
+document.getElementById('settings-link').setAttribute('aria-label', t('Settings'));
+document.querySelector('.wordmark').setAttribute('aria-label', t('Kinoteka, home'));
+searchInput.placeholder = t('Search titles');
+searchInput.setAttribute('aria-label', t('Search titles'));
+tabs.setAttribute('aria-label', t('Libraries'));
 const accountBtn = document.getElementById('account-btn');
 accountBtn.append(icon('user'));
 accountBtn.addEventListener('click', () => accountSheet(() => showSignIn(true)));
@@ -36,7 +43,7 @@ accountBtn.addEventListener('click', () => accountSheet(() => showSignIn(true)))
 /** The header shows who is signed in, or offers sign-in where that unlocks something. */
 function paintAccount() {
   accountBtn.hidden = !(who.user || (who.can_sign_in && !who.can_manage));
-  accountBtn.setAttribute('aria-label', who.user ? `Account: ${who.user.name}` : 'Sign in');
+  accountBtn.setAttribute('aria-label', who.user ? t`Account: ${who.user.name}` : t('Sign in'));
   accountBtn.classList.toggle('on', !!who.user);
 }
 
@@ -45,7 +52,7 @@ function showSignIn(optional) {
   state.token++;
   stopMusic();
   document.body.classList.add('signed-out');
-  document.title = 'Sign in — Kinoteka';
+  document.title = t('Sign in — Kinoteka');
   main.replaceChildren(signInForm({
     onDone: () => { document.body.classList.remove('signed-out'); start(); },
     onCancel: optional ? () => { document.body.classList.remove('signed-out'); render(); } : null,
@@ -56,8 +63,8 @@ function showSetup() {
   state.token++;
   stopMusic();
   document.body.classList.add('signed-out');
-  document.title = 'Setup — Kinoteka';
-  main.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Looking at this server…')));
+  document.title = t('Setup — Kinoteka');
+  main.replaceChildren(h('div', { class: 'empty' }, h('p', {}, t('Looking at this server…'))));
   setupWizard({
     onDone: () => {
       document.body.classList.remove('signed-out');
@@ -83,9 +90,9 @@ function paintTabs(current) {
   if (current !== undefined) state.tab = current;
   const tab = (key, label, href) => h('a', { class: 'tab', href, 'aria-current': state.tab === key ? 'page' : null }, label);
   tabs.replaceChildren(
-    tab('home', 'Home', '#/'),
+    tab('home', t('Home'), '#/'),
     ...state.libraries.map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
-    tab('collections', 'Collections', '#/collections'));
+    tab('collections', t('Collections'), '#/collections'));
   const active = tabs.querySelector('[aria-current]');
   if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -123,18 +130,18 @@ async function render({ keepScroll = false, restore = false } = {}) {
     case 'search': view = views.searchView(ctx); break;
     case 'settings': view = settingsView(ctx); break;
     case 'setup': if (who.can_manage) { showSetup(); return; } view = views.homeView(ctx); break;
-    default: view = Promise.resolve(h('div', { class: 'empty' }, h('h1', {}, 'Not here'), h('p', {}, 'There is no such page.'), h('a', { class: 'btn', href: '#/' }, 'Go to the start page')));
+    default: view = Promise.resolve(h('div', { class: 'empty' }, h('h1', {}, t('Not here')), h('p', {}, t('There is no such page.')), h('a', { class: 'btn', href: '#/' }, t('Go to the start page'))));
   }
   paintTabs(tab);
   document.getElementById('settings-link').toggleAttribute('aria-current', parts[0] === 'settings');
   // Only show a placeholder when the page takes a moment, to avoid flicker.
-  const slow = setTimeout(() => { if (token === state.token && !keepScroll) main.replaceChildren(h('p', { class: 'loading' }, 'Loading…')); }, 400);
+  const slow = setTimeout(() => { if (token === state.token && !keepScroll) main.replaceChildren(h('p', { class: 'loading' }, t('Loading…'))); }, 400);
   let el;
   try {
     el = await view;
   } catch (e) {
-    el = h('div', { class: 'empty' }, h('h1', {}, 'This page could not be loaded'), h('p', {}, e.message || String(e)),
-      h('button', { class: 'btn', type: 'button', onclick: () => render() }, 'Try again'));
+    el = h('div', { class: 'empty' }, h('h1', {}, t('This page could not be loaded')), h('p', {}, e.message || String(e)),
+      h('button', { class: 'btn', type: 'button', onclick: () => render() }, t('Try again')));
   }
   clearTimeout(slow);
   if (token !== state.token) return;
@@ -144,9 +151,9 @@ async function render({ keepScroll = false, restore = false } = {}) {
   main.replaceChildren(el);
   scrollTo(0, y);
   if (focused) refocus(focused);
-  const titles = { settings: 'Settings', collections: 'Collections', search: 'Search' };
+  const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search') };
   const h1 = main.querySelector('h1');
-  document.title = `${titles[parts[0]] || (h1 ? h1.firstChild.textContent : '') || 'Home'} — Kinoteka`.replace(/^Home — /, '');
+  document.title = `${titles[parts[0]] || (h1 ? h1.firstChild.textContent : '') || t('Home')} — Kinoteka`.replace(/^Home — /, '');
 }
 
 function focusPath(el) {
@@ -212,10 +219,12 @@ state.trail.push(location.hash);
 const q = parseHash();
 if (q.parts[0] === 'search') searchInput.value = q.query.get('q') || '';
 loadWho().then(() => {
+  // The menus in the language the server says, which may mean loading the page again in it.
+  if (followSetting(who.ui_language)) return;
   if (who.sign_in_required) showSignIn(false);
   else if (who.setup_needed) showSetup();
   else start();
 }).catch((e) => {
-  main.replaceChildren(h('div', { class: 'empty' }, h('h1', {}, 'The server did not answer'), h('p', {}, e.message || String(e)),
-    h('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, 'Try again')));
+  main.replaceChildren(h('div', { class: 'empty' }, h('h1', {}, t('The server did not answer')), h('p', {}, e.message || String(e)),
+    h('button', { class: 'btn', type: 'button', onclick: () => location.reload() }, t('Try again'))));
 });

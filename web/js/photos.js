@@ -3,6 +3,7 @@
 import { h, icon, fmt, img } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { playItem, playError } from './player.js';
+import { t } from './i18n.js';
 
 /** Justified rows of thumbnails; every tile opens the viewer at that item. */
 export function contactSheet(items, all) {
@@ -11,7 +12,7 @@ export function contactSheet(items, all) {
 
 export function shot(it, all) {
   const ratio = it.width && it.height ? Math.max(0.5, Math.min(2.4, it.width / it.height)) : 1.5;
-  const label = it.kind === 'video' ? `Video, ${fmt.clock(it.duration)}` : it.title;
+  const label = it.kind === 'video' ? t`Video, ${fmt.clock(it.duration)}` : it.title;
   return h('button', {
     class: 'shot', type: 'button', 'aria-label': label, style: { aspectRatio: String(ratio), flexGrow: String(ratio) },
     onclick: () => openViewer(all, all.indexOf(it)),
@@ -25,13 +26,13 @@ export function openViewer(items, start) {
   const stage = h('div', { class: 'stage' });
   const name = h('b', {});
   const when = h('span', {});
-  const original = h('a', { class: 'btn small quiet', target: '_blank', rel: 'noopener' }, 'Full size');
-  const prev = h('button', { class: 'icon-btn side prev', type: 'button', 'aria-label': 'Previous', onclick: () => go(-1) }, icon('back'));
-  const next = h('button', { class: 'icon-btn side next', type: 'button', 'aria-label': 'Next', onclick: () => go(1) }, icon('next'));
+  const original = h('a', { class: 'btn small quiet', target: '_blank', rel: 'noopener' }, t('Full size'));
+  const prev = h('button', { class: 'icon-btn side prev', type: 'button', 'aria-label': t('Previous'), onclick: () => go(-1) }, icon('back'));
+  const next = h('button', { class: 'icon-btn side next', type: 'button', 'aria-label': t('Next'), onclick: () => go(1) }, icon('next'));
   const root = h('div', { class: 'viewer' },
     stage,
     h('div', { class: 'bar' },
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('close')),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Close'), onclick: () => close() }, icon('close')),
       h('div', { class: 'where' }, name, when),
       original),
     prev, next);
@@ -39,13 +40,13 @@ export function openViewer(items, start) {
   function show() {
     const it = items[index];
     name.textContent = it.title;
-    when.textContent = `${it.taken_at ? fmt.dateTime(it.taken_at) : ''}   ${index + 1} of ${items.length}`;
+    when.textContent = t`${it.taken_at ? fmt.dateTime(it.taken_at) : ''}   ${index + 1} of ${items.length}`;
     prev.hidden = index === 0;
     next.hidden = index === items.length - 1;
     if (it.kind === 'video') {
       original.hidden = true;
       stage.replaceChildren(h('button', {
-        class: 'shot', type: 'button', 'aria-label': `Play video, ${fmt.clock(it.duration)}`, style: { height: 'min(70vh, 56vw)', aspectRatio: '16 / 9', flexGrow: '0' },
+        class: 'shot', type: 'button', 'aria-label': t`Play video, ${fmt.clock(it.duration)}`, style: { height: 'min(70vh, 56vw)', aspectRatio: '16 / 9', flexGrow: '0' },
         onclick: () => playItem(it).catch(playError),
       }, img(it.images.thumb, { widths: [780, 1280], sizes: '90vw', eager: true }), h('span', { class: 'dur' }, icon('play'), fmt.clock(it.duration))));
     } else {

@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { refreshTelevisions } from './castbar.js';
+import { t, tServer } from './i18n.js';
 
 let caps = null;
 
@@ -49,7 +50,7 @@ export async function playItem(item, opts = {}) {
   if (current) return;
   let detail = item.files ? item : await api.get(`/items/${item.id}`);
   let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId)) || detail.files[0];
-  if (!file) throw new Error('There is no playable file for this item.');
+  if (!file) throw new Error(t('There is no playable file for this item.'));
   const isExtra = file.role !== 'main';
   let start = opts.start;
   if (start === undefined) {
@@ -75,20 +76,20 @@ export async function playItem(item, opts = {}) {
   const buf = h('div', { class: 'buf' });
   const knob = h('div', { class: 'knob' });
   const track = h('div', { class: 'track' }, buf, pos);
-  const seek = h('div', { class: 'seek', tabindex: '0', role: 'slider', 'aria-label': 'Position', 'aria-valuemin': '0' }, track, knob);
+  const seek = h('div', { class: 'seek', tabindex: '0', role: 'slider', 'aria-label': t('Position'), 'aria-valuemin': '0' }, track, knob);
   const time = h('span', { class: 'time' }, '0:00');
-  const playBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Play', onclick: () => toggle() }, icon('play'));
-  const nextBtn = h('button', { class: 'text-btn', type: 'button', hidden: true, onclick: () => playNext() }, icon('skip'), h('span', { class: 'hide-narrow' }, 'Next episode'));
-  const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu() }, icon('gear'), h('span', { class: 'hide-narrow' }, 'Audio and subtitles'));
+  const playBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Play'), onclick: () => toggle() }, icon('play'));
+  const nextBtn = h('button', { class: 'text-btn', type: 'button', hidden: true, onclick: () => playNext() }, icon('skip'), h('span', { class: 'hide-narrow' }, t('Next episode')));
+  const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu() }, icon('gear'), h('span', { class: 'hide-narrow' }, t('Audio and subtitles')));
   // Lists the televisions the server knows, and AirPlay where the browser has it.
-  const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': 'Play on a television', title: 'Play on a television', onclick: () => toggleTvMenu() }, icon('tv'));
+  const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Play on a television'), title: t('Play on a television'), onclick: () => toggleTvMenu() }, icon('tv'));
   const onTvText = h('span', {});
   const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), onTvText);
   const root = h('div', { class: 'player' },
     video,
     h('div', { class: 'chrome' },
       h('div', { class: 'p-top' },
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close player', onclick: () => close() }, icon('back')),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Close player'), onclick: () => close() }, icon('back')),
         h('div', { class: 'what' }, title, subtitle),
         h('span', { class: 'grow' }),
         onTv),
@@ -97,14 +98,14 @@ export async function playItem(item, opts = {}) {
         seek,
         h('div', { class: 'p-row' },
           playBtn,
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back 10 seconds', onclick: () => skip(-10) }, icon('back10')),
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Forward 10 seconds', onclick: () => skip(10) }, icon('fwd10')),
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Back 10 seconds'), onclick: () => skip(-10) }, icon('back10')),
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Forward 10 seconds'), onclick: () => skip(10) }, icon('fwd10')),
           time,
           h('span', { class: 'grow' }),
           nextBtn,
           tvBtn,
           optionsBtn,
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Full screen', onclick: () => fullscreen() }, icon('full'))))));
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Full screen'), onclick: () => fullscreen() }, icon('full'))))));
   // ── television ──
   function closeMenu() {
     if (st.menu) { st.menu.remove(); st.menu = null; }
@@ -112,9 +113,9 @@ export async function playItem(item, opts = {}) {
     tvBtn.setAttribute('aria-expanded', 'false');
   }
   function paintOnTv() {
-    const where = st.tv ? st.tv.name : st.airplayOn ? 'AirPlay' : '';
+    const where = st.tv ? st.tv.name : st.airplayOn ? t('AirPlay') : '';
     onTv.hidden = !where;
-    onTvText.textContent = where ? `Playing on ${where}` : '';
+    onTvText.textContent = where ? t`Playing on ${where}` : '';
     tvBtn.classList.toggle('on', !!where);
     wake();
   }
@@ -128,7 +129,7 @@ export async function playItem(item, opts = {}) {
     const open = !(st.menu && st.menu.dataset.kind === 'tv');
     closeMenu();
     if (!open) return;
-    const menu = h('div', { class: 'menu', role: 'menu', 'aria-label': 'Play on', 'data-kind': 'tv' }, h('h3', {}, 'Play on'), h('p', { class: 'note' }, 'Looking for televisions…'));
+    const menu = h('div', { class: 'menu', role: 'menu', 'aria-label': t('Play on'), 'data-kind': 'tv' }, h('h3', {}, t('Play on')), h('p', { class: 'note' }, t('Looking for televisions…')));
     st.menu = menu;
     tvBtn.setAttribute('aria-expanded', 'true');
     root.querySelector('.chrome').append(menu);
@@ -142,26 +143,26 @@ export async function playItem(item, opts = {}) {
     const entry = (label, small, checked, fn) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked),
       onclick: () => { closeMenu(); fn(); tvBtn.focus(); } }, h('span', { class: 'grow' }, label), small ? h('small', {}, small) : null);
     const tvs = list ? list.tvs : [];
-    const none = !list ? 'The server did not answer.'
-      : list.search_failed ? 'The server cannot look for televisions on its network. One can be added by its address in Settings.'
-        : 'No television was found on the network. One on another part of the network can be added by its address in Settings.';
-    menu.replaceChildren(...[h('h3', {}, 'Play on'),
-      entry('This device', '', !st.tv && !st.airplayOn, () => { if (st.tv) backHere(); else if (st.airplayOn) video.webkitShowPlaybackTargetPicker(); }),
+    const none = !list ? t('The server did not answer.')
+      : list.search_failed ? t('The server cannot look for televisions on its network. One can be added by its address in Settings.')
+        : t('No television was found on the network. One on another part of the network can be added by its address in Settings.');
+    menu.replaceChildren(...[h('h3', {}, t('Play on')),
+      entry(t('This device'), '', !st.tv && !st.airplayOn, () => { if (st.tv) backHere(); else if (st.airplayOn) video.webkitShowPlaybackTargetPicker(); }),
       ...tvs.map((tv) => entry(tv.name, tv.model || tv.address, !!st.tv && st.tv.id === tv.id, () => castTo(tv, position()))),
-      airplay ? entry('AirPlay', 'Apple TV, and televisions with AirPlay', st.airplayOn, () => video.webkitShowPlaybackTargetPicker()) : null,
+      airplay ? entry(t('AirPlay'), t('Apple TV, and televisions with AirPlay'), st.airplayOn, () => video.webkitShowPlaybackTargetPicker()) : null,
       tvs.length ? null : h('p', { class: 'note' }, none)].filter(Boolean));
     const checked = menu.querySelector('[aria-checked="true"]') || menu.querySelector('button');
     if (checked) checked.focus();
   }
   /** Where the film is on the television: it reports about once a second, and plays on in between. */
   function tvPosition() {
-    const t = st.tv;
-    const p = t.state === 'playing' ? t.position + (performance.now() - t.at) / 1000 : t.position;
+    const now = st.tv;
+    const p = now.state === 'playing' ? now.position + (performance.now() - now.at) / 1000 : now.position;
     return st.duration ? Math.min(p, st.duration) : p;
   }
   async function castTo(tv, at) {
     const first = !st.tv;
-    if (first) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': `Connecting to ${tv.name}` }));
+    if (first) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t`Connecting to ${tv.name}` }));
     let status;
     try {
       status = await api.post('/cast/play', { tv: tv.id, file: file.id, start: Math.max(0, at || 0), audio: st.audio, subtitle: st.sub });
@@ -181,7 +182,7 @@ export async function playItem(item, opts = {}) {
     if (status.duration) st.duration = status.duration;
     paintOnTv();
     mid.replaceChildren(h('div', { class: 'tv-card' }, icon('tv'), h('b', { class: 'tv-state' }), h('span', { class: 'tv-what' }, title.textContent),
-      h('button', { class: 'btn', type: 'button', onclick: () => backHere() }, 'Play here instead')));
+      h('button', { class: 'btn', type: 'button', onclick: () => backHere() }, t('Play here instead'))));
     paintTvState();
     clearTimeout(st.tvTimer);
     clearInterval(st.tvTick);
@@ -189,13 +190,13 @@ export async function playItem(item, opts = {}) {
     st.tvTick = setInterval(paint, 500);
   }
   function paintTvState() {
-    const t = st.tv;
-    if (!t) return;
-    const going = t.state === 'playing' || t.state === 'buffering' || t.state === 'starting';
+    const now = st.tv;
+    if (!now) return;
+    const going = now.state === 'playing' || now.state === 'buffering' || now.state === 'starting';
     playBtn.replaceChildren(icon(going ? 'pause' : 'play'));
-    playBtn.setAttribute('aria-label', going ? 'Pause' : 'Play');
+    playBtn.setAttribute('aria-label', going ? t('Pause') : t('Play'));
     const line = mid.querySelector('.tv-state');
-    if (line) line.textContent = { starting: `Starting on ${t.name}…`, buffering: `Loading on ${t.name}…`, paused: `Paused on ${t.name}` }[t.state] || `Playing on ${t.name}`;
+    if (line) line.textContent = { starting: t`Starting on ${now.name}…`, buffering: t`Loading on ${now.name}…`, paused: t`Paused on ${now.name}` }[now.state] || t`Playing on ${now.name}`;
     paint();
   }
   async function pollTv() {
@@ -206,24 +207,25 @@ export async function playItem(item, opts = {}) {
     if (!list) { st.tvTimer = setTimeout(pollTv, 2000); return; }
     const tv = list.tvs.find((one) => one.id === me.id);
     const p = tv && tv.playing;
-    if (!p || p.file !== file.id) { leaveTv(`${me.name} is playing something else now.`); return; }
+    if (!p || p.file !== file.id) { leaveTv(t`${me.name} is playing something else now.`); return; }
     Object.assign(me, { state: p.state, position: p.position, duration: p.duration, at: performance.now() });
     if (p.duration) st.duration = p.duration;
     if (p.state === 'ended') { tvEnded(); return; }
     if (p.state === 'stopped' || p.state === 'failed') {
-      leaveTv(p.error ? `${me.name}: ${p.error.charAt(0).toUpperCase()}${p.error.slice(1)}.` : null);
+      const why = p.error ? tServer(p.error) : '';
+      leaveTv(why ? `${me.name}: ${why.charAt(0).toUpperCase()}${why.slice(1)}.` : null);
       return;
     }
     paintTvState();
     st.tvTimer = setTimeout(pollTv, 1000);
   }
   function tvDo(action, at) {
-    const t = st.tv;
-    if (action === 'seek') { t.position = at; t.at = performance.now(); }
-    if (action === 'pause') { t.position = tvPosition(); t.at = performance.now(); t.state = 'paused'; }
-    if (action === 'play') { t.at = performance.now(); t.state = 'playing'; }
+    const now = st.tv;
+    if (action === 'seek') { now.position = at; now.at = performance.now(); }
+    if (action === 'pause') { now.position = tvPosition(); now.at = performance.now(); now.state = 'paused'; }
+    if (action === 'play') { now.at = performance.now(); now.state = 'playing'; }
     paintTvState();
-    api.post('/cast/control', { tv: t.id, action, position: at }).catch((e) => toast(e.message, 'error'));
+    api.post('/cast/control', { tv: now.id, action, position: at }).catch((e) => toast(e.message, 'error'));
   }
   /** Back to this device, where the television got to. Playing on here if asked, waiting for a press if not. */
   function leaveTv(message, resume) {
@@ -252,7 +254,7 @@ export async function playItem(item, opts = {}) {
 
   function describe() {
     if (isExtra) {
-      title.textContent = file.label || file.extra_label || 'Extra';
+      title.textContent = file.label || file.extra_label || t('Extra');
       subtitle.textContent = detail.title;
     } else if (detail.kind === 'episode') {
       title.textContent = detail.title;
@@ -289,12 +291,12 @@ export async function playItem(item, opts = {}) {
   async function load(at, { paused } = {}) {
     // Until the element has moved to where it was asked to start, that is where the film is.
     st.loadAt = at || 0;
-    mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': 'Loading' }));
+    mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t('Loading') }));
     let info;
     try {
       info = await api.post(`/files/${file.id}/playback`, { caps: capabilities(), audio: st.audio, quality: st.quality, start: at, force_transcode: st.force });
     } catch (e) {
-      notice('This cannot be played', e.message, { label: 'Try again', run: () => load(at) });
+      notice(t('This cannot be played'), e.message, { label: t('Try again'), run: () => load(at) });
       return;
     }
     if (st.closed) {
@@ -326,7 +328,7 @@ export async function playItem(item, opts = {}) {
           hls.startLoad();
         } else {
           const where = video.currentTime;
-          notice('Playback stopped', 'The server could not keep the stream going.', { label: 'Try again', run: () => load(where) });
+          notice(t('Playback stopped'), t('The server could not keep the stream going.'), { label: t('Try again'), run: () => load(where) });
         }
       });
       hls.loadSource(info.url);
@@ -335,7 +337,7 @@ export async function playItem(item, opts = {}) {
       video.src = info.url; // Safari plays HLS natively
       video.addEventListener('loadedmetadata', startAt, { once: true });
     } else {
-      notice('This browser cannot play this file', 'It needs converting, and this browser supports neither direct playback nor HLS streaming.');
+      notice(t('This browser cannot play this file'), t('It needs converting, and this browser supports neither direct playback nor HLS streaming.'));
       return;
     }
     for (const s of info.subtitles) {
@@ -355,7 +357,7 @@ export async function playItem(item, opts = {}) {
 
   // ── controls ──
   function showBigPlay() {
-    mid.replaceChildren(h('button', { class: 'big', type: 'button', 'aria-label': 'Play', onclick: () => video.play() }, icon('play')));
+    mid.replaceChildren(h('button', { class: 'big', type: 'button', 'aria-label': t('Play'), onclick: () => video.play() }, icon('play')));
   }
   function toggle() {
     if (st.tv) { tvDo(st.tv.state === 'paused' ? 'play' : 'pause'); return; }
@@ -387,7 +389,7 @@ export async function playItem(item, opts = {}) {
     buf.style.width = d ? `${Math.min(1, end / d) * 100}%` : '0';
     time.textContent = `${fmt.clock(p)} / ${fmt.clock(d)}`;
     seek.setAttribute('aria-valuenow', String(Math.round(p)));
-    seek.setAttribute('aria-valuetext', `${fmt.clock(p)} of ${fmt.clock(d)}`);
+    seek.setAttribute('aria-valuetext', t`${fmt.clock(p)} of ${fmt.clock(d)}`);
   }
   function paintChapters() {
     seek.querySelectorAll('.chapter').forEach((c) => c.remove());
@@ -437,15 +439,15 @@ export async function playItem(item, opts = {}) {
       h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked), disabled, onclick: () => { toggleMenu(false); fn(); optionsBtn.focus(); } }, label);
     const sections = [];
     if (info.audio.length > 1) {
-      sections.push(h('h3', {}, 'Audio'), info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); })));
+      sections.push(h('h3', {}, t('Audio')), info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); })));
     }
     // A television takes subtitles with the film: changing them hands it over again, from where it is.
     const subtitle = (id) => { st.sub = id; if (st.tv) castTo(st.tv, tvPosition()); else applySubtitle(); };
-    sections.push(h('h3', {}, 'Subtitles'), item('Off', st.sub === null, () => subtitle(null)),
+    sections.push(h('h3', {}, t('Subtitles')), item(t('Off'), st.sub === null, () => subtitle(null)),
       info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported)));
     if (info.qualities.length && !st.tv) {
-      const now = info.method === 'hls' ? `converting to ${info.transcode.height}p` : 'original file';
-      sections.push(h('h3', {}, `Quality (${now})`), item('Automatic', st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
+      const now = info.method === 'hls' ? t`converting to ${info.transcode.height}p` : t('original file');
+      sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
         info.qualities.map((q) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); })));
     }
     st.menu = h('div', { class: 'menu', role: 'menu', 'data-kind': 'options' }, sections);
@@ -524,7 +526,7 @@ export async function playItem(item, opts = {}) {
   video.addEventListener('playing', () => {
     mid.replaceChildren();
     playBtn.replaceChildren(icon('pause'));
-    playBtn.setAttribute('aria-label', 'Pause');
+    playBtn.setAttribute('aria-label', t('Pause'));
     if (!st.started) {
       st.started = true;
       report('start');
@@ -537,11 +539,11 @@ export async function playItem(item, opts = {}) {
   video.addEventListener('pause', () => {
     if (st.tv) return;
     playBtn.replaceChildren(icon('play'));
-    playBtn.setAttribute('aria-label', 'Play');
+    playBtn.setAttribute('aria-label', t('Play'));
     if (!video.ended && !st.closed && video.readyState > 0) { st.userPaused = true; report('pause'); showBigPlay(); }
     root.classList.remove('idle');
   });
-  video.addEventListener('waiting', () => { if (!mid.querySelector('.notice')) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': 'Loading' })); });
+  video.addEventListener('waiting', () => { if (!mid.querySelector('.notice')) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t('Loading') })); });
   video.addEventListener('canplay', () => { if (mid.querySelector('.spinner')) mid.replaceChildren(); });
   video.addEventListener('timeupdate', () => {
     paint();
@@ -566,7 +568,7 @@ export async function playItem(item, opts = {}) {
       st.force = true;
       load(where);
     } else {
-      notice('This cannot be played', 'The browser reported a decoding error.', { label: 'Try again', run: () => load(where) });
+      notice(t('This cannot be played'), t('The browser reported a decoding error.'), { label: t('Try again'), run: () => load(where) });
     }
   });
 

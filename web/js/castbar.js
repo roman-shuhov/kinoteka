@@ -3,6 +3,7 @@
 
 import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
+import { t } from './i18n.js';
 
 export const LIVE = ['starting', 'buffering', 'playing', 'paused'];
 let bar = null;
@@ -29,7 +30,7 @@ export async function refreshTelevisions() {
     return;
   }
   if (document.querySelector('.player')) { hide(); return; }
-  const live = list.tvs.filter((t) => t.playing && LIVE.includes(t.playing.state));
+  const live = list.tvs.filter((tv) => tv.playing && LIVE.includes(tv.playing.state));
   if (!live.length) { hide(); return; }
   paint(live);
   timer = setTimeout(refreshTelevisions, 2000);
@@ -46,7 +47,7 @@ async function order(tv, action) {
 
 function paint(live) {
   if (!bar) {
-    bar = h('div', { class: 'castbar', role: 'region', 'aria-label': 'Playing on a television' });
+    bar = h('div', { class: 'castbar', role: 'region', 'aria-label': t('Playing on a television') });
     document.body.append(bar);
   }
   bar.replaceChildren(...live.map((tv) => {
@@ -56,10 +57,10 @@ function paint(live) {
     return h('div', { class: 'cast-row' },
       icon('tv'),
       h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),
-        h('span', {}, p.duration ? `${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where)),
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? `Pause on ${tv.name}` : `Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
+        h('span', {}, p.duration ? t`${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where)),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? t`Pause on ${tv.name}` : t`Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
         icon(going ? 'pause' : 'play')),
-      h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, 'Stop'));
+      h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, t('Stop')));
   }));
   bar.hidden = false;
   document.body.classList.add('has-castbar');

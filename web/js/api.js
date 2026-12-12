@@ -1,4 +1,6 @@
 // Thin wrapper around the JSON API. Native apps use the same endpoints.
+import { t, tServer } from './i18n.js';
+
 const BASE = '/api/v1';
 
 export class ApiError extends Error {
@@ -21,7 +23,7 @@ async function request(method, path, body, isForm) {
   try {
     res = await fetch(BASE + path, init);
   } catch {
-    throw new Error('The server did not answer. Check that Kinoteka is running.');
+    throw new Error(t('The server did not answer. Check that Kinoteka is running.'));
   }
   const text = await res.text();
   let data = null;
@@ -29,7 +31,8 @@ async function request(method, path, body, isForm) {
   if (!res.ok) {
     // The session ended (or never existed): the app shows the sign-in form.
     if (res.status === 401 && data && data.sign_in) window.dispatchEvent(new CustomEvent('kinoteka:sign-in'));
-    throw new ApiError((data && data.error) || `Request failed (${res.status})`, res.status, data);
+    // The server writes in English; its common messages are shown in the language of the menus.
+    throw new ApiError(data && data.error ? tServer(data.error) : t`Request failed (${res.status})`, res.status, data);
   }
   return data;
 }

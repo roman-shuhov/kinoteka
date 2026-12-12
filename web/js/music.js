@@ -1,6 +1,7 @@
 // Theme music and soundtracks: one audio element for the whole app.
 
 import { h, icon, fmt } from './ui.js';
+import { t } from './i18n.js';
 
 const audio = new Audio();
 audio.preload = 'none';
@@ -17,7 +18,7 @@ audio.addEventListener('ended', () => {
 audio.addEventListener('error', () => { if (index >= 0) stopMusic(); });
 
 const urlOf = (track) => `/api/v1/files/${track.id}/stream`;
-const nameOf = (track) => (track.extra_type === 'theme' && (!track.label || track.label === 'Theme') ? 'Theme music' : track.label || track.extra_label);
+const nameOf = (track) => (track.extra_type === 'theme' && (!track.label || track.label === 'Theme') ? t('Theme music') : track.label || track.extra_label);
 
 function start(i, volume) {
   clearInterval(fade);
@@ -81,7 +82,7 @@ export function musicSection(tracks) {
     const row = h('button', { class: 'track', type: 'button', onclick: () => toggle(tracks, i) },
       glyph,
       h('span', { class: 'what' }, h('b', {}, nameOf(track)),
-        h('span', {}, `${track.extra_type === 'theme' ? 'Theme' : 'Soundtrack'}, ${track.pulled ? 'pulled for this title' : 'from your library'}`)),
+        h('span', {}, `${track.extra_type === 'theme' ? t('Theme') : t('Soundtrack')}, ${track.pulled ? t('pulled for this title') : t('from your library')}`)),
       h('span', { class: 'len' }, track.duration ? fmt.clock(track.duration) : ''),
       h('span', { class: 'meter' }, bar));
     return { track, row, glyph, bar };
@@ -92,7 +93,7 @@ export function musicSection(tracks) {
       const playing = mine && !audio.paused;
       r.row.classList.toggle('on', !!mine);
       r.row.setAttribute('aria-pressed', String(playing));
-      r.row.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${nameOf(r.track)}`);
+      r.row.setAttribute('aria-label', `${playing ? t('Pause') : t('Play')} ${nameOf(r.track)}`);
       r.glyph.replaceChildren(icon(playing ? 'pause' : mine ? 'play' : 'note'));
       r.bar.style.width = mine && audio.duration ? `${(audio.currentTime / audio.duration) * 100}%` : '0';
     }
@@ -100,7 +101,7 @@ export function musicSection(tracks) {
   watchers.add(paint);
   paint();
   return [
-    h('section', { class: 'section' }, h('h2', {}, 'Music'), h('div', { class: 'tracks' }, rows.map((r) => r.row))),
+    h('section', { class: 'section' }, h('h2', {}, t('Music')), h('div', { class: 'tracks' }, rows.map((r) => r.row))),
     () => watchers.delete(paint),
   ];
 }

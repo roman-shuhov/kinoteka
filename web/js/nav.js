@@ -1,6 +1,8 @@
 // Arrow-key ("D-pad") navigation so the client works with a TV remote or a
 // keyboard: focus moves to the nearest focusable element in that direction.
 
+import { t } from './i18n.js';
+
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
 
 function visible(el) {

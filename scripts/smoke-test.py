@@ -355,6 +355,13 @@ def main():
         counts = {l["kind"]: l["item_count"] for l in libs}
         check("every library was scanned", counts == {"movies": 5, "shows": 2, "photos": 9, "homevideos": 3}, str(counts))
         check("a server with a library no longer asks to be set up", get("/auth/me").get("setup_needed") is False)
+        said = call("PUT", "/settings", {"ui.language": "ru"})
+        refused = call("PUT", "/settings", {"ui.language": "de"})
+        told = get("/auth/me").get("ui_language")
+        call("PUT", "/settings", {"ui.language": "auto"})
+        check("the menus' language is a setting of its own, told to every visitor; only languages there are menus in",
+              said.get("ok") is True and refused.get("http_error") == 400 and told == "ru" and get("/auth/me").get("ui_language") == "auto"
+              and get("/settings").get("ui.language") == "auto", str([said, refused, told]))
 
         movies = {m["title"]: m for m in get("/items?kind=movie")["items"]}
         check("movie names are parsed", set(movies) == {"The Matrix", "The Matrix Reloaded", "Big Buck Bunny", "Heat", "Солярис"}, str(sorted(movies)))

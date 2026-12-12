@@ -218,6 +218,12 @@ Names in any alphabet work; Russian ones are read the way they are usually writt
 
 Kinoteka only reads your media folders. It never renames, moves or deletes media. Its own data (database, uploaded and fetched artwork, pulled extras and music, cache, plugins) lives in the data folder.
 
+## Language
+
+The menus, buttons and messages come in English and Russian. *Settings → Language* chooses one for everyone, or *Automatic*, where each browser gets its own language (English where there are no menus in it). Films and shows have a language of their own, chosen under *Fetching details*: Russian menus with English titles, or the other way round, are both fine.
+
+A new language is a file beside `web/js/lang/ru.js`, keyed by the English text, and its code in `web/js/i18n.js` and in `UI_LANGUAGES` in `src/api/system.rs`. Text without a translation stays English.
+
 ## Playback
 
 For every play request the client says what it can decode. If the file fits, it is streamed as-is with range requests. Otherwise the server starts an ffmpeg session and serves HLS: the playlist describes the whole film up front, segments are produced on demand, and seeking simply restarts the encoder at the right spot — so any HLS player (hls.js, AVPlayer, ExoPlayer, VLC) can seek anywhere.

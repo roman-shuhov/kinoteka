@@ -60,11 +60,25 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
     Ok(Json(out))
 }
 
+/// The languages the web client has menus in; "auto" is each browser's own, where there are menus in it.
+pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ru"];
+
+/// The language of the menus, as set.
+pub fn ui_language(db: &crate::db::Db) -> String {
+    let set = db.setting_or("ui.language", "auto");
+    if UI_LANGUAGES.contains(&set.as_str()) {
+        set
+    } else {
+        "auto".into()
+    }
+}
+
 /// Settings a client may read and write. The TMDB key is write-only.
 const SETTINGS: &[&str] = &[
     "server.name",
     "tmdb.api_key",
     "tmdb.language",
+    "ui.language",
     "fetch.auto",
     "files.delete",
     "fetch.media",
@@ -115,6 +129,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "fetch.keep_free_gb" => {
                     // How many gigabytes a run over the library leaves free on the disk the data is kept on.
                     m.insert(key.to_string(), json!(crate::pull::keep_free_gb(&app.db)));
+                }
+                "ui.language" => {
+                    // The language of the menus: "auto" (each browser's own), "en" or "ru". Titles have their own.
+                    m.insert(key.to_string(), json!(ui_language(&app.db)));
                 }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
@@ -178,6 +196,9 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
             let text = match key.as_str() {
                 "tmdb.language" => crate::lang::setting(&text)
                     .ok_or_else(|| AppError::bad("the language must be \"auto\" or a tag such as \"ru\" or \"ru-RU\""))?,
+                "ui.language" if !UI_LANGUAGES.contains(&text.as_str()) => {
+                    return Err(AppError::bad(format!("the language of the menus is one of {}", UI_LANGUAGES.join(", "))))
+                }
                 _ => text,
             };
             app.db.set_setting(key, &text)?;
