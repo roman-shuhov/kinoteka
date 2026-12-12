@@ -1026,6 +1026,24 @@ def main():
         time.sleep(0.5)
         fetch_done()
         check("without the copy the series is as it was", series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")], str(series_cards()))
+        # Details are wanted in English and a new film is named in Russian. TMDB answers a search with names in the
+        # language asked for, so the film is looked for in the language of its own name, and then fetched in English.
+        StandIn.asked.clear()
+        new_film = place("series/Побег из Шоушенка (1994).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        time.sleep(0.5)
+        fetch_done()
+        found = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"] if i.get("year") == 1994]
+        searched = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/movie")]
+        fetched_as = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query).get("language") for p, _ in StandIn.asked if p.startswith("/3/movie/278?")]
+        check("a film named in Russian is found when details are wanted in English, and fetched in English",
+              len(found) == 1 and found[0]["title"] == "The Shawshank Redemption" and found[0]["fetched"] is True
+              and [(q["query"], q["language"]) for q in searched] == [(["Побег из Шоушенка"], ["ru-RU"])] and fetched_as[:1] == [["en-US"]],
+              str([(i["title"], i["fetched"]) for i in found]) + str(searched) + str(fetched_as))
+        os.remove(new_film)
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
         r = call("POST", "/fetch/run", {"again": True}, headers=home)
         f = fetch_done()
         check("the unplaced can be tried again, and stay unplaced when nothing changed", r.get("started") is True and f["run"]["unsure"] >= 2 and f["run"]["fetched"] == 0
@@ -1162,6 +1180,30 @@ def main():
         check("…and with no room to leave it goes on where it was", f["run"]["error"] is None and f["run"]["media_done"] >= 1 and f["media"]["waiting"] == 0, str(f["run"]))
         call("PUT", "/settings", {"fetch.keep_free_gb": 5}, headers=home)
         call("PUT", "/settings", {"fetch.media": []}, headers=home)
+
+        print("The frame that stands for a film without a poster (second server)")
+        # A film that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
+        dark = os.path.join(tmp, "dark")
+        os.makedirs(dark)
+        subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=black:s=320x180:r=12:d=9", "-f", "lavfi", "-i", "color=c=0x1a1c1e:s=320x180:r=12:d=12",
+                             "-f", "lavfi", "-i", "testsrc2=s=320x180:r=12:d=9", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=12:d=30", "-filter_complex",
+                             "[1:v]noise=alls=6:allf=t[wall];[3:v]gblur=sigma=12,eq=brightness=-0.3[blur];[0:v][wall][2:v][blur]concat=n=4:v=1[v]",
+                             "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-pix_fmt", "yuv420p",
+                             os.path.join(dark, "Dark Start (2001).mkv")], check=True)
+        call("POST", "/libraries", {"name": "Dark", "kind": "movies", "paths": [dark]}, headers=home)
+        dark_lib = scans_done()["Dark"]["id"]
+        film = call("GET", f"/items?kind=movie&library={dark_lib}", headers=home)["items"][0]
+        st, hd, body = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
+        # What the frame shows: how bright it is, and how much its neighbouring pixels differ.
+        grey = subprocess.run(ff + ["-f", "image2pipe", "-i", "-", "-vf", "scale=96:54:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                              input=body if st == 200 else b"", capture_output=True).stdout
+        bright = sum(grey) / max(len(grey), 1)
+        detail = sum(abs(grey[y * 96 + x] - grey[y * 96 + x + 1]) for y in range(54) for x in range(95)) / (54 * 95) if len(grey) == 96 * 54 else 0
+        check("the frame for a film is the best-looking of several moments, not black, a wall or a blur",
+              st == 200 and body[:2] == b"\xff\xd8" and bright > 80 and detail > 4, f"{st} brightness {bright:.1f} detail {detail:.2f}")
+        again = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
+        check("…and is made once", again[0] == 200 and again[2] == body)
+        call("DELETE", f"/libraries/{dark_lib}", headers=home)
         off = call("GET", "/fetch")
         check("the automatic fetch is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
         stand_in.shutdown()

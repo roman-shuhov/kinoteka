@@ -88,7 +88,7 @@ Shows contain seasons, seasons contain episodes (`parent_id`), and every season 
 Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1280, 1920 or 3840 and caches the result.
 
 - `/images/{id}` — an artwork file (poster, backdrop, logo…).
-- `/items/{id}/thumb` — always works: explicit thumbnail, the photo itself, a frame from the video, or a cover for albums, seasons and shows.
+- `/items/{id}/thumb` — always works: explicit thumbnail, the photo itself, a frame from the video (the best-looking of several moments in its first half), or a cover for albums, seasons and shows.
 - `/items/{id}/photo?w=0` — a photo at full size in a format any client can show (HEIC is converted).
 - `/files/{id}/frame` — a frame from one particular file (used for extras).
 - `/people/{id}/image`.

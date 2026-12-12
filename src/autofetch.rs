@@ -508,8 +508,7 @@ impl AutoFetch {
 
     /// Searches TMDB under each name the title goes by, until one search gives a plain answer.
     fn look_up(&self, app: &AppState, info: &ItemInfo) -> Result<Choice> {
-        let pick = lang::for_title(&lang::stored(&app.db), &info.path, &info.title);
-        let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&pick.tag);
+        let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
         if let Some(imdb) = &info.imdb_id {
             // An id from an NFO file or a folder tag says more than any name.
             if let Some(id) = tmdb.find_by_imdb(info.kind, imdb)? {
@@ -517,17 +516,38 @@ impl AutoFetch {
             }
         }
         let names = names_of(info);
+        let named_in = lang::for_title(lang::AUTO, &info.path, &info.title).tag;
+        let wanted = lang::for_title(&lang::stored(&app.db), &info.path, &info.title).tag;
         let mut least = Choice::Nothing;
-        for name in names.to_search() {
-            match choose(info.kind, &names, info.year, &tmdb.search(info.kind, &name, info.year)?) {
-                Choice::One(id) => return Ok(Choice::One(id)),
-                Choice::Several => least = Choice::Several,
-                Choice::Unlike if least == Choice::Nothing => least = Choice::Unlike,
-                _ => {}
+        for language in search_languages(&named_in, &wanted) {
+            let tmdb = tmdb.clone().in_language(&language);
+            for name in names.to_search() {
+                match choose(info.kind, &names, info.year, &tmdb.search(info.kind, &name, info.year)?) {
+                    Choice::One(id) => return Ok(Choice::One(id)),
+                    Choice::Several => least = Choice::Several,
+                    Choice::Unlike if least == Choice::Nothing => least = Choice::Unlike,
+                    _ => {}
+                }
             }
         }
         Ok(least)
     }
+}
+
+/// The languages to search TMDB in for a title, in turn. TMDB answers a
+/// search with each film's name in the language asked for, and it is those
+/// names that are held against the title's own. So the first is the language
+/// the title is named in on disk, whatever language its details are wanted
+/// in: asked in English, "Голодные игры" comes back as "The Hunger Games",
+/// which is not what the file is called. The language wanted comes second,
+/// for names whose letters do not tell their language: a film called
+/// "Les Évadés" is found in French, if French is what is wanted.
+fn search_languages(named_in: &str, wanted: &str) -> Vec<String> {
+    let mut languages = vec![named_in.to_string()];
+    if wanted != named_in {
+        languages.push(wanted.to_string());
+    }
+    languages
 }
 
 /// What came of one title's downloads: files that arrived, downloads that failed, and why the last of those did.
@@ -647,6 +667,18 @@ mod tests {
 
     fn film(id: i64, title: &str, original: &str, date: &str) -> Value {
         json!({ "id": id, "title": title, "original_title": original, "release_date": date })
+    }
+
+    #[test]
+    fn a_title_is_searched_for_in_the_language_of_its_name() {
+        // Named in Russian, wanted in English: asked in English its names would come back in English and match nothing.
+        let named = |path: &str| lang::for_title(lang::AUTO, path, "").tag;
+        assert_eq!(search_languages(&named("/films/Голодные игры (2012).mkv"), "en-US"), ["ru-RU", "en-US"]);
+        // One language for both is asked once.
+        assert_eq!(search_languages(&named("/films/Голодные игры (2012).mkv"), "ru-RU"), ["ru-RU"]);
+        assert_eq!(search_languages(&named("/films/Heat (1995).mkv"), "en-US"), ["en-US"]);
+        // Latin letters do not tell French from English: English first, then the language wanted.
+        assert_eq!(search_languages(&named("/films/Les Évadés (1994).mkv"), "fr-FR"), ["en-US", "fr-FR"]);
     }
 
     #[test]
