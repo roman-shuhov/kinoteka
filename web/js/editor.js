@@ -1,7 +1,8 @@
 // Dialogs that change an item: details, artwork, the opt-in fetch, collections.
 
 import { api } from './api.js';
-import { h, toast, run, dialog, confirmDialog } from './ui.js';
+import { h, fmt, toast, run, dialog, confirmDialog } from './ui.js';
+import { who } from './auth.js';
 
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
 
@@ -23,6 +24,12 @@ export function moreActions(item, refresh) {
         }) : null,
         fetchable ? act('Pull extras and music', () => pullExtras(item).then(refresh)) : null,
         ['movie', 'show'].includes(item.kind) ? act('Add to a collection', () => addToCollection(item).then((ok) => ok && refresh())) : null,
+        // Only where the owner has switched it on in Settings.
+        who.can_delete && DELETABLE.includes(item.kind) ? act('Delete from disk…', async () => {
+          const went = await deleteFromDisk(item);
+          if (went === 'gone') history.back();
+          else if (went) refresh();
+        }) : null,
         (item.actions || []).map((a) => act(a.label, async () => {
           toast(`Running “${a.label}”`);
           try {
@@ -33,6 +40,45 @@ export function moreActions(item, refresh) {
         }))),
     };
   });
+}
+
+const DELETABLE = ['movie', 'show', 'season', 'episode', 'video', 'photo'];
+const WHAT = { film: 'Video', extra: 'Extra', music: 'Music', subtitles: 'Subtitles', notes: 'Notes', picture: 'Picture' };
+
+/**
+ * Deletes a title's files from the disk, after showing which they are.
+ * Resolves to 'gone' when the title is out of the library with them,
+ * 'some' when files went but the title stays, and nothing when nothing was
+ * deleted.
+ */
+export async function deleteFromDisk(item) {
+  let plan;
+  try {
+    plan = await api.get(`/items/${item.id}/disk`);
+  } catch (e) {
+    toast(e.message, 'error');
+    return undefined;
+  }
+  return dialog('Delete from disk', (close) => {
+    const n = plan.files.length;
+    const go = h('button', { class: 'btn danger solid', type: 'button', disabled: !!plan.cannot, onclick: () => run(go, async () => {
+      const r = await api.del(`/items/${item.id}/disk`);
+      if (r.kept.length) toast(`${r.kept.length === 1 ? '1 file' : `${r.kept.length} files`} could not be deleted: ${r.kept[0].why}`, 'error');
+      else toast(`Deleted ${r.deleted === 1 ? '1 file' : `${r.deleted} files`}, ${fmt.bytes(r.bytes)}`);
+      close(r.gone ? 'gone' : r.deleted ? 'some' : undefined);
+    }) }, n === 1 ? 'Delete 1 file' : `Delete ${n} files`);
+    // The folder a file is in, as far as it differs from the others': the last two folder names.
+    const where = (path) => path.split('/').slice(-3, -1).join('/');
+    return {
+      body: h('div', {},
+        h('p', { class: 'lede' }, `“${item.title}” is deleted from the disk itself, not only taken out of the library. There is no bin to get it back from.`),
+        plan.cannot ? h('p', { class: 'note warn' }, plan.cannot) : null,
+        n ? h('ul', { class: 'list doomed' }, plan.files.map((f) => h('li', {}, h('div', { class: 'main' },
+          h('b', {}, f.path.split('/').pop()), h('span', {}, `${WHAT[f.what] || f.what}, ${fmt.bytes(f.size)}, in ${where(f.path)}`))))) : null,
+        n ? h('p', { class: 'hint' }, `${fmt.bytes(plan.bytes)} in all. A folder goes with them once it is empty; anything else in it stays where it is.`) : null),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => close(undefined) }, 'Cancel'), go],
+    };
+  }, { large: true });
 }
 
 export function editDetails(item) {

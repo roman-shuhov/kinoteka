@@ -1181,6 +1181,84 @@ def main():
         call("PUT", "/settings", {"fetch.keep_free_gb": 5}, headers=home)
         call("PUT", "/settings", {"fetch.media": []}, headers=home)
 
+        print("Deleting a title from disk (second server)")
+        doomed = os.path.join(tmp, "doomed")
+
+        def put(rel, what=None):
+            """A file in the folder the next checks delete from: a clip, a picture, or a line of text."""
+            path = os.path.join(doomed, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if what is None:
+                shutil.copyfile(clip if rel.endswith(".mkv") else picture, path)
+            else:
+                open(path, "w").write(what)
+            return path
+
+        # A film in a folder of its own with subtitles, notes, a poster and a file that is none of the film's;
+        # a loose film with subtitles; one to keep; and a show with two episodes.
+        own = [put("films/Own Folder (2001)/Own Folder (2001).mkv"), put("films/Own Folder (2001)/Own Folder (2001).ru.srt", "1\n00:00:00,000 --> 00:00:01,000\nПривет\n"),
+               put("films/Own Folder (2001)/movie.nfo", "<movie><title>Own Folder</title></movie>"), put("films/Own Folder (2001)/poster.jpg")]
+        stray = put("films/Own Folder (2001)/shopping list.txt", "milk")
+        loose = [put("films/Loose (2002).mkv"), put("films/Loose (2002).srt", "1\n00:00:00,000 --> 00:00:01,000\nHello\n")]
+        keep = put("films/Keep (2003).mkv")
+        episodes = [put("shows/Short Show (2010)/Season 01/Short Show S01E01.mkv"), put("shows/Short Show (2010)/Season 01/Short Show S01E02.mkv")]
+        show_notes = put("shows/Short Show (2010)/tvshow.nfo", "<tvshow><title>Short Show</title></tvshow>")
+        call("POST", "/libraries", {"name": "Doomed films", "kind": "movies", "paths": [os.path.join(doomed, "films")]}, headers=home)
+        call("POST", "/libraries", {"name": "Doomed shows", "kind": "shows", "paths": [os.path.join(doomed, "shows")]}, headers=home)
+        libs = scans_done()
+        films = {i["title"]: i for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"]}
+        show = call("GET", f"/items?kind=show&library={libs['Doomed shows']['id']}", headers=home)["items"][0]
+        plan = call("GET", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        refused = call("DELETE", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("as installed nothing can be deleted from disk",
+              call("GET", "/settings", headers=home)["files.delete"] is False and call("GET", "/auth/me", headers=home)["can_delete"] is False
+              and plan["cannot"] == "Deleting from disk is switched off in Settings." and refused.get("http_error") == 403 and all(os.path.exists(f) for f in own),
+              str(plan)[:300] + str(refused)[:200])
+        call("PUT", "/settings", {"files.delete": True}, headers=home)
+        plan = call("GET", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("switched on, a film's files are listed: the film, its subtitles, its notes and its poster, and nothing else in its folder",
+              call("GET", "/auth/me", headers=home)["can_delete"] is True and plan["cannot"] is None
+              and sorted((os.path.basename(f["path"]), f["what"]) for f in plan["files"])
+              == [("Own Folder (2001).mkv", "film"), ("Own Folder (2001).ru.srt", "subtitles"), ("movie.nfo", "notes"), ("poster.jpg", "picture")]
+              and plan["bytes"] == sum(os.path.getsize(f) for f in own), str(plan)[:600])
+        r = call("DELETE", f"/items/{films['Own Folder']['id']}/disk", headers=home)
+        check("deleting removes exactly those files, keeps the folder for what else is in it, and takes the film out of the library",
+              (r.get("deleted"), r.get("kept"), r.get("gone"), r.get("folders")) == (4, [], True, 0) and not any(os.path.exists(f) for f in own)
+              and os.path.exists(stray) and os.path.exists(keep) and call("GET", f"/items/{films['Own Folder']['id']}", headers=home).get("http_error") == 404
+              and sorted(i["title"] for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"]) == ["Keep", "Loose"], str(r)[:300])
+        r = call("DELETE", f"/items/{films['Loose']['id']}/disk", headers=home)
+        check("a loose film goes with its subtitles; the library's own folder is never removed",
+              r.get("deleted") == 2 and r.get("gone") is True and not any(os.path.exists(f) for f in loose) and os.path.isdir(os.path.join(doomed, "films")) and os.path.exists(keep), str(r)[:300])
+        season = (call("GET", f"/items?parent={show['id']}", headers=home).get("items") or [{}])[0]
+        first = sorted(call("GET", f"/items?parent={season.get('id')}", headers=home).get("items") or [{}], key=lambda e: e.get("index_number") or 0)[0]
+        r = call("DELETE", f"/items/{first.get('id')}/disk", headers=home)
+        left = call("GET", f"/items/{show['id']}", headers=home)
+        check("one episode can be deleted and the show stays",
+              r.get("deleted") == 1 and r.get("gone") is True and not os.path.exists(episodes[0]) and os.path.exists(episodes[1]) and left.get("title") == "Short Show", str(r)[:300] + str(first)[:200])
+        plan = call("GET", f"/items/{show['id']}/disk", headers=home)
+        r = call("DELETE", f"/items/{show['id']}/disk", headers=home)
+        check("a whole show goes with its notes, and its folders with it once they are empty",
+              sorted(os.path.basename(f["path"]) for f in plan["files"]) == ["Short Show S01E02.mkv", "tvshow.nfo"] and r.get("deleted") == 2 and r.get("gone") is True
+              and r.get("folders") == 2 and not os.path.exists(os.path.join(doomed, "shows", "Short Show (2010)")) and os.path.isdir(os.path.join(doomed, "shows"))
+              and call("GET", f"/items/{show['id']}", headers=home).get("http_error") == 404, str(plan)[:300] + str(r)[:300])
+        if os.geteuid() != 0:
+            # A folder the server's user may not change (root may change everything, so this is only for an ordinary user).
+            locked = put("films/Locked (2004)/Locked (2004).mkv")
+            call("POST", f"/libraries/{libs['Doomed films']['id']}/scan", headers=home)
+            scans_done()
+            lock_id = [i for i in call("GET", f"/items?kind=movie&library={libs['Doomed films']['id']}", headers=home)["items"] if i["title"] == "Locked"][0]["id"]
+            os.chmod(os.path.dirname(locked), 0o555)
+            plan = call("GET", f"/items/{lock_id}/disk", headers=home)
+            r = call("DELETE", f"/items/{lock_id}/disk", headers=home)
+            os.chmod(os.path.dirname(locked), 0o755)
+            check("where the system does not allow it, nothing is deleted and the reason is given",
+                  "has no right to change it" in (plan.get("cannot") or "") and r.get("http_error") == 403 and "has no right" in r.get("body", "") and os.path.exists(locked), str(plan)[:300] + str(r)[:200])
+        off = call("DELETE", f"/items/{films['Keep']['id']}/disk")
+        check("deleting from disk is the owner's business", off.get("http_error") in (401, 403) and os.path.exists(keep), str(off)[:120])
+        call("PUT", "/settings", {"files.delete": False}, headers=home)
+        for name in ("Doomed films", "Doomed shows"):
+            call("DELETE", f"/libraries/{libs[name]['id']}", headers=home)
+
         print("The frame that stands for a film without a poster (second server)")
         # A film that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
         dark = os.path.join(tmp, "dark")

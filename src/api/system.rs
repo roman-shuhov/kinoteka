@@ -63,6 +63,7 @@ const SETTINGS: &[&str] = &[
     "tmdb.api_key",
     "tmdb.language",
     "fetch.auto",
+    "files.delete",
     "fetch.media",
     "fetch.keep_free_gb",
     "update.repo",
@@ -95,6 +96,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 }
                 "update.repo" => {
                     m.insert(key.to_string(), json!(app.updater.repo()));
+                }
+                "files.delete" => {
+                    // Whether a title's files may be deleted from disk through this server: off unless someone turns it on.
+                    m.insert(key.to_string(), json!(app.db.setting_bool("files.delete", false)));
                 }
                 "fetch.auto" => {
                     // Off unless switched on: whether titles are looked up without anyone pressing Fetch.

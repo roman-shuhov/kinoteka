@@ -124,6 +124,14 @@ A network share is not always there, and Kinoteka does not take that for deleted
 
 New files on a share are found by the regular scan (Settings sets how often), not instantly: a network share does not announce changes.
 
+### Deleting from disk
+
+As installed, nothing in Kinoteka can remove a file of yours. *Settings → Libraries → Let titles be deleted from disk* changes that: the **More** menu of a film, show, season, episode, video or photo then has **Delete from disk…**. A window lists what would go, with sizes: the title's own files, the subtitle files next to them, its NFO file and the pictures in its folder that were read for it. **Delete** removes them for good; there is no bin.
+
+- Only files the scanner read for that title are deleted. A folder goes once it is empty, so anything else lying beside a film stays, and nothing outside the library's own folders is ever touched.
+- The system has to allow it. Media mounted read-only stays untouched, and the window says so: for a container, change `:ro` to `:rw` on that folder's line in `docker-compose.yml`; for a share, mount it `rw` and let the NAS give the server's user the right to write.
+- At home, where no sign-in is asked, anyone on the network who can open Settings can use this once it is on. Leave it off, or [ask for sign-in at home](#access), if that is not what you want.
+
 ## How to lay out your folders
 
 Kinoteka follows the conventions used by Kodi, Jellyfin and Plex, so an existing library usually just works.

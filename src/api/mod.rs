@@ -2,6 +2,7 @@
 //! client. Native apps use exactly the same API as the web client.
 
 pub mod auth;
+pub mod disk;
 pub mod fetch;
 pub mod items;
 pub mod library;
@@ -381,6 +382,7 @@ pub fn router(state: AppState) -> Router {
         .route("/fetch", get(fetch::auto_status))
         .route("/fetch/progress", get(fetch::auto_progress))
         .route("/items/{id}/fetch/auto", post(fetch::auto_one))
+        .route("/items/{id}/disk", get(disk::disk_plan).delete(disk::disk_delete))
         .route("/fetch/run", post(fetch::auto_run))
         .route("/fetch/stop", post(fetch::auto_stop))
         .route("/items/{id}/pull", get(fetch::pull_list).post(fetch::pull_start))

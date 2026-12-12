@@ -396,6 +396,10 @@ dialog footer .left { margin-right: auto; }
 .banner { margin: 1rem var(--pad) 0; padding: .6rem 1rem; border: 1px solid var(--line); border-radius: 10px; color: var(--ink-2); display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
 .page > .banner { margin: 0 0 1.2rem; }
 .banner.offer { justify-content: space-between; }
+.list.doomed { max-height: 40vh; overflow: auto; margin: .2rem 0 .8rem; }
+.list.doomed b { word-break: break-all; }
+.btn.danger.solid { background: var(--alarm); border-color: var(--alarm); color: #2a0b05; font-weight: 600; }
+.btn.danger.solid[disabled] { opacity: .45; }
 .banner.offer .early { color: var(--alarm); }
 .banner.offer .btn-row { margin: 0; gap: .4rem; flex-wrap: nowrap; }
 .loading { padding: 3rem var(--pad); color: var(--ink-3); }

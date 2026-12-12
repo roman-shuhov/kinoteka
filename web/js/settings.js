@@ -73,7 +73,15 @@ function libraryDialog(lib) {
   });
 }
 
-function librariesSection(ctx, libraries) {
+function librariesSection(ctx, libraries, settings) {
+  // Off as installed: nothing here can remove a file of the owner's until they say so.
+  const deleting = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!settings['files.delete'],
+    onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'files.delete': e.target.checked });
+      await loadWho();
+      toast(e.target.checked ? 'Titles can now be deleted from disk' : 'Deleting from disk is off');
+      ctx.refresh();
+    }) }), 'Let titles be deleted from disk');
   const scanLine = (l) => {
     const s = l.scan;
     if (s && s.running) return h('span', {}, `${s.phase}${s.total ? ` — ${s.done} of ${s.total}` : ''}`, s.total ? h('div', { class: 'meter' }, h('i', { style: { width: `${(s.done / s.total) * 100}%` } })) : null);
@@ -94,7 +102,9 @@ function librariesSection(ctx, libraries) {
           ctx.reload();
         }
       } }, 'Remove')))) : null,
-    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, 'Add a library'));
+    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, 'Add a library'),
+    h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
+      h('span', { class: 'hint' }, 'Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.')));
 }
 
 // ───────────────────────────── access ─────────────────────────────
@@ -516,7 +526,7 @@ export async function settingsView(ctx) {
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, 'Settings')),
     h('div', { class: 'settings' },
-      librariesSection(ctx, libs.libraries),
+      librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),
       accountSection(ctx, devices.sessions.filter((d) => who.user && d.user === who.user.name), access.min_password),
       fetchSection(ctx, settings, info),

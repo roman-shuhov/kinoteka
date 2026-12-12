@@ -37,6 +37,8 @@ pub async fn me(State(app): State<AppState>, Extension(who): Extension<Who>) -> 
         "can_sign_in": users > 0,
         // At home in "watch" mode an admin can still sign in to manage.
         "can_manage": who.is_admin(),
+        // Whether this visitor may delete a title's files from disk: the owner has switched that on, and they may manage.
+        "can_delete": who.is_admin() && blocking(|| app.db.setting_bool("files.delete", false)),
         // How the home network is set up is nobody's business before sign-in.
         "home_mode": who.role.map(|_| modes.home_str()),
         "secure": who.seen.https,
