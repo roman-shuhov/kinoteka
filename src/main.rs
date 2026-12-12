@@ -482,7 +482,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         scanner.after_each_scan(move |_library| {
             if let Some(app) = app.upgrade() {
                 if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {
-                    app.autofetch.start(&app, autofetch::Scope::New);
+                    app.autofetch.start(&app, autofetch::Scope::default());
                 }
             }
         });

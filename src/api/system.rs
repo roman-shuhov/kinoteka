@@ -63,6 +63,8 @@ const SETTINGS: &[&str] = &[
     "tmdb.api_key",
     "tmdb.language",
     "fetch.auto",
+    "fetch.media",
+    "fetch.keep_free_gb",
     "update.repo",
     "update.auto_check",
     "transcode.hwaccel",
@@ -98,6 +100,14 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                     // Off unless switched on: whether titles are looked up without anyone pressing Fetch.
                     m.insert(key.to_string(), json!(app.db.setting_bool("fetch.auto", false)));
                 }
+                "fetch.media" => {
+                    // The media a fetch also gets, of "trailer", "extras" and "theme". None unless someone chose some.
+                    m.insert(key.to_string(), json!(crate::pull::media_setting(&app.db)));
+                }
+                "fetch.keep_free_gb" => {
+                    // How many gigabytes a run over the library leaves free on the disk the data is kept on.
+                    m.insert(key.to_string(), json!(crate::pull::keep_free_gb(&app.db)));
+                }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
                     let stored = crate::lang::stored(&app.db);
@@ -115,7 +125,9 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
 }
 
 pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>> {
-    let before = blocking(|| (app.db.setting_bool("fetch.auto", false), crate::lang::stored(&app.db)));
+    let state =
+        |app: &AppState| (app.db.setting_bool("fetch.auto", false), crate::lang::stored(&app.db), crate::pull::media_setting(&app.db));
+    let before = blocking(|| state(&app));
     blocking(|| -> Result<()> {
         for (key, value) in &body {
             if !SETTINGS.contains(&key.as_str()) {
@@ -147,6 +159,8 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                     serde_json::to_string(&clean)?
                 }
                 ("webhooks", _) => return Err(AppError::bad("webhooks must be a list")),
+                ("fetch.media", value) => crate::pull::media_value(value)?,
+                ("fetch.keep_free_gb", value) => crate::pull::keep_free_value(value)?,
                 (_, Value::String(s)) => s.trim().to_string(),
                 (_, Value::Bool(b)) => if *b { "1" } else { "0" }.to_string(),
                 (_, Value::Number(n)) => n.to_string(),
@@ -162,11 +176,12 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
         }
         Ok(())
     })?;
-    // Fetching on its own was just switched on, or while it is on the language changed or a
-    // key was put in: look for the titles that now want details, or want them in another language.
-    let after = blocking(|| (app.db.setting_bool("fetch.auto", false), crate::lang::stored(&app.db)));
+    // Fetching on its own was just switched on, or while it is on the language changed, a key was put in,
+    // or media was chosen for a fetch to get: look for the titles that now want details, want them in
+    // another language, or want their media.
+    let after = blocking(|| state(&app));
     if after.0 && (after != before || body.contains_key("tmdb.api_key")) && blocking(|| crate::autofetch::possible(&app)) {
-        app.autofetch.start(&app, crate::autofetch::Scope::New);
+        app.autofetch.start(&app, crate::autofetch::Scope::default());
     }
     Ok(Json(json!({ "ok": true })))
 }

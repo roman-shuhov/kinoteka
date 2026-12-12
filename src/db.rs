@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -177,6 +177,12 @@ ALTER TABLE collections ADD COLUMN scan_name TEXT;  -- what a scan calls a serie
 CREATE INDEX idx_collection_items_item ON collection_items(item_id);
 "#;
 
+/// Version 5: which kinds of media (trailer, extras, theme) have been looked
+/// for and downloaded for a title by a fetch that also gets media.
+const SCHEMA_V5: &str = r#"
+ALTER TABLE items ADD COLUMN media_kinds TEXT;      -- "trailer,theme": the kinds a run has been through for this title; NULL: none yet
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -267,6 +273,9 @@ impl Db {
                 }
                 if version < 4 {
                     tx.execute_batch(SCHEMA_V4)?;
+                }
+                if version < 5 {
+                    tx.execute_batch(SCHEMA_V5)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

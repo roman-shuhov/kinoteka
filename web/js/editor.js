@@ -242,6 +242,10 @@ export function editCollection(c) {
   });
 }
 
+/** What the media a fetch also gets costs in disk, and where a run over the library stops (`keepFreeGb`; 0: nowhere). */
+export const mediaCost = (keepFreeGb) => `A trailer is some tens of megabytes; every extra of one film can be dozens of videos and several gigabytes.${
+  keepFreeGb ? ` A run over the library stops when less than ${keepFreeGb} GB is left on the server’s disk.` : ''}`;
+
 /**
  * Trailers, featurettes and theme music for one title. Lists what exists,
  * downloads what is ticked, and shows the downloads as they run.
@@ -256,11 +260,12 @@ export function pullExtras(item) {
     const stop = () => { open = false; clearTimeout(timer); };
 
     // What is running comes first, then what waits, then the most recent results.
-    const rank = { running: 0, queued: 1, failed: 2, done: 3 };
+    const rank = { running: 0, queued: 1, failed: 2, stopped: 2, done: 3 };
     const recent = (jobs) => jobs.slice().sort((a, b) => rank[a.state] - rank[b.state] || (rank[a.state] < 2 ? a.id - b.id : b.id - a.id)).slice(0, 8);
     const jobRow = (j) => h('li', {}, h('div', { class: 'main' }, h('b', {}, j.name),
       j.state === 'failed' ? h('span', { class: 'bad' }, `Could not be downloaded: ${j.error}`)
-        : h('span', {}, j.state === 'done' ? 'Saved on this server' : j.state === 'running' ? `Downloading, ${Math.round(j.percent)}%` : 'Waiting its turn'),
+        : h('span', {}, j.state === 'done' ? 'Saved on this server' : j.state === 'running' ? `Downloading, ${Math.round(j.percent)}%`
+          : j.state === 'stopped' ? 'Not downloaded: its run was stopped' : 'Waiting its turn'),
       j.state === 'running' || j.state === 'queued' ? h('span', { class: 'meter' }, h('i', { style: { width: `${j.percent}%` } })) : null));
 
     async function watch(box) {
@@ -305,7 +310,19 @@ export function pullExtras(item) {
       if (d.theme) rows.push(choice('theme', d.theme.key, 'Theme music', 'From ThemerrDB, the open theme-song database', d.theme.have, true));
       for (const v of d.videos) rows.push(choice(v.key, v.key, v.name, describe(v), v.have, v.suggested));
       const progress = h('div', { style: { marginTop: '1rem' } });
-      const sync = () => { pullBtn.disabled = busy || !d.downloader || !boxes.some((b) => b.checked); };
+      // One control for the whole list: it ticks everything, and once everything is ticked it clears the list.
+      const all = h('button', { class: 'btn small', type: 'button', disabled: busy, onclick: () => {
+        const tick = boxes.some((b) => !b.checked);
+        boxes.forEach((b) => { b.checked = tick; });
+        sync();
+      } });
+      const count = h('span', { class: 'hint' });
+      const sync = () => {
+        const picked = boxes.filter((b) => b.checked).length;
+        pullBtn.disabled = busy || !d.downloader || !picked;
+        all.textContent = boxes.length && picked === boxes.length ? 'Select none' : 'Select all';
+        count.textContent = `${picked} of ${boxes.length} selected`;
+      };
       boxes.forEach((b) => b.addEventListener('change', sync));
       pullBtn.onclick = async () => {
         const picked = boxes.filter((b) => b.checked).map((b) => b.value);
@@ -317,6 +334,7 @@ export function pullExtras(item) {
         // Nothing more to choose until these are through; the list is rebuilt when they are.
         boxes.forEach((b) => { b.disabled = true; });
         pullBtn.disabled = true;
+        all.disabled = true;
         watch(progress);
       };
       fill(
@@ -325,6 +343,7 @@ export function pullExtras(item) {
         !d.downloader ? h('p', { class: 'note warn', style: { marginBottom: '1rem' } },
           'The downloader yt-dlp is not installed on the server, so nothing can be pulled yet. The Docker image includes it; elsewhere, install yt-dlp and reopen this window.') : null,
         d.notes.map((n) => h('p', { class: 'note', style: { marginBottom: '.8rem' } }, n)),
+        boxes.length > 1 ? h('div', { class: 'pick-all' }, all, count) : null,
         rows.length ? h('ul', { class: 'list' }, rows)
           : h('p', { class: 'note' }, 'Nothing was found for this title: no trailers or extras at TMDB, and no theme in the database.'),
         progress);

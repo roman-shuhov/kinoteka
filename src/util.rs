@@ -269,6 +269,21 @@ pub fn user_name(uid: u32, passwd: &str) -> String {
 }
 
 /// Docker and Podman both leave a marker; a container only sees what was mounted into it.
+/// Bytes this server can still write on the disk that holds `path`, where the system tells.
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` is a C string that outlives the call, and `stat` is a statvfs the call may write to.
+    let stat = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
+            return None;
+        }
+        stat
+    };
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
 pub fn in_container() -> bool {
     Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() || std::env::var_os("container").is_some()
 }

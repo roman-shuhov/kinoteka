@@ -4,7 +4,7 @@ use super::items::{add_image, item_event};
 use super::AppState;
 use crate::error::{AppError, Result};
 use crate::lang;
-use crate::scan::sync::{in_scanned_collection, person_id, set_collection, set_genres};
+use crate::scan::sync::{person_id, place_in_set, set_genres};
 use crate::tmdb::{self, movie_certification, tv_certification, valid_image_path, Kind, Tmdb};
 use crate::util::{now, search_key, sort_key};
 use axum::body::Body;
@@ -302,9 +302,17 @@ pub async fn proxy_image(State(app): State<AppState>, Query(q): Query<ImageProxy
 /// last one, and the titles a run left for a person to place.
 pub async fn auto_status(State(app): State<AppState>) -> Result<Json<Value>> {
     let run = app.autofetch.status();
-    let out = super::blocking(|| -> Result<Value> {
+    let out = tokio::task::spawn_blocking(move || -> Result<Value> {
         let c = app.db.get()?;
         let waiting = crate::autofetch::waiting(&c, &lang::stored(&app.db))?;
+        let kinds = crate::pull::media_setting(&app.db);
+        // What is being downloaded right now for the title a run is on.
+        let downloading = app
+            .pull
+            .jobs(None)
+            .into_iter()
+            .find(|j| j.auto && j.state == "running")
+            .map(|j| json!({ "title": j.item_title, "name": j.name, "percent": j.percent }));
         Ok(json!({
             "auto": app.db.setting_bool("fetch.auto", false),
             // Whether a run could start at all: not offline, and a TMDB key is there.
@@ -315,17 +323,29 @@ pub async fn auto_status(State(app): State<AppState>) -> Result<Json<Value>> {
             // …and those whose details are in another language than is wanted now.
             "other_language": waiting.1,
             "needs_a_look": crate::autofetch::needs_a_look(&c)?,
+            "media": {
+                // The media a fetch also gets, …
+                "kinds": kinds,
+                // …whether the program that downloads it is there (as last looked: this is asked for often), …
+                "downloader": app.tools.read().unwrap().ytdlp.is_some(),
+                // …how many gigabytes a run over the library leaves free on the disk, …
+                "keep_free_gb": crate::pull::keep_free_gb(&app.db),
+                // …how many titles a run still has to go through for it, and what is coming down now.
+                "waiting": crate::autofetch::titles_wanting_media(&c, &kinds, false)?.len(),
+                "downloading": downloading,
+            },
         }))
-    })?;
+    })
+    .await??;
     Ok(Json(out))
 }
 
-/// Whether details are being fetched right now and how far that is, for the
-/// line the library pages show meanwhile. Open to whoever may watch; it
-/// names no title.
+/// Whether a run is going right now and how far it is, for the line the
+/// library pages show meanwhile. Open to whoever may watch; it names no title.
 pub async fn auto_progress(State(app): State<AppState>) -> Json<Value> {
     let run = app.autofetch.status();
-    Json(json!({ "running": run.running, "done": run.done, "total": run.total }))
+    let (done, total) = if run.phase == "media" { (run.media_done, run.media_total) } else { (run.done, run.total) };
+    Json(json!({ "running": run.running, "phase": run.phase, "done": done, "total": total }))
 }
 
 #[derive(Deserialize, Default)]
@@ -333,20 +353,33 @@ pub struct RunBody {
     /// Also take the titles an earlier run could not place.
     #[serde(default)]
     again: bool,
+    /// Also go through the media of titles a run has been through: downloads that failed are tried once more.
+    #[serde(default)]
+    media_again: bool,
 }
 
-/// "Fetch now": one run over every film and show, whatever the switch says.
+/// "Fetch all": one run over every film and show, whatever the switch says.
 pub async fn auto_run(State(app): State<AppState>, body: Option<Json<RunBody>>) -> Result<Json<Value>> {
     // Says why not, when it cannot: offline, or no key.
     super::blocking(|| Tmdb::from_settings(&app.cfg, &app.db).map(|_| ()))?;
-    let scope = if body.is_some_and(|b| b.again) { crate::autofetch::Scope::Again } else { crate::autofetch::Scope::New };
-    let started = app.autofetch.start(&app, scope);
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let started = app.autofetch.start(&app, crate::autofetch::Scope { unplaced: body.again, media: body.media_again });
     Ok(Json(json!({ "ok": true, "started": started })))
 }
 
 pub async fn auto_stop(State(app): State<AppState>) -> Json<Value> {
     app.autofetch.stop();
     Json(json!({ "ok": true }))
+}
+
+/// One title at one click: its details, if it is plain which title it is,
+/// and the media a fetch also gets. `fetched: false` comes with `why`; the
+/// Fetch window is then the place to say which title it is.
+pub async fn auto_one(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let (why, queued) = tokio::task::spawn_blocking(move || app2.autofetch.fetch_one(&app2, id)).await??;
+    let summary = super::blocking(|| app.db.get().ok().and_then(|c| crate::model::get_summary(&c, id).ok().flatten()));
+    Ok(Json(json!({ "ok": true, "fetched": why.is_none(), "why": why, "media_queued": queued, "item": summary })))
 }
 
 #[derive(Deserialize)]
@@ -358,7 +391,14 @@ pub struct ApplyBody {
 
 pub async fn apply(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<ApplyBody>) -> Result<Json<Value>> {
     let app2 = app.clone();
-    let report = tokio::task::spawn_blocking(move || fetch_into(&app2, id, b.tmdb_id, b.language.as_deref())).await??;
+    let mut report = tokio::task::spawn_blocking(move || {
+        let mut report = fetch_into(&app2, id, b.tmdb_id, b.language.as_deref())?;
+        // The media a fetch also gets, if any was chosen in Settings.
+        report["media_queued"] = json!(crate::autofetch::media_after_fetch(&app2, id));
+        Ok::<Value, AppError>(report)
+    })
+    .await??;
+    report["ok"] = json!(true);
     let payload = super::blocking(|| app.db.get().map(|c| item_event(&c, id)).unwrap_or(Value::Null));
     app.events.emit("item.updated", payload);
     Ok(Json(report))
@@ -577,16 +617,6 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         }
         tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'tmdb') WHERE id=?1", [id])?;
     }
-    if movie {
-        // The set TMDB puts the film in. It is shown as a series among films, so by its plain
-        // name ("The Hunger Games"); a film already kept in a series by its folder or its NFO
-        // stays in that one alone, and that series takes the name further down.
-        let set = &d["belongs_to_collection"];
-        let name = s(&set["name"]);
-        tx.execute("UPDATE items SET set_tmdb=?2, set_name=?3 WHERE id=?1", params![id, set["id"].as_i64(), name])?;
-        let theirs = name.map(|n| crate::scan::names::set_plain(&n)).filter(|_| !in_scanned_collection(&tx, id).unwrap_or(false));
-        set_collection(&tx, id, "tmdb", theirs.as_deref())?;
-    }
     // Replace artwork from an earlier fetch; uploads and local files stay.
     if !art.is_empty() {
         let mut stmt = tx.prepare("SELECT path FROM images WHERE item_id=?1 AND source='tmdb'")?;
@@ -649,14 +679,11 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         "UPDATE items SET meta_lang=?2, fetch_tried=?3, fetch_note=NULL, meta_lang_chosen=?4 WHERE id=?1",
         params![id, pick.tag, now(), by_hand],
     )?;
-    // A series the film's folder makes is called what its films are now called.
-    let series: Vec<i64> = {
-        let mut stmt = tx.prepare("SELECT collection_id FROM collection_items WHERE item_id=?1 AND source='folder'")?;
-        let rows = stmt.query_map([id], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for collection in series {
-        crate::scan::sync::name_series(&tx, collection)?;
+    if movie {
+        // The set TMDB puts the film in is shown as a series among films: the film joins it, and
+        // a series the film's folder makes is called what its films are now called.
+        let set = &d["belongs_to_collection"];
+        place_in_set(&tx, id, set["id"].as_i64(), s(&set["name"]).as_deref())?;
     }
     tx.commit()?;
     for f in stale_files {

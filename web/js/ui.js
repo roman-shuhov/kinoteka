@@ -17,6 +17,7 @@ const SVG = {
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
   note: '<svg viewBox="0 0 24 24"><path d="M9 17.5V5.5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>',
+  fetch: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
 };
 
 export function icon(name) {
@@ -148,7 +149,12 @@ export function languageBoxes(it, max = 3) {
     langs.slice(0, max).map((l) => h('b', {}, l.toUpperCase())), langs.length > max ? h('b', {}, `+${langs.length - max}`) : null);
 }
 
-/** Poster card for movies, shows and seasons. With `opts.series`, the first film of a series stands for all of them and opens the series. */
+/**
+ * Poster card for movies, shows and seasons. With `opts.series`, the first
+ * film of a series stands for all of them and opens the series. With
+ * `opts.onFetch`, a film or show whose details were never fetched carries a
+ * button that fetches them at one click.
+ */
 export function posterCard(it, opts = {}) {
   const series = opts.series && it.series ? it.series : null;
   const title = series ? series.name : it.title;
@@ -159,8 +165,13 @@ export function posterCard(it, opts = {}) {
     : series ? `${series.count} films`
       : it.kind === 'season' ? `${it.children} episode${it.children === 1 ? '' : 's'}` : it.year || '';
   const boxes = series || opts.sub !== undefined ? null : languageBoxes(it);
-  return h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
+  const card = h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
     h('div', { class: 'title' }, title), sub || boxes ? h('div', { class: 'sub' }, sub ? h('span', {}, sub) : null, boxes) : null);
+  if (!opts.onFetch || series || it.fetched || !['movie', 'show'].includes(it.kind)) return card;
+  // The button sits on the card, not in it: a link cannot hold a button. A remote's arrows pass it by.
+  return h('div', { class: 'card-wrap' }, card,
+    h('button', { class: 'fetch-one', type: 'button', title: 'Fetch its details', 'aria-label': `Fetch details for ${title}`, 'data-nav': 'skip',
+      onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch')));
 }
 
 /** Landscape card for episodes, home videos, extras and albums. */

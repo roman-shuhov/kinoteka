@@ -23,7 +23,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 - Watch history per account (sign-in exists; progress is still shared by everyone).
 - Limiting an account to some libraries.
-- Pulling extras and theme music for many titles in one go, and a choice of quality.
+- A choice of quality for pulled extras, and a limit on how much disk they may take.
 - A series' own poster and description from TMDB, and series sorted by their own name.
 - Multi-part movies (`cd1`/`cd2`), disc folders, date-based episodes.
 - Music libraries (albums and artists; theme music and soundtracks of films are already there).

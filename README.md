@@ -8,7 +8,7 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 - **Plays everywhere.** Files a device can play are sent untouched; everything else is converted on the fly to H.264/AAC HLS with full seeking, audio-track and subtitle selection.
 - **Four kinds of library:** movies, TV shows, photos (with videos), home videos.
 - **Film series and collections.** Films kept together in a folder, numbered or named alike, are one card that opens to its films in order. NFO sets and the sets TMDB knows become collections too, and you can put together your own.
-- **Everything about a title, on request.** One button pulls the description, cast, poster and backgrounds for a title, in the language you choose; a switch does the same for every film and show. A second step pulls a title's trailer, other extras and theme music. All of it is stored on your server and works offline afterwards.
+- **Everything about a title, on request.** One click on a film fetches its description, cast, poster and backgrounds, in the language you choose; **Fetch all** does it for the whole library, and a switch keeps doing it for what you add. A fetch can also bring the trailer, every extra and the theme music, if you tick them. All of it is stored on your server and works offline afterwards.
 - **Stays at home unless you say otherwise.** Connections from outside the home network are refused. Turn on outside access and they must sign in; accounts are either admins or viewers.
 - **Plugins and hooks:** drop a Python (or any) script into a folder to react to events or add buttons; send events to other apps such as Home Assistant.
 - **Sets itself up.** One command installs it as a container or as a systemd service; a wizard in the browser or the terminal does the rest.
@@ -21,8 +21,9 @@ As installed, Kinoteka never contacts the internet on its own. These are the onl
 
 | What | When | Where |
 |---|---|---|
-| Fetch details for one title | You press **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
-| Fetch details for every film and show | Off as installed. You turn on **Fetch every film and show on its own** in Settings or the wizard, or press **Fetch them now**. With the switch on it runs after each scan and when you change the language. What is sent is each title's name and year | Same |
+| Fetch details for one title | You press the fetch button on its card, or **Fetch** on its page (needs a TMDB key: yours from Settings, or one that came with your copy) | `api.themoviedb.org`, `image.tmdb.org` |
+| Fetch details for every film and show | Off as installed. You press **Fetch all**, or turn on **Fetch every film and show on its own** in Settings or the wizard. With the switch on it runs after each scan and when you change the language. What is sent is each title's name and year | Same |
+| Get the trailer, extras or theme music with every fetch | Off as installed. You tick them under **A fetch also gets** in Settings. Each fetch, of one title or of all, then looks them up and downloads them | The three rows below |
 | List a title's trailers and extras | You open **Pull extras and music** on its page | `api.themoviedb.org` |
 | Look up a title's theme music | Same | ThemerrDB on GitHub (`raw.githubusercontent.com`); if nothing is found there, its own site `themerr.lizardbyte.dev` |
 | Download what you ticked | You press **Pull selected** | YouTube or Vimeo, through `yt-dlp` |
@@ -227,11 +228,15 @@ TMDB leaves empty what nobody has written in a language. Where that is a descrip
 
 - every film and show without details is looked up after each scan, and fetched in the language chosen there;
 - when you choose another language, everything is fetched again in it, except titles whose language you picked by hand in the Fetch window;
-- a series of films is then called what TMDB calls it in that language ("The Hunger Games", "Голодные игры"), and films TMDB keeps in one set are shown as a series even where they are not in one folder.
+- a series of films is then called what TMDB calls it in that language ("The Hunger Games", "Голодные игры"), and films TMDB keeps in one set are shown as a series even where they are not in one folder. A film of the set that lies outside the folder of its series, a later part or a second copy, joins that series at the place its year gives it.
 
 A title is only fetched when it is plain which one it is: a TMDB title of the same name and year (a year either side counts when only one fits), or the one title of that year whose name begins with the film's or with the name of the series the film is kept in; without a year, the only title of that name. Anything else is left exactly as it is and listed under the switch with the reason, and **Find it** next to each opens the Fetch window for it. A wrong guess would put another film's poster and plot on a title where nobody would think to look, so the server does not guess.
 
-With the switch off, **Fetch them now** in the same place does one such run when you ask. Home and the library pages show a line while a run is going and fill in as titles arrive; **Stop** ends it after the title it is on. Three failures in a row (the key was rejected, TMDB cannot be reached) end a run with the reason.
+With the switch off, one such run happens when you ask for it. While titles lack details, Home and every film or show library carry a line that says how many, with a **Fetch all** button (**Not now** puts it away until more titles arrive). Fetch all first asks what should come along with the details, the trailer, every extra or the theme music, and keeps the answer for every later fetch; Settings has the same button and the same three boxes. Home and the library pages show a line while a run is going and fill in as titles arrive; **Stop** ends it after the title it is on. Three failures in a row (the key was rejected, TMDB cannot be reached) end a run with the reason, which that line and Settings then show.
+
+**One film at one click.** A film or show without details carries a small button on its card, on Home, in its library and in its series. One click fetches it by the same rule; if it is not plain which title it is, the Fetch window opens for you to pick.
+
+**Media with every fetch.** *Settings → Fetching details → A fetch also gets* has three boxes, none ticked as installed: the trailer, every extra TMDB lists, and theme music (see the next section for what these are and where they come from). Whatever is ticked is downloaded for a title each time it is fetched: at one click, by hand, by Fetch all, or by the switch. A run fetches the details of every title first, which takes a minute or two, and then goes through the media title by title, which can take hours and a good deal of disk: a trailer is some tens of megabytes, and every extra of one film can be dozens of videos and several gigabytes. A title is ticked off when its downloads are through, so a run that is stopped, or a server that is restarted, carries on where it was; ticking another box later sends a run through the titles again for that alone. A download that fails does not hold up the others, **Try the failed downloads again** is offered afterwards, and five failures in a row (YouTube refuses, yt-dlp is out of date) end the run with the reason. So does a disk that is nearly full: a run stops when less than 5 GB is left on the disk the server keeps its data on, where these files go (the setting `fetch.keep_free_gb`, through the API, changes that figure). Something you pick for one title in its own window is downloaded ahead of whatever a run has waiting.
 
 Fetching needs a TMDB key. The server uses the first of these that exists:
 
@@ -249,12 +254,12 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 After a fetch, or any time from **More → Pull extras and music**, the server lists what exists for the title:
 
-- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them, in the title's language and in English. A trailer in the title's language comes first and is ticked for you; tick whatever else you want.
+- **Trailers, teasers, featurettes, behind-the-scenes and clips** as TMDB lists them, in the title's language and in English. A trailer in the title's language comes first and is ticked for you; tick whatever else you want, or **Select all**.
 - **Theme music** from [ThemerrDB](https://github.com/Themerr/ThemerrDB), an open, community-kept database on GitHub that maps titles to a theme song.
 
 **Pull selected** downloads the ticked items one after another and shows progress. Videos are saved as H.264/AAC MP4 (up to 1080p) so they play everywhere without converting; music is saved as AAC. Everything lands in `<data>/metadata/items/<id>/`, appears on the title's page under **Extras** and **Music**, survives rescans, and can be removed again from the same window. Your media folders are not written to.
 
-The downloads themselves are done by [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate program, because trailers and theme songs live on YouTube and Vimeo. Kinoteka starts it only for the items you ticked. It needs to be installed on the server together with a JavaScript runtime (Deno, or Node 22+ with `KINOTEKA_YTDLP_ARGS="--js-runtimes node"`); the Docker image has both. Sites change, so a download can fail until yt-dlp is updated — the window shows yt-dlp's own explanation when that happens.
+The downloads themselves are done by [yt-dlp](https://github.com/yt-dlp/yt-dlp), a separate program, because trailers and theme songs live on YouTube and Vimeo. Kinoteka starts it only for the items you ticked, in this window or under *A fetch also gets* in Settings. It needs to be installed on the server together with a JavaScript runtime (Deno, or Node 22+ with `KINOTEKA_YTDLP_ARGS="--js-runtimes node"`); the Docker image has both. Sites change, so a download can fail until yt-dlp is updated — the window shows yt-dlp's own explanation when that happens.
 
 Music you already have is picked up by the scanner (`theme.mp3`, `theme-music/`, `Soundtrack/`). On a title's page a track plays when you tap it; **Settings → This device → Theme music** makes a title's theme start quietly whenever its page opens.
 
@@ -389,11 +394,11 @@ In debug builds the web client is read from `web/` at run time, so UI changes ne
 
 ## Status
 
-Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, details fetched in the language each title is named in, film series made from folders, and fetching for the whole library at a switch. 0.2 added access control, theme music and pulling extras.
+Version 0.3 adds the two install paths (container, systemd service), the setup wizard in the browser and the terminal, a data folder the server creates and owns by itself, a TMDB key that can come with a build, the published container image, details fetched in the language each title is named in, film series made from folders, and fetching for the whole library, at a button or a switch, with its trailers, extras and theme music if you tick them. 0.2 added access control, theme music and pulling extras.
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

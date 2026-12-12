@@ -380,6 +380,7 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}/fetch", post(fetch::apply))
         .route("/fetch", get(fetch::auto_status))
         .route("/fetch/progress", get(fetch::auto_progress))
+        .route("/items/{id}/fetch/auto", post(fetch::auto_one))
         .route("/fetch/run", post(fetch::auto_run))
         .route("/fetch/stop", post(fetch::auto_stop))
         .route("/items/{id}/pull", get(fetch::pull_list).post(fetch::pull_start))

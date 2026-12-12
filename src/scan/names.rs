@@ -343,7 +343,13 @@ pub fn parse_movie_name(raw: &str) -> ParsedName {
                 let cut = STRONG_TAG.find(after).map(|m| m.start()).unwrap_or(after.len());
                 (tidy(&after[..cut]), after[cut..].to_string())
             } else {
-                (before, s[end..].to_string())
+                // "Avatar 720p (2009)": release tags written before the year are no part of the name.
+                let name = tidy(&s[..start.min(tag_pos)]);
+                if name.is_empty() || tag_pos >= start {
+                    (before, s[end..].to_string())
+                } else {
+                    (name, format!("{} {}", &s[tag_pos..start], &s[end..]))
+                }
             }
         }
         None => (tidy(&s[..tag_pos]), s[tag_pos..].to_string()),
@@ -809,6 +815,15 @@ mod tests {
         // The year the way Russian writes it.
         assert_eq!(movie("Иван Васильевич меняет профессию 1973г HDRip"), ("Иван Васильевич меняет профессию".into(), Some(1973)));
         assert_eq!(parse_movie_name("Иван Васильевич меняет профессию 1973г HDRip").rest, "HDRip");
+        // Release tags written before the year are no part of the name; a name that is nothing but such a word stays.
+        let p = parse_movie_name("Голодные игры - И вспыхнет пламя 720p (2013)");
+        assert_eq!((p.title.as_str(), p.year, p.rest.as_str()), ("Голодные игры - И вспыхнет пламя", Some(2013), "720p"));
+        let p = parse_movie_name("Avatar.1080p.BluRay (2009) Extended");
+        assert_eq!(
+            (p.title.as_str(), p.year, p.rest.as_str(), p.edition.as_deref()),
+            ("Avatar", Some(2009), "1080p.BluRay Extended", Some("Extended"))
+        );
+        assert_eq!(parse_movie_name("UHD (2020)").title, "UHD");
         assert_eq!(movie("Зелёная миля (1999 г.)"), ("Зелёная миля".into(), Some(1999)));
         assert_eq!(movie("Операция Ы 1965 г. DVDRip"), ("Операция Ы".into(), Some(1965)));
         assert_eq!(movie("Москва слезам не верит [1979г]"), ("Москва слезам не верит".into(), Some(1979)));

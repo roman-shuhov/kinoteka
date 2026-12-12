@@ -18,7 +18,7 @@ pub fn item_cols() -> String {
     format!(
         "i.id, i.library_id, i.parent_id, i.root_id, i.kind, i.title, i.original_title, i.year, i.overview, i.tagline,
          i.rating, i.content_rating, i.edition, i.index_number, i.index_end, i.season_number, i.taken_at, i.width,
-         i.height, i.duration, i.added_at,
+         i.height, i.duration, i.added_at, (i.meta_lang IS NOT NULL) AS fetched,
          {}, {}, {}, {}, {}, {},
          p.position, p.duration AS pdur, p.played, p.updated_at AS played_at,
          (SELECT COUNT(*) FROM items c WHERE c.parent_id=i.id) AS children,
@@ -129,6 +129,8 @@ pub struct ItemSummary {
     pub series: Option<Series>,
     /// The languages of a film's audio tracks, as two-letter codes where known: `["ru", "en"]`.
     pub languages: Vec<String>,
+    /// Its details were fetched from TMDB. A film or show without this is one a fetch has yet to do.
+    pub fetched: bool,
 }
 
 /// "rus,eng,rus" as the file names its tracks, to `["ru", "en"]`.
@@ -202,6 +204,7 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
             _ => None,
         },
         languages: language_codes(r.get("audio_langs")?),
+        fetched: r.get("fetched")?,
     })
 }
 

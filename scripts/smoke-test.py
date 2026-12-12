@@ -112,6 +112,11 @@ CATALOG = {
         "ru": {"title": "Головоломка", "overview": "Эмоции Райли.", "tagline": "", "genres": ["мультфильм"], "collection": "Головоломка (Коллекция)"},
         "en": {"title": "Inside Out", "overview": "Riley's emotions.", "tagline": "", "genres": ["Animation"], "collection": "Inside Out Collection"},
     },
+    ("movie", 949): {
+        "names": ["heat", "схватка"], "date": "1995-12-15", "original": "Heat", "imdb": "tt0113277",
+        "ru": {"title": "Схватка", "overview": "Полицейский и вор.", "tagline": "", "genres": ["криминал"]},
+        "en": {"title": "Heat", "overview": "A detective and a thief.", "tagline": "", "genres": ["Crime"]},
+    },
     # Two films of one name: without a year on the file nobody can say which is meant.
     ("movie", 346364): {
         "names": ["оно", "it"], "date": "2017-09-06", "original": "It", "imdb": "tt1396484",
@@ -133,6 +138,16 @@ CATALOG = {
         }},
     },
 }
+# What TMDB lists for some other films (id, kind, name), and the films the theme database has a song for.
+# A key with "gone" in it is a video that was taken down: the stand-in downloader fails on it.
+MORE_VIDEOS = {
+    70160: [("hg1TrailerA", "Trailer", "Official Trailer"), ("hg1FeaturAA", "Featurette", "The world of Panem"), ("goneBBBBBBB", "Clip", "A clip that is gone")],
+    101299: [("hg2TrailerA", "Trailer", "Official Trailer")],
+    131634: [("hg4TrailerA", "Trailer", "Final Trailer"), ("hg4ClipAAAA", "Clip", "The square")],
+    949: [("heatTrailer", "Trailer", "Trailer")],
+    346364: [("itTrailerAA", "Trailer", "Trailer")],
+}
+THEMES = {603: "themeAAAAAA", 70160: "hg1ThemeAAA"}
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
 VIDEOS_RU = [
     {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
@@ -183,7 +198,9 @@ def tmdb_answer(path, query):
         return d
     if parts[2] == "videos":
         wanted = one("include_video_language", "en").split(",")
-        return {"id": ident, "results": [v for v in VIDEOS_RU if v["iso_639_1"] in wanted] if ident == 1022789 else []}
+        more = [{"site": "YouTube", "key": key, "type": kind_, "name": name, "official": True, "size": 1080, "iso_639_1": "en"}
+                for key, kind_, name in MORE_VIDEOS.get(ident, [])]
+        return {"id": ident, "results": [v for v in (VIDEOS_RU if ident == 1022789 else more) if v["iso_639_1"] in wanted]}
     if parts[2] == "season" and len(parts) == 4 and int(parts[3]) in t.get("seasons", {}):
         season = t["seasons"][int(parts[3])][lang]
         return {"season_number": int(parts[3]), "name": season["name"], "overview": season["overview"], "air_date": t["date"], "poster_path": None,
@@ -216,8 +233,9 @@ class StandIn(http.server.BaseHTTPRequestHandler):
             body, code = VIDEOS, 200
         elif known is not None:
             body, code = known, 200
-        elif url.path == "/themes/movies/themoviedb/603.json":
-            body, code = {"id": 603, "title": "The Matrix", "youtube_theme_url": "https://www.youtube.com/watch?v=themeAAAAAA"}, 200
+        elif url.path.startswith("/themes/movies/themoviedb/") and url.path[26:-5].isdigit() and int(url.path[26:-5]) in THEMES:
+            ident = int(url.path[26:-5])
+            body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + THEMES[ident]}, 200
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -978,6 +996,36 @@ def main():
         check("the series is then called what TMDB calls it in that language, and is the same series",
               series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
               and call("GET", f"/collections/{series['id']}", headers=home)["name"] == "The Hunger Games", str(series_cards()))
+        # A second copy of one of its films lies outside the folder, and is the first title fetched in another language.
+        # TMDB keeps it in the same set, so it stands in the series, which is still free to take the set's name.
+        call("PUT", "/settings", {"fetch.auto": False}, headers=home)
+        copy = place("series/Голодные игры - И вспыхнет пламя 720p (2013).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        loose = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"] if i["title"] == "Голодные игры - И вспыхнет пламя"]
+        call("PUT", "/settings", {"tmdb.language": "ru"}, headers=home)
+        one = call("POST", f"/items/{loose[0]['id']}/fetch/auto", headers=home) if len(loose) == 1 else {}
+        joined = call("GET", f"/items/{loose[0]['id']}", headers=home) if loose else {}
+        check("a copy of a film outside the folder of its series joins that series when it is fetched",
+              one.get("fetched") is True and joined.get("tmdb_id") == 101299 and joined.get("title") == "Голодные игры: И вспыхнет пламя"
+              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "The Hunger Games")]
+              and series_cards() == [(series["id"], "The Hunger Games", 5, "The Hunger Games")], str(one)[:200] + str(joined.get("collections")) + str(series_cards()))
+        call("POST", "/fetch/run", {}, headers=home)
+        fetch_done()
+        in_series = [i["title"] for i in call("GET", f"/collections/{series['id']}", headers=home)["items"]]
+        check("…and the series still takes its name in that language, with the copy next to the film it is a copy of",
+              series_cards() == [(series["id"], "Голодные игры", 5, "Голодные игры")]
+              and in_series == ["Голодные игры", "Голодные игры: И вспыхнет пламя", "Голодные игры: И вспыхнет пламя",
+                                "Голодные игры: Сойка-пересмешница. Часть I", "Голодные игры: Сойка-пересмешница. Часть II"]
+              and [c["name"] for c in call("GET", "/collections", headers=home)["collections"]].count("Голодные игры") == 1, str(series_cards()) + str(in_series))
+        # The copy goes again, and everything is as it was: English, fetched on its own.
+        os.remove(copy)
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        call("PUT", "/settings", {"tmdb.language": "en", "fetch.auto": True}, headers=home)
+        time.sleep(0.5)
+        fetch_done()
+        check("without the copy the series is as it was", series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")], str(series_cards()))
         r = call("POST", "/fetch/run", {"again": True}, headers=home)
         f = fetch_done()
         check("the unplaced can be tried again, and stay unplaced when nothing changed", r.get("started") is True and f["run"]["unsure"] >= 2 and f["run"]["fetched"] == 0
@@ -1016,6 +1064,104 @@ def main():
         back = call("GET", f"/items/{part2['id']}", headers=home)["title"]
         check("…and Fetch now brings them into that language", r.get("started") is True and f["other_language"] == 0 and f["run"]["fetched"] >= 4
               and back == "Голодные игры: Сойка-пересмешница. Часть II" and series_cards() == [(series["id"], "Сойка", 5, "Голодные игры")], back + str(f["run"]) + str(series_cards()))
+        print("Media for every film: what a fetch also gets (second server)")
+        by_tmdb = {}
+        for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"]:
+            by_tmdb[call("GET", f"/items/{i['id']}", headers=home).get("tmdb_id")] = i["id"]
+        hg1, hg2, hg4 = by_tmdb[70160], by_tmdb[101299], by_tmdb[131634]
+
+        def media_of(item):
+            d = call("GET", f"/items/{item}", headers=home)
+            return sorted(f["origin"] for f in d["extras"] if f.get("origin")), sorted(f["origin"] for f in d["music"] if f.get("origin"))
+
+        def pulls_done(item):
+            jobs = []
+            for _ in range(300):
+                jobs = call("GET", f"/pulls?item={item}", headers=home)["jobs"]
+                if jobs and all(j["state"] not in ("queued", "running") for j in jobs):
+                    break
+                time.sleep(0.2)
+            return jobs
+
+        f = call("GET", "/fetch", headers=home)
+        check("a fetch gets no media unless some is chosen", call("GET", "/settings", headers=home)["fetch.media"] == [] and f["media"]["kinds"] == []
+              and f["media"]["waiting"] == 0 and f["media"]["downloader"] is True and media_of(hg1) == ([], []), str(f["media"]))
+        r = call("PUT", "/settings", {"fetch.media": ["theme", "posters"]}, headers=home)
+        call("PUT", "/settings", {"fetch.media": ["theme", "trailer"]}, headers=home)
+        f = call("GET", "/fetch", headers=home)
+        check("the media a fetch also gets is chosen from trailer, extras and theme", r.get("http_error") == 400
+              and call("GET", "/settings", headers=home)["fetch.media"] == ["trailer", "theme"] and f["media"]["kinds"] == ["trailer", "theme"]
+              and f["media"]["waiting"] >= 6 and f["run"]["running"] is False and media_of(hg1) == ([], []), str(r)[:120] + str(f["media"]))
+        r = call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        run1 = f["run"]
+        check("Fetch all then goes through every title and downloads its trailer and its theme song",
+              r.get("started") is True and run1["phase"] == "media" and run1["media_total"] >= 6 and run1["media_done"] == run1["media_total"]
+              and run1["download_failed"] == 0 and run1["downloaded"] >= 4 and f["media"]["waiting"] == 0
+              and media_of(hg1) == (["youtube:hg1TrailerA"], ["youtube:hg1ThemeAAA"]) and media_of(hg2) == (["youtube:hg2TrailerA"], [])
+              and media_of(hg4) == (["youtube:hg4TrailerA"], []), str(run1) + str(media_of(hg1)) + str(media_of(hg4)))
+        r = call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        check("a second run finds nothing left to do", f["run"]["media_total"] == 0 and f["run"]["downloaded"] == 0, str(f["run"]))
+        # Every extra is asked for as well: the titles are gone through once more, and what is there is not downloaded twice.
+        call("PUT", "/settings", {"fetch.media": ["trailer", "extras", "theme"]}, headers=home)
+        waiting = call("GET", "/fetch", headers=home)["media"]["waiting"]
+        call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        run2 = f["run"]
+        check("with every extra chosen the rest comes down too; a video that is gone fails without holding up the others",
+              waiting == run1["media_total"] and run2["media_done"] == run2["media_total"] == waiting and run2["download_failed"] >= 1 and run2["error"] is None
+              and media_of(hg1) == (["youtube:hg1FeaturAA", "youtube:hg1TrailerA"], ["youtube:hg1ThemeAAA"])
+              and media_of(hg4) == (["youtube:hg4ClipAAAA", "youtube:hg4TrailerA"], []) and f["media"]["waiting"] == 0, str(run2) + str(media_of(hg1)))
+        gone = [j for j in call("GET", f"/pulls?item={hg1}", headers=home)["jobs"] if j["key"] == "youtube:goneBBBBBBB"]
+        check("a download of a run says it was one, and why it failed", len(gone) == 1 and gone[0]["auto"] is True and gone[0]["state"] == "failed"
+              and "Video unavailable" in (gone[0]["error"] or ""), str(gone)[:300])
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        f = fetch_done()
+        check("the failed downloads can be tried again", f["run"]["media_total"] == waiting and f["run"]["downloaded"] == 0
+              and f["run"]["download_failed"] == run2["download_failed"], str(f["run"]))
+        # One click on one title: its details, and its media ahead of any run.
+        place("series/Heat (1995).mkv")
+        call("POST", f"/libraries/{series_lib}/scan", headers=home)
+        scans_done()
+        heat = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&q=heat", headers=home)["items"]][0]
+        ono = [i for i in call("GET", f"/items?kind=movie&library={series_lib}&q=" + urllib.parse.quote("оно"), headers=home)["items"]][0]
+        outside = call("POST", f"/items/{heat['id']}/fetch/auto", {})
+        r = call("POST", f"/items/{heat['id']}/fetch/auto", {}, headers=home)
+        jobs = pulls_done(heat["id"])
+        after_click = call("GET", f"/items?kind=movie&library={series_lib}&q=heat", headers=home)["items"][0]
+        check("one click fetches one title: its details, and the media a fetch gets",
+              heat["fetched"] is False and heat["images"]["poster"] is None and outside.get("http_error") in (401, 403)
+              and (r.get("fetched"), r.get("why"), r.get("media_queued")) == (True, None, 1) and r["item"]["title"] == "Heat"
+              and after_click["fetched"] is True and after_click["images"]["poster"] and [(j["state"], j["auto"]) for j in jobs] == [("done", False)]
+              and media_of(heat["id"]) == (["youtube:heatTrailer"], []), str(r)[:300] + str(jobs)[:200])
+        r = call("POST", f"/items/{ono['id']}/fetch/auto", {}, headers=home)
+        check("…and says why when it cannot tell which title it is", (r.get("fetched"), r.get("why"), r.get("media_queued")) == (False, "More than one title on TMDB fits this name.", 0)
+              and ono["fetched"] is False, str(r)[:300])
+        r = call("POST", f"/items/{ono['id']}/fetch", {"tmdb_id": 346364}, headers=home)
+        jobs = pulls_done(ono["id"])
+        check("a title placed by hand gets its media as well", r.get("media_queued") == 1 and media_of(ono["id"]) == (["youtube:itTrailerAA"], []), str(r)[:200] + str(jobs)[:200])
+        # A run can be stopped while it downloads; what it did not get to waits for the next one.
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        call("POST", "/fetch/stop", headers=home)
+        f = fetch_done()
+        check("a run that is going through the media can be stopped", f["run"]["stopped"] is True and f["run"]["media_done"] < f["run"]["media_total"], str(f["run"]))
+        # A run over the library leaves room on the disk. With less left than it is to leave, it downloads nothing and says why.
+        refused = [call("PUT", "/settings", {"fetch.keep_free_gb": wrong}, headers=home).get("http_error") for wrong in (-1, 2.5, "plenty")]
+        as_installed = call("GET", "/settings", headers=home)["fetch.keep_free_gb"]
+        call("PUT", "/settings", {"fetch.keep_free_gb": 1000000000}, headers=home)
+        call("POST", "/fetch/run", {"media_again": True}, headers=home)
+        f = fetch_done()
+        check("a run over the library stops while the disk has less room than it is to leave, and says why",
+              refused == [400, 400, 400] and as_installed == 5 and f["media"]["keep_free_gb"] == 1000000000 and f["run"]["stopped"] is False
+              and "less than 1000000000 GB is left on the disk" in (f["run"]["error"] or "") and f["run"]["downloaded"] == 0 and f["run"]["media_done"] == 0
+              and f["media"]["waiting"] >= 1, str(refused) + str(as_installed) + str(f["run"]))
+        call("PUT", "/settings", {"fetch.keep_free_gb": 0}, headers=home)
+        call("POST", "/fetch/run", {}, headers=home)
+        f = fetch_done()
+        check("…and with no room to leave it goes on where it was", f["run"]["error"] is None and f["run"]["media_done"] >= 1 and f["media"]["waiting"] == 0, str(f["run"]))
+        call("PUT", "/settings", {"fetch.keep_free_gb": 5}, headers=home)
+        call("PUT", "/settings", {"fetch.media": []}, headers=home)
         off = call("GET", "/fetch")
         check("the automatic fetch is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
         stand_in.shutdown()

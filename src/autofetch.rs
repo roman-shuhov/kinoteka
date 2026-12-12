@@ -1,10 +1,16 @@
 //! Looking titles up without being asked for each one.
 //!
 //! Nothing here runs unless the owner turns it on (Settings → Fetching
-//! details) or presses "Fetch now": then every film and show that has no
+//! details) or presses "Fetch all": then every film and show that has no
 //! details yet is looked up on TMDB and fetched, in the language chosen there.
 //! With the switch on, the same happens after each scan, and titles are
 //! fetched again when the language changes.
+//!
+//! A run has two parts. First the details of every title, which is quick.
+//! Then, if the owner chose media for a fetch to get as well (the trailer,
+//! every extra, the theme song), those are downloaded title by title, which
+//! is not: a title is ticked off when its downloads are through, so a run
+//! that is stopped, or a server that is restarted, carries on where it was.
 //!
 //! A title is only fetched when it is plain which film it is: the same name
 //! and the same year. Anything else is left as it is and listed for a person
@@ -23,18 +29,22 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-/// Which titles a run takes on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Scope {
-    /// Titles never looked up, and titles whose details are in another language than is wanted now.
-    New,
-    /// Those, and the ones an earlier run could not place.
-    Again,
+/// Which titles a run takes on besides the ones it always does: titles never
+/// looked up, titles whose details are in another language than is wanted
+/// now, and titles whose media has not been gone through.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scope {
+    /// Also the titles an earlier run could not place.
+    pub unplaced: bool,
+    /// Also the titles whose media a run has been through: what failed to download then is tried once more.
+    pub media: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Status {
     pub running: bool,
+    /// `details` while titles are looked up and fetched, `media` while their trailers, extras and music are downloaded.
+    pub phase: &'static str,
     pub total: usize,
     pub done: usize,
     /// Titles that got their details in this run.
@@ -50,6 +60,12 @@ pub struct Status {
     pub stopped: bool,
     /// Why the run ended before its end on its own, if it did: the key was rejected, TMDB could not be reached.
     pub error: Option<String>,
+    /// Titles whose media this run goes through, and how many it is through with.
+    pub media_total: usize,
+    pub media_done: usize,
+    /// Files this run downloaded, and downloads that failed.
+    pub downloaded: usize,
+    pub download_failed: usize,
 }
 
 #[derive(Default)]
@@ -58,8 +74,10 @@ pub struct AutoFetch {
     stop: AtomicBool,
     /// A run was asked for while one was going: go round once more when it ends.
     once_more: AtomicBool,
-    /// …and that one is to take the titles an earlier run could not place, too.
-    once_more_again: AtomicBool,
+    /// …and that one is to take the titles an earlier run could not place, too…
+    again_unplaced: AtomicBool,
+    /// …or the titles whose media a run has been through.
+    again_media: AtomicBool,
 }
 
 /// A title as two spellings of it compare: case, accents, punctuation and
@@ -166,7 +184,8 @@ enum Outcome {
     Fetched,
     /// Already as it should be.
     Skipped,
-    Unsure,
+    /// Left alone, and why.
+    Unsure(&'static str),
 }
 
 const SEVERAL: &str = "More than one title on TMDB fits this name.";
@@ -184,7 +203,7 @@ impl AutoFetch {
         self.status.lock().unwrap().clone()
     }
 
-    /// Asks a run to end after the title it is on.
+    /// Asks a run to end: after the title it is on, or the download it is on.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
     }
@@ -197,12 +216,15 @@ impl AutoFetch {
             let mut s = self.status.lock().unwrap();
             if s.running {
                 self.once_more.store(true, Ordering::SeqCst);
-                if scope == Scope::Again {
-                    self.once_more_again.store(true, Ordering::SeqCst);
+                if scope.unplaced {
+                    self.again_unplaced.store(true, Ordering::SeqCst);
+                }
+                if scope.media {
+                    self.again_media.store(true, Ordering::SeqCst);
                 }
                 return false;
             }
-            *s = Status { running: true, started_at: Some(now()), ..Default::default() };
+            *s = Status { running: true, phase: "details", started_at: Some(now()), ..Default::default() };
         }
         self.stop.store(false, Ordering::SeqCst);
         let app = app.clone();
@@ -222,10 +244,14 @@ impl AutoFetch {
                     if ended_early || !me.once_more.swap(false, Ordering::SeqCst) {
                         break None;
                     }
-                    scope = if me.once_more_again.swap(false, Ordering::SeqCst) { Scope::Again } else { Scope::New };
+                    scope = Scope {
+                        unplaced: me.again_unplaced.swap(false, Ordering::SeqCst),
+                        media: me.again_media.swap(false, Ordering::SeqCst),
+                    };
                 };
-                me.once_more.store(false, Ordering::SeqCst);
-                me.once_more_again.store(false, Ordering::SeqCst);
+                for flag in [&me.once_more, &me.again_unplaced, &me.again_media] {
+                    flag.store(false, Ordering::SeqCst);
+                }
                 let done = {
                     let mut s = me.status.lock().unwrap();
                     s.running = false;
@@ -235,20 +261,34 @@ impl AutoFetch {
                     s.clone()
                 };
                 if let Some(why) = &done.error {
-                    tracing::warn!("fetching details ended early: {why}");
+                    tracing::warn!("fetching ended early: {why}");
                 }
-                tracing::info!("fetched details for {} of {} titles; {} need a look, {} failed", done.fetched, done.total, done.unsure, done.failed);
+                tracing::info!(
+                    "fetched details for {} of {} titles ({} need a look, {} failed); downloaded {} media files ({} failed)",
+                    done.fetched,
+                    done.total,
+                    done.unsure,
+                    done.failed,
+                    done.downloaded,
+                    done.download_failed
+                );
                 app.events.emit(
                     "fetch.finished",
-                    json!({ "fetched": done.fetched, "unsure": done.unsure, "failed": done.failed, "stopped": done.stopped, "error": done.error }),
+                    json!({
+                        "fetched": done.fetched, "unsure": done.unsure, "failed": done.failed,
+                        "downloaded": done.downloaded, "download_failed": done.download_failed,
+                        "stopped": done.stopped, "error": done.error,
+                    }),
                 );
             })
             .is_ok()
     }
 
+    /// One pass: the details of every title that wants them, then the media.
     fn run(&self, app: &AppState, scope: Scope) -> Result<()> {
         // Without a key, or offline, nothing can be looked up: say so once instead of once per title.
         Tmdb::from_settings(&app.cfg, &app.db)?;
+        self.status.lock().unwrap().phase = "details";
         let setting = lang::stored(&app.db);
         let work: Vec<i64> = {
             let c = app.db.get()?;
@@ -265,10 +305,10 @@ impl AutoFetch {
                     // Known which title it is: fetch if that was never done, or was done in another
                     // language than is wanted now. A language someone chose for it by hand stays.
                     Some(_) => match meta_lang {
-                        None => tried.is_none() || scope == Scope::Again,
+                        None => tried.is_none() || scope.unplaced,
                         Some(has) => !*chosen && *has != lang::for_title(&setting, path, title).tag,
                     },
-                    None => tried.is_none() || scope == Scope::Again,
+                    None => tried.is_none() || scope.unplaced,
                 })
                 .map(|row| row.0)
                 .collect()
@@ -278,14 +318,14 @@ impl AutoFetch {
         for id in work {
             if self.stop.load(Ordering::SeqCst) {
                 self.status.lock().unwrap().stopped = true;
-                break;
+                return Ok(());
             }
-            let outcome = self.one(app, id);
+            let outcome = self.one(app, id, true);
             let mut s = self.status.lock().unwrap();
             s.done += 1;
             match outcome {
                 Ok(Outcome::Fetched) => s.fetched += 1,
-                Ok(Outcome::Unsure) => s.unsure += 1,
+                Ok(Outcome::Unsure(_)) => s.unsure += 1,
                 Ok(Outcome::Skipped) => {}
                 Err(e) => {
                     s.failed += 1;
@@ -294,22 +334,140 @@ impl AutoFetch {
                     if errors_in_a_row >= 3 {
                         // The key was rejected, TMDB wants a pause, or the network is gone: the rest would fail the same way.
                         s.error = Some(e.message());
-                        break;
+                        return Ok(());
                     }
                     continue;
                 }
             }
             errors_in_a_row = 0;
         }
+        let kinds = crate::pull::media_setting(&app.db);
+        if !kinds.is_empty() {
+            self.media_pass(app, &kinds, scope.media)?;
+        }
         Ok(())
     }
 
-    fn one(&self, app: &AppState, id: i64) -> Result<Outcome> {
+    /// The second part of a run: for every title that is known to TMDB, the
+    /// media a fetch was told to get as well. One title at a time, and a
+    /// title is ticked off (`media_kinds`) when its downloads are through,
+    /// whether they all succeeded or not; `again` goes through the ticked ones too.
+    fn media_pass(&self, app: &AppState, kinds: &[String], again: bool) -> Result<()> {
+        if !downloader_there(app) {
+            tracing::warn!("a fetch is told to get media as well, but yt-dlp is not installed: nothing is downloaded");
+            return Ok(());
+        }
+        let work: Vec<(i64, String)> = {
+            let c = app.db.get()?;
+            titles_wanting_media(&c, kinds, again)?
+        };
+        {
+            let mut s = self.status.lock().unwrap();
+            s.phase = "media";
+            s.media_total = s.media_done + work.len();
+        }
+        let keep_free = crate::pull::keep_free_gb(&app.db);
+        let (mut lookups_failed, mut downloads_failed) = (0, 0);
+        for (id, title) in work {
+            // A scan found something new meanwhile: its details come first, and this carries on after them.
+            if self.once_more.load(Ordering::SeqCst) {
+                break;
+            }
+            if self.stop.load(Ordering::SeqCst) {
+                self.status.lock().unwrap().stopped = true;
+                break;
+            }
+            if let Some(why) = disk_low(app, keep_free) {
+                self.status.lock().unwrap().error = Some(why);
+                break;
+            }
+            self.status.lock().unwrap().current = Some(title);
+            match self.media_of(app, id, kinds, keep_free) {
+                Ok((came, end)) => {
+                    lookups_failed = 0;
+                    let mut s = self.status.lock().unwrap();
+                    s.downloaded += came.done;
+                    s.download_failed += came.failed;
+                    match end {
+                        End::Stopped => {
+                            s.stopped = true;
+                            break;
+                        }
+                        End::NoRoom(why) => {
+                            s.error = Some(why);
+                            break;
+                        }
+                        End::Through => {}
+                    }
+                    s.media_done += 1;
+                    downloads_failed = if came.done > 0 { 0 } else { downloads_failed + came.failed };
+                    if downloads_failed >= 5 {
+                        // The far end refuses, or the downloader is broken: the rest would go the same way.
+                        s.error =
+                            Some(format!("five downloads in a row failed ({})", came.why.unwrap_or_else(|| "no reason given".into())));
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("looking up media for item {id}: {}", e.message());
+                    lookups_failed += 1;
+                    let mut s = self.status.lock().unwrap();
+                    s.failed += 1;
+                    if lookups_failed >= 3 {
+                        s.error = Some(e.message());
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Downloads one title's media and waits for it. Gives what came of it
+    /// and how the wait ended. Only a title whose downloads are through is
+    /// ticked off; where the run was stopped or the disk ran low meanwhile,
+    /// what still waited is taken out of the queue and the title is gone
+    /// through again by a later run.
+    fn media_of(&self, app: &AppState, id: i64, kinds: &[String], keep_free: u64) -> Result<(Came, End)> {
+        let wanted = match app.pull.wanted_of(id, kinds) {
+            Ok(wanted) => wanted,
+            Err(AppError::NotFound(_)) => return Ok((Came::default(), End::Through)), // gone since the list was made
+            Err(e) => return Err(e),
+        };
+        let jobs: Vec<u64> = app.pull.enqueue_as(id, wanted, true)?.iter().map(|j| j.id).collect();
+        let end = loop {
+            let mine: Vec<crate::pull::Job> = app.pull.jobs(Some(id)).into_iter().filter(|j| jobs.contains(&j.id)).collect();
+            let failed: Vec<&crate::pull::Job> = mine.iter().filter(|j| j.state == "failed").collect();
+            let came = Came {
+                done: mine.iter().filter(|j| j.state == "done").count(),
+                failed: failed.len(),
+                why: failed.last().and_then(|j| j.error.clone()),
+            };
+            if mine.iter().all(|j| j.finished_at.is_some()) {
+                break (came, End::Through);
+            }
+            let early = if self.stop.load(Ordering::SeqCst) { Some(End::Stopped) } else { disk_low(app, keep_free).map(End::NoRoom) };
+            if let Some(end) = early {
+                // The download that is under way is left to finish; the rest of this title's wait no longer.
+                app.pull.cancel(&jobs);
+                return Ok((came, end));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        };
+        app.db.get()?.execute("UPDATE items SET media_kinds=?2 WHERE id=?1", params![id, kinds.join(",")])?;
+        Ok(end)
+    }
+
+    /// Looks one title up and fetches it if it is plain which title it is.
+    /// `shown`: the title is named as the one a run is on.
+    fn one(&self, app: &AppState, id: i64, shown: bool) -> Result<Outcome> {
         let info: ItemInfo = match item_info(&*app.db.get()?, id) {
             Ok(info) => info,
             Err(_) => return Ok(Outcome::Skipped), // gone since the list was made
         };
-        self.status.lock().unwrap().current = Some(info.title.clone());
+        if shown {
+            self.status.lock().unwrap().current = Some(info.title.clone());
+        }
         let found = match info.tmdb_id {
             Some(tmdb_id) => Choice::One(tmdb_id),
             None => self.look_up(app, &info)?,
@@ -330,7 +488,22 @@ impl AutoFetch {
             Choice::Nothing => NOTHING,
         };
         app.db.get()?.execute("UPDATE items SET fetch_tried=?2, fetch_note=?3 WHERE id=?1", params![id, now(), note])?;
-        Ok(Outcome::Unsure)
+        Ok(Outcome::Unsure(note))
+    }
+
+    /// One title, at one click: its details if it is plain which title it
+    /// is, and then the media a fetch also gets. Gives why it was left alone,
+    /// if it was, and how many downloads were queued.
+    pub fn fetch_one(&self, app: &AppState, id: i64) -> Result<(Option<&'static str>, usize)> {
+        // Says why not, where it cannot be done: no such title, or one that is no film or show.
+        item_info(&*app.db.get()?, id)?;
+        let why = match self.one(app, id, false)? {
+            Outcome::Fetched => None,
+            Outcome::Unsure(why) => Some(why),
+            Outcome::Skipped => return Err(AppError::not_found("item not found")),
+        };
+        let queued = if why.is_none() { media_after_fetch(app, id) } else { 0 };
+        Ok((why, queued))
     }
 
     /// Searches TMDB under each name the title goes by, until one search gives a plain answer.
@@ -354,6 +527,82 @@ impl AutoFetch {
             }
         }
         Ok(least)
+    }
+}
+
+/// What came of one title's downloads: files that arrived, downloads that failed, and why the last of those did.
+#[derive(Default)]
+struct Came {
+    done: usize,
+    failed: usize,
+    why: Option<String>,
+}
+
+/// How the wait for one title's downloads ended.
+enum End {
+    /// They are all through, well or badly.
+    Through,
+    /// The run was stopped meanwhile.
+    Stopped,
+    /// The disk ran low meanwhile, and this is how it is said.
+    NoRoom(String),
+}
+
+/// Says so when the disk the server keeps its data on has less room left
+/// than a run over the library is to leave (`keep_gb`; nought: no such limit).
+fn disk_low(app: &AppState, keep_gb: u64) -> Option<String> {
+    let free = crate::util::free_space(&app.cfg.data_dir)?;
+    (free < keep_gb.saturating_mul(1 << 30)).then(|| format!("less than {keep_gb} GB is left on the disk the server keeps its data on"))
+}
+
+/// Looks whether yt-dlp is installed, and remembers the answer for the pages that show it.
+fn downloader_there(app: &AppState) -> bool {
+    let version = crate::media::tools::ytdlp_version(&app.cfg.ytdlp);
+    app.tools.write().unwrap().ytdlp = version.clone();
+    version.is_some()
+}
+
+/// The films and shows known to TMDB whose media a run still has to go
+/// through for the kinds chosen: never done, or done before a kind was added.
+/// With `again`, all of them.
+pub fn titles_wanting_media(conn: &rusqlite::Connection, kinds: &[String], again: bool) -> rusqlite::Result<Vec<(i64, String)>> {
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT i.id, i.title, i.media_kinds FROM items i JOIN libraries l ON l.id=i.library_id
+         WHERE i.kind IN ('movie', 'show') AND l.kind IN ('movies', 'shows') AND i.tmdb_id IS NOT NULL
+         ORDER BY i.added_at DESC, i.id DESC",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, title, been) = row?;
+        let been: Vec<&str> = been.as_deref().unwrap_or("").split(',').collect();
+        // "extras" is every video TMDB lists, the trailer among them.
+        let covered = |kind: &str| been.contains(&kind) || (kind == "trailer" && been.contains(&"extras"));
+        if again || !kinds.iter().all(|k| covered(k)) {
+            out.push((id, title));
+        }
+    }
+    Ok(out)
+}
+
+/// After a title was fetched by hand or at one click: queues the media a
+/// fetch also gets, ahead of what a run over the library has waiting. Gives
+/// how many downloads were queued; a lookup that fails is only logged, the
+/// details are there all the same.
+pub fn media_after_fetch(app: &AppState, id: i64) -> usize {
+    let kinds = crate::pull::media_setting(&app.db);
+    if kinds.is_empty() || app.cfg.offline || !downloader_there(app) {
+        return 0;
+    }
+    match app.pull.wanted_of(id, &kinds).and_then(|wanted| app.pull.enqueue_as(id, wanted, false)) {
+        Ok(jobs) => jobs.len(),
+        Err(e) => {
+            tracing::warn!("media for item {id} could not be queued: {}", e.message());
+            0
+        }
     }
 }
 
