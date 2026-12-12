@@ -414,13 +414,7 @@ function playbackSection(ctx, settings, info) {
         info.sessions.map((s) => h('span', {}, `${s.height}p at ${fmt.clock(s.position)}, ${s.running ? (s.paused ? 'ahead of the viewer, paused' : 'running') : 'idle'}${s.hardware ? ', hardware' : ''}`)))) : null));
 }
 
-let lookedAgain = false;
 function televisionsSection(ctx, cast) {
-  // The server starts looking when first asked: a moment later, what it found is shown.
-  if (!cast.tvs.some((tv) => !tv.by_hand) && !cast.search_failed && !lookedAgain) {
-    lookedAgain = true;
-    ctx.later(() => ctx.refresh(), 2500);
-  }
   const address = h('input', { type: 'text', inputmode: 'decimal', placeholder: '192.168.1.40', autocomplete: 'off', spellcheck: 'false', required: true });
   const name = h('input', { type: 'text', placeholder: 'Living room', autocomplete: 'off', maxlength: '60' });
   const add = (e) => {
@@ -432,18 +426,26 @@ function televisionsSection(ctx, cast) {
     });
   };
   const about = (tv) => [tv.model, tv.address, tv.by_hand ? 'added by its address' : 'found on the network'].filter(Boolean).join(', ');
+  const list = h('div', {});
+  const paint = (c) => list.replaceChildren(c.tvs.length
+    ? h('ul', { class: 'list' }, c.tvs.map((tv) => h('li', {},
+      h('div', { class: 'main' }, h('b', {}, tv.name), h('span', {}, about(tv)),
+        tv.playing && LIVE.includes(tv.playing.state) ? h('span', {}, `Playing ${tv.playing.title}`) : null),
+      tv.by_hand ? h('button', { class: 'btn', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        await api.del(`/cast/tvs/${encodeURIComponent(tv.id)}`);
+        toast(`Removed ${tv.name}`);
+        ctx.refresh();
+      }) }, 'Remove') : null)))
+    : h('p', { class: 'hint' }, c.search_failed ? `The server cannot look for televisions on its network: ${c.search_failed}.` : 'No television has been found on the network yet.'));
+  paint(cast);
+  // The server starts looking when first asked: a moment later the list shows what it found. Only the list
+  // is drawn again, so nothing typed elsewhere on the page is lost.
+  if (!cast.tvs.some((tv) => !tv.by_hand) && !cast.search_failed) {
+    ctx.later(() => api.get('/cast').then((again) => { if (list.isConnected) paint(again); }).catch(() => {}), 2500);
+  }
   return h('section', {}, h('h2', {}, 'Televisions'),
     h('p', { class: 'lede' }, 'Chromecasts and televisions with Google Cast are listed under the television button in the player. The server plays on them itself, so any browser can be the remote, and a film plays on when the phone that started it sleeps.'),
-    cast.tvs.length
-      ? h('ul', { class: 'list' }, cast.tvs.map((tv) => h('li', {},
-        h('div', { class: 'main' }, h('b', {}, tv.name), h('span', {}, about(tv)),
-          tv.playing && LIVE.includes(tv.playing.state) ? h('span', {}, `Playing ${tv.playing.title}`) : null),
-        tv.by_hand ? h('button', { class: 'btn', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
-          await api.del(`/cast/tvs/${encodeURIComponent(tv.id)}`);
-          toast(`Removed ${tv.name}`);
-          ctx.refresh();
-        }) }, 'Remove') : null)))
-      : h('p', { class: 'hint' }, cast.search_failed ? `The server cannot look for televisions on its network: ${cast.search_failed}.` : 'No television has been found on the network yet.'),
+    list,
     h('p', {}, 'A television on another part of the network, such as a separate network for smart devices, is not found by itself: add it by its IP address. The server reaches it on port 8009, and the television fetches the film from the server.'),
     h('form', { class: 'tv-add', onsubmit: add }, field('IP address', address), field('Name (optional)', name), h('button', { class: 'btn', type: 'submit' }, 'Add')));
 }

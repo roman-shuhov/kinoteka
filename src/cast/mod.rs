@@ -468,7 +468,12 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
     let playing = match live {
         Some(p) => {
             let before = p.link.status();
-            let old = std::mem::replace(&mut *p.now.lock().unwrap(), now);
+            let mut old = std::mem::replace(&mut *p.now.lock().unwrap(), now);
+            // Begun between two looks of the watcher: it began all the same.
+            if !old.started && matches!(before.state, State::Playing | State::Paused) {
+                old.started = true;
+                event(app, "playback.started", &old, before.position_now(), before.duration, &p.tv.name);
+            }
             finish(app, &p.tv, &old, &before);
             p
         }
@@ -568,7 +573,8 @@ async fn watch(app: AppState, p: Arc<Playing>) {
         let status = p.link.status();
         let (begin, save_now) = {
             let mut now = p.now.lock().unwrap();
-            let begin = !now.started && status.state == State::Playing;
+            // A film that is already paused, or over, when this looks was playing before: it began all the same.
+            let begin = !now.started && matches!(status.state, State::Playing | State::Paused | State::Ended);
             if begin {
                 now.started = true;
             }
