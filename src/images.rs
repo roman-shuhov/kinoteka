@@ -95,8 +95,8 @@ fn looks(rgb: &[u8], width: usize) -> f64 {
     }
     // Each pixel's brightness, and how far its colour is from grey.
     let (mut luma, mut tint) = (Vec::with_capacity(width * height), Vec::with_capacity(width * height));
-    for p in rgb[..width * height * 3].chunks_exact(3) {
-        let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+    for [r, g, b] in rgb[..width * height * 3].as_chunks::<3>().0 {
+        let (r, g, b) = (i32::from(*r), i32::from(*g), i32::from(*b));
         luma.push((77 * r + 150 * g + 29 * b) >> 8);
         tint.push(r.max(g).max(b) - r.min(g).min(b));
     }
