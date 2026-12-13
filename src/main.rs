@@ -563,7 +563,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     if !cfg.bind.ip().is_loopback() {
         let (name, id) = (app.db.setting_or("server.name", APP_NAME), app.db.setting("server.id").unwrap_or_default());
         let (bind, lan) = (cfg.bind, setup::reachable_ip(cfg.bind));
+        let (name2, id2) = (name.clone(), id.clone());
         std::thread::spawn(move || discover::announce(&name, &id, bind, lan));
+        std::thread::spawn(move || discover::answer_broadcasts(&name2, &id2, bind, lan));
     }
     // Apps away from home find the server where the router says, or where the owner typed.
     outside::start(app.clone());

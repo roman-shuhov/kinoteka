@@ -1,6 +1,7 @@
 //! How apps at home find the server: it announces itself on the network
-//! (mDNS, `_kinoteka._tcp`), and where that does not reach, a few letters
-//! typed on a television's remote say where it is.
+//! (mDNS, `_kinoteka._tcp`), it answers a broadcast question on its port for
+//! apps that cannot browse mDNS (a Roku), and where neither reaches, a few
+//! letters typed on a television's remote say where it is.
 //!
 //! The letters are the address itself, written with 24 lowercase letters (no
 //! `l` and no `o`, which look like digits): an address in 192.168.x.x takes at
@@ -126,9 +127,70 @@ pub fn announce(name: &str, id: &str, bind: SocketAddr, lan: IpAddr) {
     }
 }
 
+/// What an app broadcasts on the local network to find servers: UDP to port 8321 (or the server's), these bytes.
+/// Every server that hears it answers the asker with a line of JSON saying where it is.
+pub const QUESTION: &[u8] = b"kinoteka?";
+
+/// The answer to the broadcast question: the same as the mDNS announcement, as JSON.
+fn answer(name: &str, id: &str, at: SocketAddr) -> String {
+    serde_json::json!({
+        "product": "kinoteka",
+        "name": name,
+        "id": id,
+        "address": format!("http://{at}/"),
+        "code": code(at),
+        "api": "/api/v1",
+        "version": crate::config::VERSION,
+    })
+    .to_string()
+}
+
+/// Answers the broadcast question for as long as the server runs, on UDP at the server's port.
+pub fn answer_broadcasts(name: &str, id: &str, bind: SocketAddr, lan: IpAddr) {
+    // Broadcasts reach only a socket bound to every address, whatever the server listens on for HTTP.
+    let socket = match std::net::UdpSocket::bind(SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), bind.port())) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("cannot answer apps that look for servers by broadcast (UDP port {}): {e}", bind.port());
+            return;
+        }
+    };
+    tracing::info!("answering apps that look for servers by broadcast on UDP port {}", bind.port());
+    serve_questions(&socket, &answer(name, id, SocketAddr::new(lan, bind.port())));
+}
+
+fn serve_questions(socket: &std::net::UdpSocket, reply: &str) {
+    let mut buf = [0u8; 512];
+    loop {
+        let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+        if buf[..n].trim_ascii() == QUESTION {
+            let _ = socket.send_to(reply.as_bytes(), from);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broadcast_question_is_answered_with_where_the_server_is() {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let reply = answer("Living room", "410a40a2ce760f8c", at("192.168.2.10:8321"));
+        std::thread::spawn(move || serve_questions(&server, &reply));
+        let app = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        app.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        app.send_to(b"something else", ("127.0.0.1", port)).unwrap();
+        app.send_to(b"kinoteka?\n", ("127.0.0.1", port)).unwrap();
+        let mut buf = [0u8; 512];
+        let n = app.recv(&mut buf).unwrap();
+        let got: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(got["address"], "http://192.168.2.10:8321/");
+        assert_eq!(got["code"], "xu");
+        assert_eq!(got["name"], "Living room");
+        assert_eq!(got["id"], "410a40a2ce760f8c");
+    }
 
     fn at(text: &str) -> SocketAddr {
         text.parse().unwrap()

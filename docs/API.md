@@ -14,7 +14,16 @@ Errors are `{"error": "message"}` with a 4xx/5xx status. Image and stream URLs i
 
 A client that still has to sign in gets only `{"product": "kinoteka", "api": 1, "sign_in_required": true}`.
 
-On the home network the server announces itself by mDNS as `_kinoteka._tcp`, under its name (*Server name* in Settings), with the port to use and these TXT entries: `id` (as `/ping` says), `version`, `api` (`/api/v1`) and `code`. An app looks for that first and confirms what it finds with `/ping`. (mDNS stays inside one network: an app on another one types the code, or the address.)
+On the home network the server announces itself by mDNS as `_kinoteka._tcp`, under its name (*Server name* in Settings), with the port to use and these TXT entries: `id` (as `/ping` says), `version`, `api` (`/api/v1`) and `code`. An app looks for that first and confirms what it finds with `/ping`.
+
+An app that cannot browse mDNS (a Roku) asks instead: it broadcasts the nine bytes `kinoteka?` over UDP to port 8321 (the server's port), and every server that hears it answers the asker with one datagram of JSON:
+
+```json
+{"product": "kinoteka", "name": "Living room", "id": "08a7b150aacf7a55", "address": "http://192.168.2.10:8321/",
+ "code": "xu", "api": "/api/v1", "version": "0.3.0"}
+```
+
+Both stay inside one network: an app on another one types the code, or the address.
 
 The code is the server's address in a few lowercase letters, for a television's remote: 24 letters, `abcdefghijkmnpqrstuvwxyz` (no `l`, no `o`), standing for the digits 0 to 23 of a number written most significant first. Up to four letters are an address in 192.168.0.0/16, the number being its last two bytes; exactly five, one in 172.16.0.0/12, the number being its last 20 bits; exactly six, one in 10.0.0.0/8, its last three bytes. Digits after the letters are the port; without them it is 8321. `xu` is 192.168.2.10:8321, `xu9000` the same address at port 9000. Upper case, spaces and dashes are to be ignored. An address outside those ranges has no code.
 
