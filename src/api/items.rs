@@ -544,13 +544,20 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
             }
             None => None,
         };
-        let mut theme = own_theme.map(|_| json!({ "url": format!("/api/v1/collections/{id}/theme"), "own": true }));
+        // `format` is the file's extension, for players that have to be told (m4a, mp3…).
+        let format = |path: &str| crate::scan::names::ext_of(std::path::Path::new(path));
+        let mut theme = own_theme
+            .as_deref()
+            .map(|path| json!({ "url": format!("/api/v1/collections/{id}/theme"), "own": true, "format": format(path) }));
         if theme.is_none() {
-            let mut stmt =
-                c.prepare_cached("SELECT id FROM files WHERE item_id=?1 AND role='music' ORDER BY (extra_type='soundtrack'), id LIMIT 1")?;
+            let mut stmt = c.prepare_cached(
+                "SELECT id, path FROM files WHERE item_id=?1 AND role='music' ORDER BY (extra_type='soundtrack'), id LIMIT 1",
+            )?;
             for item in &items {
-                if let Some(file) = stmt.query_row([item.id], |r| r.get::<_, i64>(0)).optional()? {
-                    theme = Some(json!({ "url": format!("/api/v1/files/{file}/stream"), "own": false, "from": item.title }));
+                if let Some((file, path)) = stmt.query_row([item.id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()? {
+                    theme = Some(json!({
+                        "url": format!("/api/v1/files/{file}/stream"), "own": false, "from": item.title, "format": format(&path),
+                    }));
                     break;
                 }
             }

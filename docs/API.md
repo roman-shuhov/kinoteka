@@ -137,7 +137,7 @@ Plain words are found anywhere about a title. A word with a field in front looks
 
 `GET /collections/{id}` answers `id`, `name`, `kind`, `auto`, `rule` (`{q, kind}`: the search it keeps to, or `null`), `overview`, `items` (in order: a series by its parts, the rest oldest first), `poster` and `backdrop` (the set's own where TMDB told about it, else a film's), `theme`, `parts`, `facts`, `next`, `people`, `genres`, `set` (TMDB's id of the set), `fetched`, `language` (the language its set's story is in) and `jobs` (its theme's downloads).
 
-- `theme`: `{url, own, from}`. `own: true` is the set's own theme (`/collections/{id}/theme`); otherwise the first of its films that has one (`/files/{id}/stream`, `from` the film), or `null`.
+- `theme`: `{url, own, from, format}`. `own: true` is the set's own theme (`/collections/{id}/theme`); otherwise the first of its films that has one (`/files/{id}/stream`, `from` the film), or `null`. `format` is the file's extension (`m4a`, `mp3`…), for a player that has to be told.
 - `parts`: every film TMDB puts in the set, in the order they came out: `tmdb`, `title`, `year`, `date`, `overview`, `rating`, `poster`, `item` (the library's film, a summary, or `null` for one it lacks) and `upcoming` (not out yet).
 - `facts`: `count`, `first_year`, `last_year`, `runtime` (seconds, all its titles together), `rating` (the average), `watched`, `parts` (how many films the set has), `missing` (out, but not in the library), `upcoming`.
 - `next`: the title to watch next, one already begun or else the first not yet watched, or `null`.
