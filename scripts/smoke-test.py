@@ -987,6 +987,26 @@ def main():
         check("its trailers are asked for in Russian and English, the Russian one first",
               sent.get("include_video_language") == "ru,en,null" and [v["key"] for v in listing.get("videos", [])] == ["youtube:ruTrailerAA", "youtube:enTrailerAA"],
               str(sent) + str(listing)[:300])
+        # English for every title, a fetch, and back: what was fetched in a language before comes back without TMDB.
+        call("PUT", "/settings", {"tmdb.language": "en-US"}, headers=home)
+        still = call("GET", f"/items/{gid}", headers=home)
+        call("POST", f"/items/{gid}/fetch", {"tmdb_id": 1022789}, headers=home)
+        d_en = call("GET", f"/items/{gid}", headers=home)
+        StandIn.asked.clear()
+        StandIn.seen.clear()
+        call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
+        d_ru = call("GET", f"/items/{gid}", headers=home)
+        call("PUT", "/settings", {"tmdb.language": "en-US"}, headers=home)
+        d_en2 = call("GET", f"/items/{gid}", headers=home)
+        call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
+        d_ru2 = call("GET", f"/items/{gid}", headers=home)
+        check("a language fetched before comes back at once without TMDB: title, description, tagline, genres, poster",
+              still["title"] == "Головоломка 2" and d_en["title"] == "Inside Out 2"
+              and (d_ru["title"], d_ru["tagline"], sorted(d_ru["genres"])) == ("Головоломка 2", "Освободи место для новых эмоций", ["Комедия", "Мультфильм"])
+              and d_ru["overview"].startswith("Райли") and d_en2["title"] == "Inside Out 2" and d_en2["overview"].startswith("Riley")
+              and d_en2["images"]["poster"] == d_en["images"]["poster"] and d_ru["images"]["poster"] != d_en["images"]["poster"]
+              and d_ru2["images"]["poster"] == d_ru["images"]["poster"] and StandIn.seen == [],
+              str([(x["title"], x.get("tagline"), x["images"].get("poster")) for x in (still, d_en, d_ru, d_en2, d_ru2)]) + str(StandIn.seen[:4]))
         sid = film.get("Побег из Шоушенка", 0)
         out = call("POST", f"/items/{sid}/fetch", {"tmdb_id": 278}, headers=home)
         d = call("GET", f"/items/{sid}", headers=home)
@@ -1149,8 +1169,9 @@ def main():
         check("the series is then called what TMDB calls it in that language, and is the same series",
               series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
               and call("GET", f"/collections/{series['id']}", headers=home)["name"] == "The Hunger Games", str(series_cards()))
-        # A second copy of one of its films lies outside the folder, and is the first title fetched in another language.
-        # TMDB keeps it in the same set, so it stands in the series, which is still free to take the set's name.
+        # A second copy of one of its films lies outside the folder, and is fetched once Russian is chosen again.
+        # The films fetched in Russian before take their Russian details back at once, and so does the series;
+        # TMDB keeps the copy in the same set, so it joins that series.
         call("PUT", "/settings", {"fetch.auto": False}, headers=home)
         copy = place("series/Голодные игры - И вспыхнет пламя 720p (2013).mkv")
         call("POST", f"/libraries/{series_lib}/scan", headers=home)
@@ -1161,14 +1182,14 @@ def main():
         joined = call("GET", f"/items/{loose[0]['id']}", headers=home) if loose else {}
         check("a copy of a film outside the folder of its series joins that series when it is fetched",
               one.get("fetched") is True and joined.get("tmdb_id") == 101299 and joined.get("title") == "Голодные игры: И вспыхнет пламя"
-              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "The Hunger Games")], str(one)[:200] + str(joined.get("collections")))
+              and [(c["id"], c["name"]) for c in joined.get("collections", [])] == [(series["id"], "Голодные игры")], str(one)[:200] + str(joined.get("collections")))
         # Two copies of one film are shown once: the lists leave the second out, and the film's page has both to play.
         listed = lambda extra="": {i["id"]: i["title"] for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100{extra}", headers=home)["items"]}
-        second = [i for i, title in listed().items() if title == "The Hunger Games: Catching Fire"]
+        second = [i for i, title in listed().items() if title == "Голодные игры: И вспыхнет пламя"]
         shown = call("GET", f"/items/{second[0]}", headers=home) if len(second) == 1 else {"files": []}
         check("a second copy of a film is left out of the lists, and is a version on the film's page",
               loose[0]["id"] not in listed() and len(second) == 1 and loose[0]["id"] in listed("&copies=true")
-              and series_cards() == [(series["id"], "The Hunger Games", 4, "The Hunger Games")]
+              and series_cards() == [(series["id"], "Голодные игры", 4, "Голодные игры")]
               and [f.get("copy_item") for f in shown["files"]] == [None, loose[0]["id"]] and shown.get("copies") == [loose[0]["id"]]
               and [f.get("copy_item") for f in joined["files"]] == [None] + second, str(listed()) + str(series_cards()) + str([f.get("copy_item") for f in shown["files"]]))
         call("POST", "/fetch/run", {}, headers=home)
@@ -1231,18 +1252,16 @@ def main():
         check("a film TMDB has only namesakes of is left alone, and the reason says so",
               (fifth.get("title"), fifth.get("why"), fifth.get("kind")) == ("Голодные игры - Баллада о змеях и певчих птицах",
                                                                          "TMDB has titles like this one, but none with the same name and year.", "movie"), str(fifth))
-        # Switched off, nothing is fetched when the language changes: the titles are counted, and fetched when asked.
+        # Switched off, a change of language fetches nothing: what was fetched in that language before comes back at once.
+        StandIn.asked.clear()
         call("PUT", "/settings", {"fetch.auto": False, "tmdb.language": "auto"}, headers=home)
         f = call("GET", "/fetch", headers=home)
-        still_english = call("GET", f"/items/{part2['id']}", headers=home)["title"]
-        check("with the switch off a change of language only counts the titles it concerns",
-              f["auto"] is False and f["run"]["running"] is False and f["other_language"] >= 4 and f["waiting"] == 0
-              and still_english == "The Hunger Games: Mockingjay - Part 2", str({k: f[k] for k in ("auto", "waiting", "other_language")}) + still_english)
-        r = call("POST", "/fetch/run", {}, headers=home)
-        f = fetch_done()
         back = call("GET", f"/items/{part2['id']}", headers=home)["title"]
-        check("…and Fetch now brings them into that language", r.get("started") is True and f["other_language"] == 0 and f["run"]["fetched"] >= 4
-              and back == "Голодные игры: Сойка-пересмешница. Часть II" and series_cards() == [(series["id"], "Сойка", 5, "Голодные игры")], back + str(f["run"]) + str(series_cards()))
+        check("with the switch off a change of language fetches nothing, and what was fetched in it before comes back at once",
+              f["auto"] is False and f["run"]["running"] is False and f["other_language"] == 0 and f["waiting"] == 0
+              and back == "Голодные игры: Сойка-пересмешница. Часть II" and series_cards() == [(series["id"], "Сойка", 5, "Голодные игры")]
+              and not [p for p, _ in StandIn.asked if p.startswith("/3/")],
+              str({k: f[k] for k in ("auto", "waiting", "other_language")}) + back + str(series_cards()) + str(StandIn.asked[:3]))
         print("Media for every film: what a fetch also gets (second server)")
         by_tmdb = {}
         for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"]:

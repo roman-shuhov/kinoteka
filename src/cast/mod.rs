@@ -376,7 +376,10 @@ fn about(app: &AppState, item: i64) -> Result<About> {
         .ok_or_else(|| AppError::not_found("item not found"))?;
     let poster_of = |id: i64| -> rusqlite::Result<Option<String>> {
         c.query_row(
-            "SELECT path FROM images WHERE item_id=?1 AND kind='poster' ORDER BY selected DESC, prio DESC, ord, id LIMIT 1",
+            &format!(
+                "SELECT path FROM images m WHERE item_id=?1 AND kind='poster' ORDER BY selected DESC, prio DESC, {}, ord, id LIMIT 1",
+                crate::model::IN_ITS_LANGUAGE
+            ),
             [id],
             |r| r.get(0),
         )

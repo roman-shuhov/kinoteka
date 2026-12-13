@@ -457,6 +457,90 @@ fn capitalised(name: String) -> String {
     }
 }
 
+/// What a fetch in one language found for a title, kept so that choosing that language again needs no fetch.
+#[derive(Default)]
+struct Texts<'a> {
+    title: Option<&'a str>,
+    overview: Option<&'a str>,
+    tagline: Option<&'a str>,
+    genres: Option<&'a [String]>,
+    set_name: Option<&'a str>,
+}
+
+fn keep_texts(tx: &Connection, id: i64, language: &str, t: Texts) -> Result<()> {
+    let genres = t.genres.map(serde_json::to_string).transpose()?;
+    tx.execute(
+        "INSERT INTO texts(item_id, lang, title, overview, tagline, genres, set_name, saved_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(item_id, lang) DO UPDATE SET title=excluded.title, overview=excluded.overview, tagline=excluded.tagline,
+           genres=excluded.genres, set_name=excluded.set_name, saved_at=excluded.saved_at",
+        params![id, language, t.title, t.overview, t.tagline, genres, t.set_name, now()],
+    )?;
+    Ok(())
+}
+
+/// Takes away the pictures an earlier fetch left that a fetch in `language` replaces: its posters and logos in
+/// that language (or in none), and the backdrops, which seldom carry words. Gives the files to delete.
+fn replace_fetched_art(tx: &Connection, id: i64, language: &str) -> Result<Vec<String>> {
+    const WHICH: &str = "item_id=?1 AND source='tmdb' AND (kind NOT IN ('poster', 'logo') OR lang IS NULL OR lang=?2)";
+    let files = {
+        let mut stmt = tx.prepare(&format!("SELECT path FROM images WHERE {WHICH}"))?;
+        let rows = stmt.query_map(params![id, language], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.execute(&format!("DELETE FROM images WHERE {WHICH}"), params![id, language])?;
+    Ok(files)
+}
+
+/// A fetched poster or logo is for the language it was fetched in; a backdrop is for any.
+fn mark_language(tx: &Connection, image: i64, kind: &str, language: &str) -> Result<()> {
+    if matches!(kind, "poster" | "logo") {
+        tx.execute("UPDATE images SET lang=?1 WHERE id=?2", params![language, image])?;
+    }
+    Ok(())
+}
+
+/// Puts back what a fetch in `language` found for a title — its name, description, tagline and genres, the
+/// name of the set it is in, and the names and descriptions of its seasons and episodes — without asking TMDB.
+/// Its posters and logos in that language come first again by themselves. Fields edited by hand stay as they
+/// are. False when the title was never fetched in that language.
+pub(crate) fn use_kept(tx: &Connection, id: i64, language: &str) -> Result<bool> {
+    type Kept = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    let kept: Option<Kept> = tx
+        .query_row(
+            "SELECT title, overview, tagline, genres, set_name FROM texts WHERE item_id=?1 AND lang=?2",
+            params![id, language],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((title, overview, tagline, genres, set_name)) = kept else { return Ok(false) };
+    let no_tagline = tagline.is_none();
+    write_fields(tx, id, vec![("title", title.into()), ("overview", overview.into()), ("tagline", tagline.into())])?;
+    if no_tagline && !manual_lock(tx, id, "tagline") {
+        tx.execute("UPDATE items SET tagline=NULL WHERE id=?1", [id])?;
+    }
+    let genres: Vec<String> = genres.and_then(|g| serde_json::from_str(&g).ok()).unwrap_or_default();
+    if !genres.is_empty() && !manual_lock(tx, id, "genres") {
+        set_genres(tx, id, &genres)?;
+    }
+    let parts: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT t.item_id, t.title, t.overview FROM texts t JOIN items c ON c.id=t.item_id WHERE c.root_id=?1 AND t.lang=?2",
+        )?;
+        let rows = stmt.query_map(params![id, language], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (part, title, overview) in parts {
+        write_fields(tx, part, vec![("title", title.into()), ("overview", overview.into())])?;
+    }
+    tx.execute("UPDATE items SET meta_lang=?2 WHERE id=?1", params![id, language])?;
+    let (kind, set): (String, Option<i64>) =
+        tx.query_row("SELECT kind, set_tmdb FROM items WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if kind == "movie" {
+        place_in_set(tx, id, set, set_name.as_deref())?;
+    }
+    Ok(true)
+}
+
 pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>) -> Result<Value> {
     let info = item_info(&*app.db.get()?, id)?;
     let pick = language_for(app, &info, asked_language)?;
@@ -473,6 +557,7 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
     });
 
     let title = s(if movie { &d["title"] } else { &d["name"] });
+    let tagline = s(&d["tagline"]);
     let original = s(if movie { &d["original_title"] } else { &d["original_name"] }).filter(|o| Some(o) != title.as_ref());
     let date = s(if movie { &d["release_date"] } else { &d["first_air_date"] });
     let studio = s(if movie { &d["production_companies"][0]["name"] } else { &d["networks"][0]["name"] });
@@ -584,8 +669,8 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         vec![
             ("title", title.clone().into()),
             ("original_title", original.into()),
-            ("overview", overview.into()),
-            ("tagline", s(&d["tagline"]).into()),
+            ("overview", overview.clone().into()),
+            ("tagline", tagline.clone().into()),
             ("release_date", date.clone().into()),
             ("year", year_of(&date).into()),
             ("rating", rating.into()),
@@ -595,10 +680,27 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
             ("imdb_id", imdb.into()),
         ],
     )?;
+    // A tagline from another language is not left standing where this one has none.
+    if tagline.is_none() && !manual_lock(&tx, id, "tagline") {
+        tx.execute("UPDATE items SET tagline=NULL WHERE id=?1", [id])?;
+    }
     if !genres.is_empty() && !manual_lock(&tx, id, "genres") {
         set_genres(&tx, id, &genres)?;
         tx.execute("UPDATE items SET locks=json_set(locks, '$.genres', 'tmdb') WHERE id=?1", [id])?;
     }
+    let set_name = if movie { s(&d["belongs_to_collection"]["name"]) } else { None };
+    keep_texts(
+        &tx,
+        id,
+        &pick.tag,
+        Texts {
+            title: title.as_deref(),
+            overview: overview.as_deref(),
+            tagline: tagline.as_deref(),
+            genres: Some(&genres),
+            set_name: set_name.as_deref(),
+        },
+    )?;
     if !credits.is_empty() && !manual_lock(&tx, id, "credits") {
         tx.execute("DELETE FROM credits WHERE item_id=?1", [id])?;
         for (ord, cr) in credits.iter().enumerate() {
@@ -617,32 +719,32 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         }
         tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'tmdb') WHERE id=?1", [id])?;
     }
-    // Replace artwork from an earlier fetch; uploads and local files stay.
+    // Replace artwork from an earlier fetch in this language; uploads and local files stay, and so do the
+    // posters and logos fetched for another language, for when that one is chosen again.
     if !art.is_empty() {
-        let mut stmt = tx.prepare("SELECT path FROM images WHERE item_id=?1 AND source='tmdb'")?;
-        stale_files.extend(stmt.query_map([id], |r| r.get::<_, String>(0))?.flatten());
-        drop(stmt);
-        tx.execute("DELETE FROM images WHERE item_id=?1 AND source='tmdb'", [id])?;
+        stale_files.extend(replace_fetched_art(&tx, id, &pick.tag)?);
         for (kind, bytes) in &art {
-            if let Err(e) = add_image(app, &tx, id, kind, "tmdb", bytes, false) {
-                warnings.push(format!("{kind}: {e:?}"));
+            match add_image(app, &tx, id, kind, "tmdb", bytes, false) {
+                Ok(image) => mark_language(&tx, image, kind, &pick.tag)?,
+                Err(e) => warnings.push(format!("{kind}: {e:?}")),
             }
         }
     }
     let mut episodes_updated = 0;
     for (season_id, number, sd, poster) in &seasons {
         let name = s(&sd["name"]).filter(|_| *number != 0);
+        let about = s(&sd["overview"]);
         write_fields(
             &tx,
             *season_id,
-            vec![("title", name.into()), ("overview", s(&sd["overview"]).into()), ("release_date", s(&sd["air_date"]).into())],
+            vec![("title", name.clone().into()), ("overview", about.clone().into()), ("release_date", s(&sd["air_date"]).into())],
         )?;
+        keep_texts(&tx, *season_id, &pick.tag, Texts { title: name.as_deref(), overview: about.as_deref(), ..Texts::default() })?;
         if let Some(bytes) = poster {
-            let mut stmt = tx.prepare("SELECT path FROM images WHERE item_id=?1 AND source='tmdb'")?;
-            stale_files.extend(stmt.query_map([season_id], |r| r.get::<_, String>(0))?.flatten());
-            drop(stmt);
-            tx.execute("DELETE FROM images WHERE item_id=?1 AND source='tmdb'", [season_id])?;
-            let _ = add_image(app, &tx, *season_id, "poster", "tmdb", bytes, false);
+            stale_files.extend(replace_fetched_art(&tx, *season_id, &pick.tag)?);
+            if let Ok(image) = add_image(app, &tx, *season_id, "poster", "tmdb", bytes, false) {
+                mark_language(&tx, image, "poster", &pick.tag)?;
+            }
         }
         for e in sd["episodes"].as_array().into_iter().flatten() {
             let Some(ep_number) = e["episode_number"].as_i64() else { continue };
@@ -655,12 +757,14 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
                 .optional()?;
             if let Some(ep_id) = ep_id {
                 let air = s(&e["air_date"]);
+                let (name, about) = (s(&e["name"]), s(&e["overview"]));
+                keep_texts(&tx, ep_id, &pick.tag, Texts { title: name.as_deref(), overview: about.as_deref(), ..Texts::default() })?;
                 write_fields(
                     &tx,
                     ep_id,
                     vec![
-                        ("title", s(&e["name"]).into()),
-                        ("overview", s(&e["overview"]).into()),
+                        ("title", name.into()),
+                        ("overview", about.into()),
                         ("year", year_of(&air).into()),
                         ("release_date", air.into()),
                         ("rating", e["vote_average"].as_f64().filter(|r| *r > 0.0).into()),
@@ -801,4 +905,77 @@ pub async fn pull_remove(State(app): State<AppState>, Path(id): Path<i64>) -> Re
     let payload = super::blocking(|| app.db.get().map(|c| item_event(&c, item)).unwrap_or(Value::Null));
     app.events.emit("item.updated", payload);
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    #[test]
+    fn a_language_fetched_before_comes_back_without_tmdb() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let mut c = db.get().unwrap();
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0)", []).unwrap();
+        c.execute(
+            "INSERT INTO items(id, library_id, kind, path, title, sort_title, search, tagline, meta_lang, set_tmdb, added_at, updated_at)
+             VALUES(7, 1, 'movie', 'Terminator 2.mkv', 'Терминатор 2', 'терминатор 2', 'терминатор 2', 'Та же марка.', 'ru-RU', 8945, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let tx = c.transaction().unwrap();
+        for (language, title, tagline, genres, set) in [
+            ("ru-RU", "Терминатор 2: Судный день", Some("Та же марка."), vec!["Боевик".to_string()], "Терминатор (Коллекция)"),
+            ("en-US", "Terminator 2: Judgment Day", None, vec!["Action".to_string()], "The Terminator Collection"),
+        ] {
+            keep_texts(
+                &tx,
+                7,
+                language,
+                Texts { title: Some(title), overview: Some("…"), tagline, genres: Some(&genres), set_name: Some(set) },
+            )
+            .unwrap();
+        }
+        // Posters fetched for both languages: the one in the title's language is shown.
+        for (n, language) in [(1, "ru-RU"), (2, "en-US")] {
+            tx.execute(
+                "INSERT INTO images(id, item_id, kind, source, prio, path, lang) VALUES(?1, 7, 'poster', 'tmdb', 2, ?2, ?3)",
+                params![n, format!("/p{n}.jpg"), language],
+            )
+            .unwrap();
+        }
+        let poster = |tx: &Connection| -> i64 {
+            tx.query_row(
+                &format!("SELECT m.id FROM images m WHERE m.item_id=7 AND m.kind='poster' ORDER BY m.selected DESC, m.prio, {}, m.ord, m.id LIMIT 1", crate::model::IN_ITS_LANGUAGE),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(poster(&tx), 1);
+
+        assert!(use_kept(&tx, 7, "en-US").unwrap());
+        let (title, tagline, language): (String, Option<String>, String) =
+            tx.query_row("SELECT title, tagline, meta_lang FROM items WHERE id=7", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(title, "Terminator 2: Judgment Day");
+        assert_eq!(tagline, None, "the Russian tagline does not stay under an English title");
+        assert_eq!(language, "en-US");
+        let genre: String = tx.query_row("SELECT name FROM genres WHERE item_id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(genre, "Action");
+        let set: String = tx
+            .query_row("SELECT c.name FROM collections c JOIN collection_items ci ON ci.collection_id=c.id WHERE ci.item_id=7", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(set, "The Terminator");
+        assert_eq!(poster(&tx), 2);
+
+        // And back, still without asking anyone; a language never fetched is not there to take.
+        assert!(use_kept(&tx, 7, "ru-RU").unwrap());
+        let title: String = tx.query_row("SELECT title FROM items WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Терминатор 2: Судный день");
+        assert_eq!(poster(&tx), 1);
+        assert!(!use_kept(&tx, 7, "de-DE").unwrap());
+    }
 }

@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -216,6 +216,33 @@ CREATE TABLE device_log(
 CREATE INDEX device_log_device ON device_log(device_id, at);
 "#;
 
+/// Version 8: what a fetch found is kept for each language it was fetched in, so that a change of language
+/// puts back the texts fetched in it before instead of asking TMDB again; posters and logos say which
+/// language they were fetched for. What earlier fetches left is kept in the language it is in.
+const SCHEMA_V8: &str = r#"
+CREATE TABLE texts(
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  lang TEXT NOT NULL,                    -- TMDB's tag (ru-RU)
+  title TEXT,
+  overview TEXT,
+  tagline TEXT,
+  genres TEXT,                           -- JSON array of names
+  set_name TEXT,                         -- what TMDB calls the set a film is in, in this language
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY(item_id, lang)
+);
+ALTER TABLE images ADD COLUMN lang TEXT;  -- the language a fetched poster or logo is for; NULL: any
+UPDATE images SET lang=(SELECT COALESCE(i.meta_lang, r.meta_lang) FROM items i LEFT JOIN items r ON r.id=i.root_id WHERE i.id=images.item_id)
+  WHERE source='tmdb' AND kind IN ('poster', 'logo');
+INSERT OR IGNORE INTO texts(item_id, lang, title, overview, tagline, genres, set_name, saved_at)
+  SELECT i.id, i.meta_lang, i.title, i.overview, i.tagline,
+         (SELECT json_group_array(g.name) FROM genres g WHERE g.item_id=i.id), i.set_name, COALESCE(i.fetch_tried, 0)
+  FROM items i WHERE i.meta_lang IS NOT NULL;
+INSERT OR IGNORE INTO texts(item_id, lang, title, overview, saved_at)
+  SELECT i.id, r.meta_lang, i.title, i.overview, COALESCE(r.fetch_tried, 0)
+  FROM items i JOIN items r ON r.id=i.root_id WHERE i.kind IN ('season', 'episode') AND r.meta_lang IS NOT NULL;
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -232,6 +259,16 @@ fn rekey_titles(tx: &Connection) -> rusqlite::Result<()> {
         update.execute(params![search, crate::util::sort_key_again(&sort), id])?;
     }
     Ok(())
+}
+
+/// `kt_fold(text)` gives text the shape search keys have — lower case, "ё" as "е", no accents — so a search finds a
+/// word in a description or a name whatever its case. SQLite's own `lower()` and `LIKE` only know the Latin letters.
+pub fn add_functions(c: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function("kt_fold", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        let text: Option<String> = ctx.get(0)?;
+        Ok(text.map(|t| crate::util::search_key(&[Some(&t)])))
+    })
 }
 
 pub struct Db {
@@ -316,6 +353,9 @@ impl Db {
                 if version < 7 {
                     tx.execute_batch(SCHEMA_V7)?;
                 }
+                if version < 8 {
+                    tx.execute_batch(SCHEMA_V8)?;
+                }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;
             }
@@ -327,6 +367,7 @@ impl Db {
         let c = Connection::open(&self.path)?;
         c.busy_timeout(std::time::Duration::from_secs(10))?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
+        add_functions(&c)?;
         Ok(c)
     }
 

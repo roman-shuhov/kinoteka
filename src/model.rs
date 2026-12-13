@@ -8,7 +8,18 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const BEST_IMAGE: &str = "ORDER BY m.selected DESC, m.prio, m.ord, m.id LIMIT 1";
+/// Among pictures of the same standing, one fetched in the language the title's details are in comes first: a
+/// poster fetched in Russian goes with Russian details. `m` is the image; its title's or, for a season or an
+/// episode, its show's language counts.
+macro_rules! in_its_language {
+    () => {
+        "(m.lang IS NOT NULL AND m.lang IS NOT (SELECT COALESCE(o.meta_lang, r.meta_lang)
+           FROM items o LEFT JOIN items r ON r.id=o.root_id WHERE o.id=m.item_id))"
+    };
+}
+pub const IN_ITS_LANGUAGE: &str = in_its_language!();
+
+const BEST_IMAGE: &str = concat!("ORDER BY m.selected DESC, m.prio, ", in_its_language!(), ", m.ord, m.id LIMIT 1");
 
 /// Column list for item summaries; pair with [`ITEM_FROM`].
 pub fn item_cols() -> String {
@@ -321,9 +332,27 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
         args.push(v.into());
     }
     if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        // One box for everything: each word has to turn up somewhere — the title, the year, someone in the cast or
+        // crew, the description, a genre, the studio or a collection the title is in.
         for word in crate::util::search_key(&[Some(text)]).split_whitespace() {
-            wh.push("i.search LIKE ? ESCAPE '\\'".into());
-            args.push(format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")).into());
+            let like = format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            let mut anywhere = vec![
+                "i.search LIKE ? ESCAPE '\\'",
+                "kt_fold(i.overview) LIKE ? ESCAPE '\\'",
+                "kt_fold(i.tagline) LIKE ? ESCAPE '\\'",
+                "kt_fold(i.studio) LIKE ? ESCAPE '\\'",
+                "i.id IN (SELECT cr.item_id FROM credits cr WHERE cr.person_id IN
+                   (SELECT pe.id FROM people pe WHERE kt_fold(pe.name) LIKE ? ESCAPE '\\'))",
+                "i.id IN (SELECT g.item_id FROM genres g WHERE kt_fold(g.name) LIKE ? ESCAPE '\\')",
+                "i.id IN (SELECT ci.item_id FROM collection_items ci JOIN collections co ON co.id=ci.collection_id
+                   WHERE kt_fold(co.name) LIKE ? ESCAPE '\\')",
+            ];
+            args.extend(std::iter::repeat_n(Value::from(like), anywhere.len()));
+            if word.len() == 4 && word.bytes().all(|b| b.is_ascii_digit()) {
+                anywhere.push("i.year=?");
+                args.push(word.parse::<i64>().unwrap_or_default().into());
+            }
+            wh.push(format!("({})", anywhere.join(" OR ")));
         }
     }
     match q.unplayed {
@@ -639,4 +668,60 @@ pub fn set_played(conn: &Connection, item: i64, played: bool) -> rusqlite::Resul
         conn.execute(&format!("DELETE FROM playstate WHERE item_id IN ({targets})"), [item])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    fn film(c: &Connection, title: &str, year: i64, overview: &str) -> i64 {
+        c.execute(
+            "INSERT INTO items(library_id, kind, path, title, sort_title, search, year, overview, added_at, updated_at)
+             VALUES(1, 'movie', ?1, ?1, ?2, ?3, ?4, ?5, 0, 0)",
+            params![title, crate::util::sort_key(title), crate::util::search_key(&[Some(title)]), year, overview],
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    }
+
+    fn titles(c: &Connection, text: &str) -> Vec<String> {
+        let q = ItemQuery { kind: Some("movie".into()), q: Some(text.into()), ..Default::default() };
+        query_items(c, &q).unwrap().items.into_iter().map(|i| i.title).collect()
+    }
+
+    #[test]
+    fn one_box_finds_a_film_by_anything_about_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Фильмы', 'movies', 0)", []).unwrap();
+        let t2 = film(
+            &c,
+            "Терминатор 2: Судный день",
+            1991,
+            "Прошло более десяти лет с тех пор, как киборг пытался уничтожить Сару Коннор. Её сын поведёт людей.",
+        );
+        let matrix = film(&c, "Матрица", 1999, "Жизнь Томаса Андерсона разделена на две части.");
+        c.execute("INSERT INTO people(id, name) VALUES(1, 'Arnold Schwarzenegger'), (2, 'Кивз Киану')", []).unwrap();
+        c.execute("INSERT INTO credits(item_id, person_id, role) VALUES(?1, 1, 'actor'), (?2, 2, 'actor')", params![t2, matrix]).unwrap();
+        c.execute("INSERT INTO genres(item_id, name) VALUES(?1, 'Боевик'), (?2, 'Фантастика')", params![t2, matrix]).unwrap();
+        c.execute("INSERT INTO collections(id, name, auto, created_at) VALUES(1, 'Терминатор: Коллекция', 1, 0)", []).unwrap();
+        c.execute("INSERT INTO collection_items(collection_id, item_id) VALUES(1, ?1)", [t2]).unwrap();
+
+        // Title, year, person, a word of the description in another case, genre, collection.
+        assert_eq!(titles(&c, "судный"), ["Терминатор 2: Судный день"]);
+        assert_eq!(titles(&c, "1999"), ["Матрица"]);
+        assert_eq!(titles(&c, "schwarz"), ["Терминатор 2: Судный день"]);
+        assert_eq!(titles(&c, "КИАНУ"), ["Матрица"]);
+        assert_eq!(titles(&c, "сару"), ["Терминатор 2: Судный день"]);
+        assert_eq!(titles(&c, "фантастика"), ["Матрица"]);
+        assert_eq!(titles(&c, "коллекция"), ["Терминатор 2: Судный день"]);
+        // Every word must turn up, each anywhere.
+        assert_eq!(titles(&c, "андерсона 1999"), ["Матрица"]);
+        assert!(titles(&c, "андерсона 1991").is_empty());
+        // "ё" is found as "е", and a stray % is only a character.
+        assert_eq!(titles(&c, "ПОВЕДЕТ"), ["Терминатор 2: Судный день"]);
+        assert!(titles(&c, "100%").is_empty());
+    }
 }

@@ -658,6 +658,43 @@ pub fn needs_a_look(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Value>>
     rows.collect()
 }
 
+/// When the language wanted for titles changes, every title fetched in that language before takes back what
+/// that fetch found, at once and without TMDB; the others still wait for a fetch. Gives how many changed.
+pub fn use_kept_languages(app: &AppState) -> Result<usize> {
+    let setting = lang::stored(&app.db);
+    let wanted: Vec<(i64, String)> = {
+        let c = app.db.get()?;
+        let mut stmt = c.prepare(
+            "SELECT i.id, i.title, i.path, i.meta_lang FROM items i JOIN libraries l ON l.id=i.library_id
+             WHERE i.kind IN ('movie', 'show') AND l.kind IN ('movies', 'shows') AND i.meta_lang IS NOT NULL AND i.meta_lang_chosen=0
+               AND EXISTS (SELECT 1 FROM texts t WHERE t.item_id=i.id AND t.lang<>i.meta_lang)",
+        )?;
+        let rows =
+            stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(id, title, path, has)| {
+                let wanted = lang::for_title(&setting, &path, &title).tag;
+                (wanted != has).then_some((id, wanted))
+            })
+            .collect()
+    };
+    let mut changed = Vec::new();
+    for (id, language) in wanted {
+        let mut c = app.db.get()?;
+        let tx = c.transaction()?;
+        if crate::api::fetch::use_kept(&tx, id, &language)? {
+            tx.commit()?;
+            changed.push(id);
+        }
+    }
+    for &id in &changed {
+        let payload = app.db.get().map(|c| crate::api::items::item_event(&c, id)).unwrap_or(Value::Null);
+        app.events.emit("item.updated", payload);
+    }
+    Ok(changed.len())
+}
+
 /// How many films and shows a run would take on now: those never looked up,
 /// and those whose details are in another language than is wanted now.
 pub fn waiting(conn: &rusqlite::Connection, setting: &str) -> rusqlite::Result<(i64, i64)> {

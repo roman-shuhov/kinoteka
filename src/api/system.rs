@@ -239,6 +239,11 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
         app.outside_changed.notify_one();
     }
     let after = blocking(|| state(&app));
+    if after.1 != before.1 {
+        // Another language for titles: what was fetched in it before comes back at once; only the rest needs a fetch.
+        let back = blocking(|| crate::autofetch::use_kept_languages(&app))?;
+        tracing::info!("titles language is {}: {back} titles took back details fetched in it before", after.1);
+    }
     if after.0 && (after != before || body.contains_key("tmdb.api_key")) && blocking(|| crate::autofetch::possible(&app)) {
         app.autofetch.start(&app, crate::autofetch::Scope::default());
     }

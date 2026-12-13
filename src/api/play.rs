@@ -247,7 +247,11 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
     };
     let art = |kinds: &str| -> rusqlite::Result<Option<String>> {
         conn.query_row(
-            &format!("SELECT path FROM images m WHERE item_id=?1 AND kind IN ({kinds}) ORDER BY (kind='thumb') DESC, selected DESC, prio, ord, id LIMIT 1"),
+            &format!(
+                "SELECT path FROM images m WHERE item_id=?1 AND kind IN ({kinds})
+                 ORDER BY (kind='thumb') DESC, selected DESC, prio, {}, ord, id LIMIT 1",
+                crate::model::IN_ITS_LANGUAGE
+            ),
             [id],
             |r| r.get(0),
         )
