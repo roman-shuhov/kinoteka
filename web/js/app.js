@@ -11,6 +11,8 @@ import { stopMusic } from './music.js';
 import { setupWizard } from './setup.js';
 import { watchTelevisions } from './castbar.js';
 import { t, followSetting } from './i18n.js';
+import { searchAssist } from './searchbox.js';
+import { prefs } from './browse.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -33,7 +35,8 @@ document.getElementById('settings-link').append(icon('gear'));
 // The page around the views is written in English; its few words follow the menus too.
 document.getElementById('settings-link').setAttribute('aria-label', t('Settings'));
 document.querySelector('.wordmark').setAttribute('aria-label', t('Kinoteka, home'));
-searchInput.placeholder = t('Search titles');
+// A phone has room for less.
+searchInput.placeholder = matchMedia('(max-width: 760px)').matches ? t('Search, or @ for fields') : t('Title, year, actor, director… or @');
 searchInput.setAttribute('aria-label', t('Search titles'));
 tabs.setAttribute('aria-label', t('Libraries'));
 const accountBtn = document.getElementById('account-btn');
@@ -127,7 +130,8 @@ async function render({ keepScroll = false, restore = false } = {}) {
     case 'person': tab = state.tab; view = views.personView(ctx, parts[1]); break;
     case 'collections': tab = 'collections'; view = views.collectionsView(ctx); break;
     case 'collection': tab = 'collections'; view = views.collectionView(ctx, parts[1]); break;
-    case 'search': view = views.searchView(ctx); break;
+    // The search has its place on the start page now, over the tiles; an old address goes there.
+    case 'search': history.replaceState(null, '', `#/${api.query({ q: query.get('q') || '' })}`); tab = 'home'; view = views.homeView({ ...ctx, query: parseHash().query }); break;
     case 'settings': view = settingsView(ctx); break;
     case 'setup': if (who.can_manage) { showSetup(); return; } view = views.homeView(ctx); break;
     default: view = Promise.resolve(h('div', { class: 'empty' }, h('h1', {}, t('Not here')), h('p', {}, t('There is no such page.')), h('a', { class: 'btn', href: '#/' }, t('Go to the start page'))));
@@ -174,28 +178,43 @@ window.addEventListener('hashchange', (e) => {
   const back = state.trail.length > 1 && state.trail[state.trail.length - 2] === location.hash;
   if (back) state.trail.pop();
   else state.trail.push(location.hash);
-  if (parseHash().parts[0] !== 'search') searchInput.value = '';
+  // The box says what the start page is searching for, and is empty everywhere else.
+  const now = parseHash();
+  if (!now.parts.length) {
+    if (searchInput.value.trim() !== (now.query.get('q') || '') && document.activeElement !== searchInput) searchInput.value = now.query.get('q') || '';
+  } else {
+    searchInput.value = '';
+  }
   render({ restore: back });
 });
 
-// Search as you type, without filling the history with every keystroke.
+// Search as you type: the start page's tiles narrow to what matches, and an empty box shows them all again. From
+// another page the first letters lead to the start page; the history does not fill with every keystroke.
 let searchTimer = 0;
 function search(now) {
   clearTimeout(searchTimer);
   const go = () => {
-    const q = searchInput.value.trim();
-    const target = `#/search?q=${encodeURIComponent(q)}`;
-    if (parseHash().parts[0] === 'search') {
-      history.replaceState(null, '', target);
-      render();
+    // A field still being typed (`@dir`, `director:`) is left out until it has a value.
+    const q = searchInput.value.replace(/(^|\s)@[^\s:"]*$/, '$1').replace(/(^|\s)@?[^\s:"@]+:"?$/, '$1').trim();
+    const here = parseHash();
+    if (!here.parts.length) {
+      const params = Object.fromEntries(here.query);
+      if ((params.q || '') === q) return;
+      history.replaceState(null, '', `#/${api.query({ ...params, q })}`);
+      render({ keepScroll: false });
     } else if (q) {
-      location.hash = target;
+      location.hash = `#/${api.query({ q })}`;
     }
   };
   if (now) go();
-  else searchTimer = setTimeout(go, 350);
+  else searchTimer = setTimeout(go, 300);
 }
 searchInput.addEventListener('input', () => search(false));
+searchAssist(searchInput, {
+  // Names for the titles the start page shows: films or shows.
+  kind: () => parseHash().query.get('kind') || prefs.get('kind', ''),
+  changed: () => search(false),
+});
 document.getElementById('search-form').addEventListener('submit', (e) => { e.preventDefault(); search(true); });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !overlayOpen()) {
@@ -217,7 +236,7 @@ function start() {
 
 state.trail.push(location.hash);
 const q = parseHash();
-if (q.parts[0] === 'search') searchInput.value = q.query.get('q') || '';
+if (!q.parts.length || q.parts[0] === 'search') searchInput.value = q.query.get('q') || '';
 loadWho().then(() => {
   // The menus in the language the server says, which may mean loading the page again in it.
   if (followSetting(who.ui_language)) return;

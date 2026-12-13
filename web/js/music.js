@@ -17,7 +17,8 @@ audio.addEventListener('ended', () => {
 });
 audio.addEventListener('error', () => { if (index >= 0) stopMusic(); });
 
-const urlOf = (track) => `/api/v1/files/${track.id}/stream`;
+// A collection's theme comes with its own address; a title's music is one of its files.
+const urlOf = (track) => track.url || `/api/v1/files/${track.id}/stream`;
 const nameOf = (track) => (track.extra_type === 'theme' && (!track.label || track.label === 'Theme') ? t('Theme music') : track.label || track.extra_label);
 
 function start(i, volume) {
@@ -104,4 +105,19 @@ export function musicSection(tracks) {
     h('section', { class: 'section' }, h('h2', {}, t('Music')), h('div', { class: 'tracks' }, rows.map((r) => r.row))),
     () => watchers.delete(paint),
   ];
+}
+
+/**
+ * One button that plays a theme and pauses it, saying which it will do. Returns [button, cleanup].
+ */
+export function themeButton(track) {
+  const btn = h('button', { class: 'btn', type: 'button', onclick: () => toggle([track], 0) });
+  const paint = () => {
+    const playing = !!(queue[index] && queue[index].id === track.id && !audio.paused);
+    btn.replaceChildren(icon(playing ? 'pause' : 'note'), playing ? t('Pause the theme') : t('Play the theme'));
+    btn.setAttribute('aria-pressed', String(playing));
+  };
+  watchers.add(paint);
+  paint();
+  return [btn, () => watchers.delete(paint)];
 }

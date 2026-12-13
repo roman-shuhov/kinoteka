@@ -4,10 +4,11 @@ import { api } from './api.js';
 import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
-import { musicSection, playThemeQuietly, stopMusic } from './music.js';
+import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
-import { moreActions, editCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
+import { moreActions, editCollection, newCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 import { t, tn, tServer } from './i18n.js';
+import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS } from './browse.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -174,15 +175,23 @@ function fetchAtOneClick(ctx, f) {
   };
 }
 
+/**
+ * The start page: tiles of every film, or every show, at once. One press switches between the two and sorts them;
+ * the search box over the page narrows them as it is typed into, and an empty box shows them all. "Continue
+ * watching" is one folded line over them, with at most the three titles last watched for twenty minutes or more.
+ */
 export async function homeView(ctx) {
-  const [data, fetching, fetchInfo] = await Promise.all([api.get('/home'), fetchBanner(ctx, true), fetchState()]);
+  const q = ctx.query;
+  const text = (q.get('q') || '').trim();
+  const [data, fetching, fetchInfo] = await Promise.all([api.get('/home'), fetchBanner(ctx, !text), fetchState()]);
   if (!data.libraries.length) {
     return h('div', { class: 'empty' },
       h('h1', {}, t('Nothing on the shelves yet')),
       h('p', {}, t('Point Kinoteka at a folder of movies, shows, photos or home videos. It reads what is already there — files, artwork, subtitles, extras — and never moves or changes them.')),
       h('a', { class: 'btn primary', href: '#/settings' }, t('Add a library')));
   }
-  const page = h('div', {});
+  const kinds = [data.libraries.some((l) => l.kind === 'movies') && 'movie', data.libraries.some((l) => l.kind === 'shows') && 'show'].filter(Boolean);
+  const page = h('div', { class: 'page home' });
   const banner = scanBanner(data.libraries);
   if (banner) {
     page.append(banner);
@@ -191,36 +200,103 @@ export async function homeView(ctx) {
   if (fetching) page.append(fetching);
   const offer = fetchOffer(ctx, fetchInfo);
   if (offer) page.append(offer);
-  const onFetch = fetchAtOneClick(ctx, fetchInfo);
   const playCard = (it) => wideCard(it, { play: true, onclick: () => play(it, { onClose: ctx.refresh }) });
-  if (data.resume.length) page.append(row(t('Continue watching'), data.resume.map(playCard)));
-  if (data.next_up.length) page.append(row(t('Next up'), data.next_up.map(playCard)));
-  for (const r of data.rows) {
-    const lib = r.library;
-    const n = lib.item_count;
-    page.append(row(lib.name, r.items.map((it) => cardFor(it, { series: r.grouped, onFetch })), `#/library/${lib.id}`, t`See all ${n}`));
+  if (!kinds.length) {
+    // Only photos and home videos: their libraries, as rows.
+    for (const r of data.rows) page.append(row(r.library.name, r.items.map((it) => cardFor(it)), `#/library/${r.library.id}`, t`See all ${r.library.item_count}`));
+    return page;
   }
-  if (data.collections.length) page.append(row(t('Collections'), data.collections.map(collectionCard), '#/collections', t('See all')));
-  if (!data.rows.length && !banner) {
-    page.append(h('div', { class: 'empty' }, h('h1', {}, t('The libraries are empty')),
-      h('p', {}, t('No media was found in the folders you added. Check the folders in settings, then scan again.')),
-      h('a', { class: 'btn primary', href: '#/settings' }, t('Open settings'))));
-  }
+
+  const wanted = q.get('kind') || prefs.get('kind', '');
+  const state = {
+    kind: kinds.includes(wanted) ? wanted : kinds[0],
+    sort: SORT_KEYS.includes(q.get('sort')) ? q.get('sort') : prefs.get('sort', 'title'),
+    genre: q.get('genre') || '',
+    unwatched: q.get('unwatched') === '1',
+  };
+  state.order = ['asc', 'desc'].includes(q.get('order')) ? q.get('order') : prefs.get(`order.${state.sort}`, defaultOrder(state.sort));
+  // The search box suggests names for what is shown here.
+  prefs.set('kind', state.kind);
+  const change = (partial) => {
+    const next = { ...state, ...partial };
+    if (partial.kind) next.genre = '';
+    prefs.set('kind', next.kind);
+    prefs.set('sort', next.sort);
+    prefs.set(`order.${next.sort}`, next.order);
+    ctx.go(`#/${api.query({ q: text, kind: next.kind, sort: next.sort, order: next.order, genre: next.genre, unwatched: next.unwatched ? '1' : '' })}`);
+  };
+  const params = { kind: state.kind, q: text, genre: state.genre, unplayed: state.unwatched ? 'true' : '' };
+
+  const resume = worthResuming(data.resume);
+  if (resume.length && !text) page.append(resumeStrip(resume, playCard));
+  const genres = (await api.get(`/genres${api.query({ kind: state.kind })}`)).genres;
+  page.append(filterBar(state, change, { kinds, genres, onLucky: (button) => lucky(params, ctx.refresh, button) }));
+
+  const head = h('span', {});
+  const keep = who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', onclick: async () => {
+    const id = await newCollection({ name: text, rule: { q: text, kind: state.kind } });
+    if (id) ctx.go(`#/collection/${id}`);
+  } }, icon('stack'), t('Keep as a collection')) : null;
+  const grid = h('div', { class: 'grid' });
+  page.append(h('div', { class: 'found', hidden: !text }, head, keep), grid);
+  const onFetch = fetchAtOneClick(ctx, fetchInfo);
+  let offset = 0;
+  const load = async () => {
+    const res = await api.get(`/items${api.query({ ...params, sort: state.sort, order: state.order, limit: 60, offset })}`);
+    if (!offset) {
+      head.textContent = t('Found: {0}', res.total);
+      if (!res.total) {
+        grid.replaceWith(h('p', { class: 'lede' }, text ? t('Nothing matches “{0}”.', text)
+          : state.genre || state.unwatched ? t('Nothing matches these filters.')
+            : state.kind === 'movie' ? t('No films yet.') : t('No shows yet.')));
+      }
+    }
+    grid.append(...res.items.map((it) => posterCard(it, { onFetch })));
+    offset += res.items.length;
+    return offset < res.total;
+  };
+  if (await load()) ctx.cleanup(infinite(grid, load));
+  if (text) page.append(...await moreFound(text, state, kinds, change));
   return page;
+}
+
+/**
+ * What a search finds beyond the tiles: how many of the other kind match (a press shows them), and episodes, home
+ * videos and photos whose names match.
+ */
+async function moreFound(text, state, kinds, change) {
+  const other = kinds.find((k) => k !== state.kind);
+  const [others, rest] = await Promise.all([
+    other ? api.get(`/items${api.query({ kind: other, q: text, limit: 1 })}`) : null,
+    api.get(`/items${api.query({ kind: 'episode,video,photo', q: text, limit: 60 })}`),
+  ]);
+  const out = [];
+  if (others && others.total) {
+    out.push(h('p', { class: 'also' }, h('button', { type: 'button', class: 'pill', onclick: () => change({ kind: other }) },
+      icon(other === 'movie' ? 'film' : 'show'),
+      h('span', {}, other === 'movie' ? tn(others.total, '{0} film matches too', '{0} films match too') : tn(others.total, '{0} show matches too', '{0} shows match too')))));
+  }
+  const groups = [[t('Episodes'), 'episode'], [t('Videos'), 'video'], [t('Photos'), 'photo']];
+  for (const [label, kind] of groups) {
+    const items = rest.items.filter((i) => i.kind === kind);
+    if (!items.length) continue;
+    out.push(h('section', { class: 'found-more' }, h('h2', {}, label),
+      kind === 'photo' ? contactSheet(items) : h('div', { class: 'grid wide' }, items.map((it) => cardFor(it)))));
+  }
+  return out;
 }
 
 function collectionCard(c) {
   const covers = c.covers.filter(Boolean).slice(0, 4);
-  const art = h('div', { class: 'art' }, covers.length
-    ? h('div', { class: `mosaic ${covers.length < 4 ? 'one' : ''}` }, (covers.length < 4 ? covers.slice(0, 1) : covers).map((u) => img(u, { widths: [240, 480], sizes: '13vw' })))
-    : h('div', { class: 'blank' }, c.name));
+  const art = h('div', { class: 'art' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' })
+    : covers.length
+      ? h('div', { class: `mosaic ${covers.length < 4 ? 'one' : ''}` }, (covers.length < 4 ? covers.slice(0, 1) : covers).map((u) => img(u, { widths: [240, 480], sizes: '13vw' })))
+      : h('div', { class: 'blank' }, c.name));
   return h('a', { class: 'card', href: `#/collection/${c.id}`, title: c.name }, art, h('div', { class: 'title' }, c.name),
     h('div', { class: 'sub' }, tn(c.count, '{0} title', '{0} titles')));
 }
 
 // ───────────────────────────── libraries ─────────────────────────────
-
-const SORTS = { title: t('Title'), added: t('Recently added'), year: t('Year'), rating: t('Score') };
 
 export async function libraryView(ctx, id) {
   const lib = ctx.libraries.find((l) => String(l.id) === String(id));
@@ -231,33 +307,30 @@ export async function libraryView(ctx, id) {
 
   if (lib.kind === 'movies' || lib.kind === 'shows') {
     const kind = lib.kind === 'movies' ? 'movie' : 'show';
-    const sort = q.get('sort') || 'title';
+    const state = { sort: SORT_KEYS.includes(q.get('sort')) ? q.get('sort') : 'title', genre: q.get('genre') || '', unwatched: q.get('unwatched') === '1' };
+    state.order = ['asc', 'desc'].includes(q.get('order')) ? q.get('order') : defaultOrder(state.sort);
+    const change = (partial) => {
+      const next = { ...state, ...partial };
+      setQuery({ sort: next.sort, order: next.order, genre: next.genre, unwatched: next.unwatched ? '1' : '' });
+    };
     const genres = (await api.get(`/genres?library=${id}`)).genres;
-    const head = h('div', { class: 'page-head' }, h('h1', {}, lib.name, h('span', { class: 'count' })),
-      h('div', { class: 'toolbar' },
-        genres.length ? h('select', { 'aria-label': t('Genre'), onchange: (e) => setQuery({ genre: e.target.value }) },
-          h('option', { value: '' }, t('All genres')), genres.map((g) => h('option', { value: g.name, selected: q.get('genre') === g.name }, g.name))) : null,
-        h('select', { 'aria-label': t('Sort by'), onchange: (e) => setQuery({ sort: e.target.value }) },
-          Object.entries(SORTS).map(([k, label]) => h('option', { value: k, selected: sort === k }, label))),
-        h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: q.get('unwatched') === '1', onchange: (e) => setQuery({ unwatched: e.target.checked ? '1' : '' }) }), t('Unwatched'))));
+    const params = { library: id, kind, genre: state.genre, unplayed: state.unwatched ? 'true' : '' };
+    const head = h('div', { class: 'page-head' }, h('h1', {}, lib.name, h('span', { class: 'count' })));
     const grid = h('div', { class: 'grid' });
     const [fetching, fetchInfo] = await Promise.all([fetchBanner(ctx, false), fetchState()]);
     if (fetching) page.append(fetching);
     const offer = fetchOffer(ctx, fetchInfo);
     if (offer) page.append(offer);
     const onFetch = fetchAtOneClick(ctx, fetchInfo);
-    page.append(head, grid);
+    page.append(head, filterBar(state, change, { genres, onLucky: (button) => lucky(params, ctx.refresh, button) }), grid);
     let offset = 0;
     const load = async () => {
       // A series of films is one card here; a filter lists the films themselves.
-      const res = await api.get(`/items${api.query({
-        library: id, kind, sort, order: sort === 'title' ? 'asc' : 'desc', genre: q.get('genre'), unplayed: q.get('unwatched') === '1' ? 'true' : '', limit: 60, offset,
-        group: kind === 'movie' ? 'series' : '',
-      })}`);
+      const res = await api.get(`/items${api.query({ ...params, sort: state.sort, order: state.order, limit: 60, offset, group: kind === 'movie' ? 'series' : '' })}`);
       head.querySelector('.count').textContent = String(res.total);
       grid.append(...res.items.map((it) => posterCard(it, { series: res.grouped, onFetch })));
       offset += res.items.length;
-      if (!res.total) grid.replaceWith(h('p', { class: 'lede' }, q.get('genre') || q.get('unwatched') ? t('Nothing matches these filters.') : t('Nothing was found in this library’s folders yet.')));
+      if (!res.total) grid.replaceWith(h('p', { class: 'lede' }, state.genre || state.unwatched ? t('Nothing matches these filters.') : t('Nothing was found in this library’s folders yet.')));
       return offset < res.total;
     };
     if (await load()) ctx.cleanup(infinite(grid, load));
@@ -445,6 +518,36 @@ export async function itemView(ctx, id) {
   }
 }
 
+/**
+ * The collections a title is in: its series as a line of its own, one press from the whole series, then its studio's
+ * and director's and the others, with its genres.
+ */
+function collectionLinks(item) {
+  const cols = item.collections || [];
+  const series = cols.filter((c) => c.kind === 'series');
+  const others = cols.filter((c) => c.kind !== 'series');
+  const kindIcon = { studio: 'studio', director: 'clapper', custom: 'stack' };
+  return [
+    ...series.map((c) => h('a', { class: 'part-of', href: `#/collection/${c.id}` }, icon('stack'),
+      h('span', { class: 'what' }, h('span', { class: 'k' }, t('Part of a collection')), h('strong', {}, c.name)),
+      c.count ? h('span', { class: 'n' }, tn(c.count, '{0} title', '{0} titles')) : null, icon('next'))),
+    item.genres.length || others.length ? h('div', { class: 'chips' },
+      others.map((c) => h('a', { class: 'chip with-icon', href: `#/collection/${c.id}` }, icon(kindIcon[c.kind] || 'stack'), c.name)),
+      item.genres.map((g) => h('a', { class: 'chip', href: `#/${api.query({ kind: item.kind === 'show' ? 'show' : 'movie', genre: g })}` }, g))) : null,
+  ];
+}
+
+/** On the page of a hidden title: that it is hidden, and for the owner a press to show it again. */
+function hiddenNote(item, ctx) {
+  if (!item.hidden) return null;
+  return h('div', { class: 'banner hidden-note' }, h('span', {}, icon('hide'), t('Hidden: this title is left out of every list and search.')),
+    who.can_manage ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+      await api.del(`/items/${item.id}/hide`);
+      toast(t('“{0}” is shown again', item.title));
+      ctx.refresh();
+    }) }, t('Show again')) : null);
+}
+
 /** Movies, episodes and single home videos. */
 function titlePage(ctx, item) {
   const episode = item.kind === 'episode';
@@ -452,6 +555,7 @@ function titlePage(ctx, item) {
   const kicker = episode ? [h('a', { href: `#/item/${item.root_id}` }, item.root_title), `   ${fmt.episode(item)}`]
     : item.kind === 'video' && item.taken_at ? fmt.day(item.taken_at) : null;
   const page = h('div', {},
+    hiddenNote(item, ctx),
     hero(item, {
       wide: item.kind !== 'movie',
       kicker,
@@ -463,9 +567,7 @@ function titlePage(ctx, item) {
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, t('Trailer')) : null,
           watchedButton(item, ctx), moreButton(item, ctx)),
         item.overview ? h('p', { class: 'overview' }, item.overview) : null,
-        item.genres.length || item.collections.length ? h('div', { class: 'chips' },
-          item.genres.map((g) => h('a', { class: 'chip', href: `#/library/${item.library_id}${api.query({ genre: g })}` }, g)),
-          item.collections.map((c) => h('a', { class: 'chip', href: `#/collection/${c.id}` }, c.name))) : null,
+        collectionLinks(item),
       ],
     }),
     versionsSection(item, ctx), extrasSection(item, ctx), music(item, ctx), peopleSection(item));
@@ -498,6 +600,7 @@ function showPage(ctx, show, wantedSeason) {
   }
 
   const page = h('div', {},
+    hiddenNote(show, ctx),
     hero(show, {
       body: [
         show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
@@ -505,7 +608,7 @@ function showPage(ctx, show, wantedSeason) {
           [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
         h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, watchedButton(show, ctx), moreButton(show, ctx)),
         show.overview ? h('p', { class: 'overview' }, show.overview) : null,
-        show.genres.length ? h('div', { class: 'chips' }, show.genres.map((g) => h('a', { class: 'chip', href: `#/library/${show.library_id}${api.query({ genre: g })}` }, g))) : null,
+        collectionLinks(show),
       ],
     }),
     h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, t('Episodes')), list),
@@ -546,27 +649,44 @@ export async function personView(ctx, id) {
 
 export async function collectionsView(ctx) {
   const { collections } = await api.get('/collections');
-  const name = h('input', { type: 'text', placeholder: t('New collection name'), 'aria-label': t('New collection name'), style: { width: 'min(60vw, 16rem)' } });
   const page = h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length))),
-      !who.can_manage ? null : h('form', {
-        class: 'toolbar',
-        onsubmit: (e) => {
-          e.preventDefault();
-          if (!name.value.trim()) return;
-          run(null, async () => {
-            const c = await api.post('/collections', { name: name.value.trim() });
-            ctx.go(`#/collection/${c.id}`);
-          });
-        },
-      }, name, h('button', { class: 'btn', type: 'submit' }, t('Create')))));
-  page.append(collections.length ? h('div', { class: 'grid' }, collections.map(collectionCard))
-    : h('p', { class: 'lede' }, who.can_manage
-      ? t('Collections group titles that belong together. Films that share a set in their NFO files are grouped automatically; you can also make your own and add titles from their pages.')
+      who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const id = await newCollection();
+        if (id) ctx.go(`#/collection/${id}`);
+      } }, icon('plus'), t('New collection')) : null));
+  const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['custom', t('Yours'), 'stack']];
+  for (const [kind, label, glyph] of groups) {
+    const list = collections.filter((c) => (c.kind || 'series') === kind);
+    if (!list.length) continue;
+    page.append(h('section', { class: 'shelf' }, h('h2', {}, icon(glyph), label, h('span', { class: 'count' }, String(list.length))),
+      h('div', { class: 'grid' }, list.map(collectionCard))));
+  }
+  if (!collections.length) {
+    page.append(h('p', { class: 'lede' }, who.can_manage
+      ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, or your own picks and searches. Series, studios and directors appear by themselves once their films are fetched.')
       : t('Collections group titles that belong together. There are none yet.')));
+  }
   return page;
 }
 
+const KIND_LABEL = () => ({ series: t('Series of films'), studio: t('Studio'), director: t('Director'), custom: t('Your collection') });
+
+/** A film of a set that the library lacks: its poster, and when it comes out if it is still to come. */
+function missingCard(p) {
+  // Noon of that day, so that no time zone moves it to the day before.
+  const when = p.date ? fmt.date(Date.parse(`${p.date}T12:00:00`) / 1000) : null;
+  return h('div', { class: `card ghost${p.upcoming ? ' upcoming' : ''}`, title: p.overview || p.title },
+    h('div', { class: 'art' }, p.poster ? img(p.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('div', { class: 'blank' }, p.title),
+      h('span', { class: 'badge' }, p.upcoming ? (when ? t('Comes out {0}', when) : t('Still to come')) : t('Not in your library'))),
+    h('div', { class: 'title' }, p.title), h('div', { class: 'sub' }, p.year || ''));
+}
+
+/**
+ * A collection's page: its wallpaper and theme, the story of the whole series, every film of it in order (those the
+ * library lacks and those still to come too), how far you are and what is next, a dice for a title at random, and the
+ * people who come back from film to film.
+ */
 export async function collectionView(ctx, id) {
   let c;
   try {
@@ -575,43 +695,75 @@ export async function collectionView(ctx, id) {
     return notFound(e.message);
   }
   const onFetch = fetchAtOneClick(ctx, await fetchState());
-  return h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('h1', {}, c.name, h('span', { class: 'count' }, String(c.items.length))),
-      who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
-        const result = await editCollection(c);
-        if (result === 'deleted') ctx.go('#/collections');
-        else if (result) ctx.refresh();
-      } }, t('Edit')) : null),
-    c.overview ? h('p', { class: 'lede', style: { marginBottom: '1.4rem' } }, c.overview) : null,
-    c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it, { onFetch }),
-      who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', style: { marginTop: '.3rem', paddingLeft: 0 }, onclick: (e) => run(e.currentTarget, async () => {
-        await api.del(`/collections/${c.id}/items/${it.id}`);
-        ctx.refresh();
-      }) }, t('Remove')) : null)))
-      : h('p', { class: 'lede' }, who.can_manage ? t('This collection is empty. Open a movie or show, choose More, then “Add to a collection”.') : t('This collection is empty.')));
-}
-
-// ───────────────────────────── search ─────────────────────────────
-
-export async function searchView(ctx) {
-  const q = (ctx.query.get('q') || '').trim();
-  const page = h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, q ? t`Results for “${q}”` : t('Search'))));
-  if (!q) {
-    page.append(h('p', { class: 'lede' }, t('Type a title in the box at the top.')));
-    return page;
+  const f = c.facts || {};
+  const years = f.first_year ? (f.first_year === f.last_year ? String(f.first_year) : `${f.first_year}–${f.last_year}`) : null;
+  const next = c.next;
+  const begun = next && next.state && !next.state.played && next.state.position > 20;
+  const theme = c.theme ? { id: `collection-${c.id}`, url: c.theme.url, extra_type: 'theme', label: 'Theme' } : null;
+  let themeBtn = null;
+  if (theme) {
+    const [btn, cleanup] = themeButton(theme);
+    themeBtn = btn;
+    ctx.cleanup(cleanup);
+    ctx.cleanup(stopMusic);
+    playThemeQuietly([theme]);
   }
-  const res = await api.get(`/items${api.query({ q, limit: 200, kind: 'movie,show,episode,video,album,photo' })}`);
-  if (!res.total) {
-    page.append(h('p', { class: 'lede' }, t('Nothing matched. Search looks at titles and original titles.')));
-    return page;
+  const buttons = h('div', { class: 'btn-row' },
+    next ? h('button', { class: 'btn primary', type: 'button', onclick: () => play(next, { start: begun ? undefined : 0, onClose: ctx.refresh }) },
+      icon('play'), begun ? t('Go on with “{0}”', next.title) : f.watched ? t('Next: “{0}”', next.title) : t('Start with “{0}”', next.title)) : null,
+    c.items.length > 1 ? h('button', { class: 'btn', type: 'button', title: t('I’m lucky: start something at random'), onclick: (e) => lucky({ collection: c.id }, ctx.refresh, e.currentTarget) },
+      icon('dice'), t('I’m lucky')) : null,
+    themeBtn,
+    who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+      const result = await editCollection(c);
+      if (result === 'deleted') ctx.go('#/collections');
+      else if (result) ctx.refresh();
+    } }, t('Edit')) : null,
+    who.can_manage && c.set ? h('button', { class: 'btn quiet', type: 'button', title: t('Fetch the whole series from TMDB again, with its theme'), onclick: (e) => run(e.currentTarget, async () => {
+      const r = await api.post(`/collections/${c.id}/fetch`);
+      toast(r.theme ? t('Fetched; its theme is coming down') : t('Fetched'));
+      ctx.refresh();
+    }) }, icon('fetch'), c.fetched ? t('Fetch again') : t('Fetch the series')) : null);
+  const ruleNote = c.rule ? h('p', { class: 'rule-note' }, icon('search'), t('Keeps itself to the search'), ' ',
+    h('a', { href: `#/${api.query({ q: c.rule.q, kind: c.rule.kind || '' })}` }, c.rule.q)) : null;
+  const page = h('div', { class: 'collection' },
+    hero({ title: c.name, images: { backdrop: c.backdrop, poster: c.poster, logo: null, thumb: null } }, {
+      kicker: KIND_LABEL()[c.kind] || null,
+      body: [
+        facts([[t('Years'), years], [t('Titles'), f.parts ? t('{0} of {1}', f.count, f.parts) : f.count || null],
+          [t('Length'), f.runtime ? fmt.duration(f.runtime) : null], [t('Score'), f.rating ? f.rating.toFixed(1) : null],
+          [t('Watched'), f.count ? t('{0} of {1}', f.watched, f.count) : null]]),
+        buttons,
+        c.overview ? h('p', { class: 'overview' }, c.overview) : null,
+        c.genres && c.genres.length ? h('div', { class: 'chips' }, c.genres.map((g) => h('a', { class: 'chip', href: `#/${api.query({ genre: g })}` }, g))) : null,
+        ruleNote,
+      ],
+    }));
+
+  if (c.parts && c.parts.length) {
+    // Every film of the set in the order they came out, the library's own among them.
+    const owned = new Set(c.parts.filter((p) => p.item).map((p) => p.item.id));
+    const extra = c.items.filter((i) => !owned.has(i.id));
+    page.append(h('section', { class: 'section' }, h('h2', {}, t('The whole series'),
+      f.missing || f.upcoming ? h('span', { class: 'count' }, [f.missing ? tn(f.missing, '{0} missing', '{0} missing') : null, f.upcoming ? tn(f.upcoming, '{0} to come', '{0} to come') : null].filter(Boolean).join(', ')) : null),
+    h('div', { class: 'grid' }, c.parts.map((p) => (p.item ? posterCard(p.item, { onFetch }) : missingCard(p))), extra.map((it) => cardFor(it, { onFetch })))));
+  } else {
+    page.append(h('section', { class: 'section' }, h('h2', {}, t('Titles')),
+      c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it, { onFetch }),
+        who.can_manage && c.kind === 'custom' ? h('button', { class: 'btn small quiet', type: 'button', style: { marginTop: '.3rem', paddingLeft: 0 }, onclick: (e) => run(e.currentTarget, async () => {
+          await api.del(`/collections/${c.id}/items/${it.id}`);
+          ctx.refresh();
+        }) }, t('Remove')) : null)))
+        : h('p', { class: 'lede' }, who.can_manage ? t('This collection is empty. Open a movie or show, choose More, then “Add to a collection”.') : t('This collection is empty.'))));
   }
-  const groups = [[t('Movies'), 'movie'], [t('Shows'), 'show'], [t('Episodes'), 'episode'], [t('Albums'), 'album'], [t('Videos'), 'video'], [t('Photos'), 'photo']];
-  for (const [label, kind] of groups) {
-    const items = res.items.filter((i) => i.kind === kind);
-    if (!items.length) continue;
-    const poster = kind === 'movie' || kind === 'show';
-    page.append(h('section', { style: { marginBottom: '2rem' } }, h('h2', { style: { fontSize: '1.3125rem', fontWeight: '500', marginBottom: '.8rem' } }, label),
-      kind === 'photo' ? contactSheet(items) : h('div', { class: `grid ${poster ? '' : 'wide'}` }, items.map((it) => cardFor(it)))));
+  if (c.people && c.people.length) {
+    const roleName = { director: t('Director'), writer: t('Writer'), actor: t('Actor') };
+    page.append(h('section', { class: 'section flush' }, h('h2', {}, t('In more than one film')),
+      h('div', { class: 'scroller' }, c.people.map((p) => h('a', { class: 'person', href: `#/person/${p.id}` },
+        h('div', { class: 'face' }, p.image ? h('img', { src: `${p.image}?w=160`, alt: '', loading: 'lazy' }) : p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('')),
+        h('div', { class: 'name' }, p.name),
+        h('div', { class: 'role' }, p.roles.map((r) => roleName[r] || r).join(', ')),
+        h('div', { class: 'role' }, tn(p.films, 'in {0} film', 'in {0} films')))))));
   }
   return page;
 }

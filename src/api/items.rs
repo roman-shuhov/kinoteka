@@ -347,6 +347,8 @@ pub async fn delete_image(State(app): State<AppState>, Path(id): Path<i64>) -> R
 #[derive(Deserialize)]
 pub struct GenreQuery {
     library: Option<i64>,
+    /// Only the genres of titles of this kind (`movie`, `show`).
+    kind: Option<String>,
 }
 
 pub async fn genres(State(app): State<AppState>, Query(q): Query<GenreQuery>) -> Result<Json<Value>> {
@@ -354,9 +356,9 @@ pub async fn genres(State(app): State<AppState>, Query(q): Query<GenreQuery>) ->
         let c = app.db.get()?;
         let mut stmt = c.prepare(
             "SELECT g.name, COUNT(*) FROM genres g JOIN items i ON i.id=g.item_id
-             WHERE (?1 IS NULL OR i.library_id=?1) AND i.hidden=0 GROUP BY g.name ORDER BY g.name",
+             WHERE (?1 IS NULL OR i.library_id=?1) AND (?2 IS NULL OR i.kind=?2) AND i.hidden=0 GROUP BY g.name ORDER BY g.name",
         )?;
-        let rows = stmt.query_map([q.library], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?;
+        let rows = stmt.query_map(params![q.library, q.kind.as_deref().filter(|k| !k.is_empty())], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })?;
     Ok(Json(json!({ "genres": list })))

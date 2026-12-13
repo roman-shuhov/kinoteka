@@ -95,7 +95,7 @@ From outside, an app connects with HTTPS to one of `addresses` at `port`. The se
 | `GET /libraries` | Libraries with folders, item counts and scan status |
 | `GET /items?…` | A page of item summaries: `{items, total, offset, limit, grouped}` |
 | `GET /items/{id}` | Full detail: `files`, their tracks, `extras`, `music` (theme first, then soundtrack; play a track with `/files/{id}/stream`), cast, genres, collections, artwork, children. Extras and music that were pulled carry `pulled: true` and an `origin` |
-| `GET /genres?library=` | Genre names with counts |
+| `GET /genres?library=&kind=` | Genre names with counts, of one library and one kind of title if asked |
 | `GET /collections` | Collections, by kind (`series`, `studio`, `director`, `custom`), then name: `id`, `name`, `kind`, `rule`, `count`, `covers` (up to four posters), and for a series whose set TMDB told about, its own `poster` and `backdrop`. One a scan, a fetch or the server made (`auto`) is listed once it holds two titles |
 | `GET /collections/{id}` | A collection's page, see [Collections](#collections) |
 | `GET /search/suggest?field=&q=&kind=` | For the search box. Without `field`: `{fields: […]}`, the fields to offer. With one: `{field, values: [{value, count, term, image}]}`, the values the library's titles have that contain `q`, most titles first; `term` is what to put in the box (`director:"Hayao Miyazaki"`), `image` a person's picture |

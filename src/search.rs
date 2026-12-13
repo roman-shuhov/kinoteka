@@ -183,7 +183,8 @@ pub fn parse(text: &str) -> Search {
                 }
             }
             None => {
-                let value = fold(&piece);
+                // "@" begins a field; one that is not a field is the word after it.
+                let value = fold(piece.strip_prefix('@').filter(|_| quoted_at.is_none()).unwrap_or(&piece));
                 if value.is_empty() {
                     continue;
                 }
@@ -423,6 +424,7 @@ mod tests {
         assert!(s.fields.is_empty());
         assert_eq!(parse("  "), Search::default());
         assert_eq!(parse("@director").fields, vec![]);
+        assert_eq!(parse("@ @matrix").words, vec!["matrix"]);
         assert_eq!(term(Field::Director, "Hayao Miyazaki"), r#"director:"Hayao Miyazaki""#);
         assert_eq!(term(Field::Genre, "Drama"), "genre:Drama");
     }

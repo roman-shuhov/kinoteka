@@ -106,7 +106,28 @@ function librariesSection(ctx, libraries, settings) {
       } }, t('Remove'))))) : null,
     h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, t('Add a library')),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
-      h('span', { class: 'hint' }, t('Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.'))));
+      h('span', { class: 'hint' }, t('Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.'))),
+    hiddenTitles(ctx));
+}
+
+/** What was hidden with More → Hide, each to be shown again. Nothing while there is none. */
+function hiddenTitles(ctx) {
+  const box = h('div', { class: 'field', style: { marginTop: '1.4rem' } });
+  api.get('/items?hidden=true&limit=500&sort=title').then((res) => {
+    if (!res.total) return;
+    const kindName = { movie: t('Film'), show: t('Show'), season: t('Season'), episode: t('Episode'), video: t('Video'), photo: t('Photo'), album: t('Album') };
+    box.append(h('span', {}, t('Hidden titles'), h('span', { class: 'count', style: { marginLeft: '.5rem', color: 'var(--ink-3)' } }, String(res.total))),
+      h('ul', { class: 'list' }, res.items.map((it) => h('li', {},
+        h('div', { class: 'main' }, h('b', {}, h('a', { href: `#/item/${it.id}` }, it.root_title ? `${it.root_title}: ${it.title}` : it.title)),
+          h('span', {}, [kindName[it.kind] || it.kind, it.year].filter(Boolean).join(', '))),
+        h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+          await api.del(`/items/${it.id}/hide`);
+          toast(t('“{0}” is shown again', it.title));
+          ctx.refresh();
+        }) }, t('Show again'))))),
+      h('span', { class: 'hint' }, t('Hidden titles are left out of every list, row and search, on every device. More → Hide on a title’s page hides one.')));
+  }).catch(() => {});
+  return box;
 }
 
 // ───────────────────────────── access ─────────────────────────────

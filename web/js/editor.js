@@ -29,6 +29,17 @@ export function moreActions(item, refresh) {
         }) : null,
         fetchable ? act(t('Pull extras and music'), () => pullExtras(item).then(refresh)) : null,
         ['movie', 'show'].includes(item.kind) ? act(t('Add to a collection'), () => addToCollection(item).then((ok) => ok && refresh())) : null,
+        // For what cannot be deleted, or should not be seen: out of every list and search, for everyone.
+        item.hidden ? act(t('Show again'), async () => {
+          await run(null, () => api.del(`/items/${item.id}/hide`));
+          toast(t('“{0}” is shown again', item.title));
+          refresh();
+        }) : act(t('Hide'), async () => {
+          if (!await confirmDialog(t('Hide “{0}”?', item.title), t('It is left out of every list, row and search, on every device, until it is shown again. Its files stay where they are. Settings → Libraries lists what is hidden.'), t('Hide'))) return;
+          await run(null, () => api.post(`/items/${item.id}/hide`));
+          toast(t('“{0}” is hidden', item.title));
+          refresh();
+        }),
         // Only where the owner has switched it on in Settings.
         who.can_delete && DELETABLE.includes(item.kind) ? act(t('Delete from disk…'), async () => {
           const went = await deleteFromDisk(item);
@@ -249,7 +260,8 @@ export function addToCollection(item) {
     });
     api.get('/collections').then((d) => {
       const mine = new Set((item.collections || []).map((c) => c.id));
-      list.replaceChildren(...d.collections.filter((c) => !mine.has(c.id)).map((c) =>
+      // A studio's or a director's collection is the server's to fill.
+      list.replaceChildren(...d.collections.filter((c) => !mine.has(c.id) && !['studio', 'director'].includes(c.kind)).map((c) =>
         h('button', { class: 'btn', type: 'button', style: { justifyContent: 'space-between' }, onclick: () => add(c.id, c.name) },
           c.name, h('span', { style: { color: 'var(--ink-3)', fontWeight: '400' } }, tn(c.count, '{0} title', '{0} titles')))));
     }).catch((e) => toast(e.message, 'error'));
@@ -270,20 +282,62 @@ export function addToCollection(item) {
   });
 }
 
+/** The search a collection keeps to, and which titles it is over: a field and a choice, for the dialogs below. */
+function ruleFields(rule) {
+  const q = h('input', { type: 'text', value: rule ? rule.q : '', placeholder: 'genre:animation year:1980s', spellcheck: false });
+  const kind = h('select', {},
+    h('option', { value: 'movie', selected: !rule || rule.kind === 'movie' }, t('Films')),
+    h('option', { value: 'show', selected: rule && rule.kind === 'show' }, t('Shows')),
+    h('option', { value: '', selected: rule && !rule.kind }, t('Films and shows')));
+  return {
+    nodes: [field(t('Keep to a search (optional)'), q, t('What the search box finds for it is in the collection, and stays so as titles come and go: director:"Hayao Miyazaki", genre:animation year:1980s, actor:hanks rating:7+.')),
+      field(t('Of'), kind)],
+    value: () => ({ q: q.value.trim(), kind: kind.value }),
+  };
+}
+
+/** A new collection: a name, and a search it keeps to if it is not to be filled by hand. Resolves to its id. */
+export function newCollection(start = {}) {
+  return dialog(t('New collection'), (close) => {
+    const name = h('input', { type: 'text', value: start.name || '', required: true });
+    const rule = ruleFields(start.rule);
+    const create = h('button', { class: 'btn primary', type: 'button', onclick: () => run(create, async () => {
+      if (!name.value.trim()) { name.focus(); return; }
+      const r = rule.value();
+      const made = await api.post('/collections', { name: name.value.trim(), rule: r.q ? r : undefined });
+      toast(t('Created “{0}”', name.value.trim()));
+      close(made.id);
+    }) }, t('Create'));
+    return {
+      body: h('div', {}, field(t('Name'), name), ...rule.nodes),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')), create],
+    };
+  });
+}
+
 export function editCollection(c) {
   return dialog(t('Edit collection'), (close) => {
     const name = h('input', { type: 'text', value: c.name, required: true });
     const overview = h('textarea', {}, c.overview || '');
+    // Only one's own collection keeps to a search one can change; a series, a studio and a director keep to theirs.
+    const rule = c.kind === 'custom' ? ruleFields(c.rule) : null;
     const save = h('button', { class: 'btn primary', type: 'button', onclick: () => run(save, async () => {
-      await api.put(`/collections/${c.id}`, { name: name.value.trim(), overview: overview.value.trim() });
+      const body = { name: name.value.trim(), overview: overview.value.trim() };
+      if (rule) {
+        const r = rule.value();
+        if (r.q !== (c.rule ? c.rule.q : '') || (c.rule && r.kind !== (c.rule.kind || ''))) body.rule = r;
+      }
+      await api.put(`/collections/${c.id}`, body);
       toast(t('Saved changes'));
       close('saved');
     }) }, t('Save changes'));
     return {
-      body: h('div', {}, field(t('Name'), name), field(t('Description'), overview)),
+      body: h('div', {}, field(t('Name'), name), field(t('Description'), overview), ...(rule ? rule.nodes : [])),
       footer: [
         h('button', { class: 'btn danger left', type: 'button', onclick: async () => {
-          if (await confirmDialog(t('Delete this collection?'), t`“${c.name}” is removed. The titles in it stay in your library.`, t('Delete collection'), true)) {
+          const auto = c.kind === 'studio' || c.kind === 'director';
+          if (await confirmDialog(t('Delete this collection?'), auto ? t('“{0}” is removed and is not made again. The titles in it stay in your library.', c.name)
+            : t`“${c.name}” is removed. The titles in it stay in your library.`, t('Delete collection'), true)) {
             await run(null, () => api.del(`/collections/${c.id}`));
             close('deleted');
           }
