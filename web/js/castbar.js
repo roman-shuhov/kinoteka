@@ -9,6 +9,20 @@ export const LIVE = ['starting', 'buffering', 'playing', 'paused'];
 let bar = null;
 let timer = 0;
 
+/**
+ * The televisions the server knows, or null when it does not answer. The server starts looking when first asked,
+ * so when it knows none yet it is asked again a moment later: what answers by then is listed too.
+ */
+export async function findTelevisions() {
+  const ask = () => api.get('/cast').catch(() => null);
+  let list = await ask();
+  if (list && !list.tvs.length && !list.search_failed) {
+    await new Promise((r) => setTimeout(r, 1500));
+    list = await ask();
+  }
+  return list;
+}
+
 export function watchTelevisions() {
   refreshTelevisions();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTelevisions(); });
@@ -53,7 +67,7 @@ function paint(live) {
   bar.replaceChildren(...live.map((tv) => {
     const p = tv.playing;
     const going = p.state !== 'paused';
-    const where = { starting: `Starting on ${tv.name}`, buffering: `Loading on ${tv.name}`, paused: `Paused on ${tv.name}` }[p.state] || `On ${tv.name}`;
+    const where = { starting: t`Starting on ${tv.name}`, buffering: t`Loading on ${tv.name}`, paused: t`Paused on ${tv.name}` }[p.state] || t`On ${tv.name}`;
     return h('div', { class: 'cast-row' },
       icon('tv'),
       h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),

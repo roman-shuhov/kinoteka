@@ -730,7 +730,8 @@ def main():
             playing = tv_until(at_home, "playing")
             fetched = {e["kind"]: e for e in tv_heard() if e["event"] == "fetched"}
             check("a film that needs converting plays on the television, which fetches it without signing in, open to the page it plays in",
-                  started.get("state") == "starting" and playing.get("converted") is True and playing.get("by") == "guest"
+                  started.get("tv") == tv_id and started.get("playing", {}).get("state") == "starting"
+                  and playing.get("converted") is True and playing.get("by") == "guest"
                   and all(fetched.get(k, {}).get("status") == 200 and fetched[k].get("cors") == "*" for k in ("master", "index", "segment")),
                   str([started, playing, fetched])[:600])
             call("POST", "/cast/control", {"tv": tv_id, "action": "pause"}, headers=at_home)

@@ -210,7 +210,7 @@ The server plays on Chromecasts and televisions with Google Cast by itself; an a
 | Call | What it does |
 |---|---|
 | `GET /cast` | The televisions: `id`, `name`, `model`, `address`, `by_hand`, and `playing` (`null`, or what it plays from here: `item`, `file`, `title`, `state`, `position`, `duration`, `error`, `converted`, `audio`, `subtitle`, `by`). `state` is `starting`, `buffering`, `playing`, `paused`, `ended`, `stopped` or `failed`; `error` says why it stopped when that did not come from here. `search_failed` says why the server cannot look for televisions, when it cannot. The first call starts the search: ask again a moment later |
-| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0"}` plays a file on a television from `start`. A television that plays something from here already is handed the new film. Answers with `playing` as above, and `tv` |
+| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0"}` plays a file on a television from `start`. A television that plays something from here already is handed the new film. Answers `{"tv": "…", "playing": {…}}`: the television's id, and what it plays as in `GET /cast` |
 | `POST /cast/control` | `{"tv": "…", "action": "pause"}`: `play`, `pause`, `stop`, or `seek` with a `position` |
 | `POST /cast/tvs` | `{"address": "192.168.3.20", "name": "Bedroom"}` adds a television by its address (`:port` when it is not 8009), once it has answered as one |
 | `DELETE /cast/tvs/{id}` | Forgets a television added by hand |

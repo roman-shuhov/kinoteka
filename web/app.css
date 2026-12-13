@@ -362,6 +362,10 @@ dialog header h2 { font-size: 1.3125rem; font-weight: 500; margin-right: auto; }
 dialog .d-body { padding: .4rem 1.25rem 1rem; overflow: auto; }
 dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .6rem; padding: .8rem 1.25rem 1rem; border-top: 1px solid var(--line); }
 dialog footer .left { margin-right: auto; }
+.tv-choice { display: grid; gap: .5rem; }
+.tv-choice .btn { justify-content: flex-start; text-align: left; }
+.tv-choice .btn .grow { flex: 1; min-width: 0; }
+.tv-choice .btn small { color: var(--ink-3); font-size: .8125rem; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 1rem; }
 .fetch-language { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .7rem; margin: -.2rem 0 .9rem; color: var(--ink-2); }
 .fetch-language[hidden] { display: none; }

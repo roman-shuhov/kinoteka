@@ -1144,6 +1144,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "icu_normalizer",
+ "if-addrs",
  "image",
  "kamadak-exif",
  "libc",

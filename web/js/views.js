@@ -9,6 +9,7 @@ import { contactSheet, shot, groupByDay } from './photos.js';
 import { moreActions, editCollection, newCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 import { t, tn, tServer } from './i18n.js';
 import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS } from './browse.js';
+import { findTelevisions } from './castbar.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -403,7 +404,34 @@ function playButtons(item, ctx, target) {
     const label = what !== item ? t`Play ${fmt.episode(what)}` : t('Play');
     out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { start: 0, onClose: done }) }, icon('play'), label));
   }
+  out.push(tvButton(what, done));
   return out;
+}
+
+/**
+ * Plays on a television, from where it was left; the player is then its remote. The button comes once the server
+ * knows a television: with one, a press plays there; with several, the press asks which.
+ */
+function tvButton(what, done) {
+  const slot = h('span', { hidden: true });
+  findTelevisions().then((list) => {
+    const tvs = (list && list.tvs) || [];
+    if (!tvs.length) return;
+    const one = tvs.length === 1 ? tvs[0] : null;
+    const on = (tv) => play(what, { tv, onClose: done });
+    slot.replaceWith(h('button', {
+      class: 'btn', type: 'button', title: one ? t`Play on ${one.name}` : t('Play on a television'),
+      onclick: () => (one ? on(one) : chooseTv(tvs).then((tv) => tv && on(tv))),
+    }, icon('tv'), one ? one.name : t('On TV')));
+  });
+  return slot;
+}
+
+function chooseTv(tvs) {
+  return dialog(t('Play on'), (close) => ({
+    body: h('div', { class: 'tv-choice' }, tvs.map((tv) => h('button', { class: 'btn', type: 'button', onclick: () => close(tv) },
+      icon('tv'), h('span', { class: 'grow' }, tv.name), h('small', {}, tv.model || tv.address)))),
+  }));
 }
 
 function watchedButton(item, ctx) {

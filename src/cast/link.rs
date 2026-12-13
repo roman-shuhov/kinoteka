@@ -13,7 +13,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -204,8 +204,8 @@ impl Link {
 /// A TLS connection to a Cast device, and this server's address on it.
 async fn open(addr: SocketAddr) -> Result<(Stream, IpAddr), String> {
     let tcp = match timeout(CONNECT_WAIT, TcpStream::connect(addr)).await {
-        Err(_) => return Err(format!("nothing answered at {addr}")),
-        Ok(Err(e)) => return Err(format!("{addr} could not be reached ({e})")),
+        Err(_) => return Err(format!("nothing answered at {addr}{}", elsewhere(addr))),
+        Ok(Err(e)) => return Err(format!("{addr} could not be reached ({e}){}", elsewhere(addr))),
         Ok(Ok(s)) => s,
     };
     let local = tcp.local_addr().map_err(|e| e.to_string())?.ip().to_canonical();
@@ -217,6 +217,45 @@ async fn open(addr: SocketAddr) -> Result<(Stream, IpAddr), String> {
         Ok(Err(e)) => Err(format!("something answers at {addr}, but not the way a Chromecast does ({e})")),
         Ok(Ok(s)) => Ok((s, local)),
     }
+}
+
+/// Said when a television that was found does not answer and sits on none of this server's own networks. A router
+/// that passes announcements between its networks (as UniFi does) while its firewall drops everything else is the
+/// usual reason, and letting the server through is the one thing to do about it.
+fn elsewhere(addr: SocketAddr) -> String {
+    let IpAddr::V4(there) = addr.ip().to_canonical() else { return String::new() };
+    let Ok(interfaces) = if_addrs::get_if_addrs() else { return String::new() };
+    let own: Vec<(Ipv4Addr, Ipv4Addr)> = interfaces
+        .iter()
+        .filter_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(a) => Some((a.ip, a.netmask)),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect();
+    // The address the server would send from toward it: choosing a route sends nothing.
+    let toward = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect(addr).and_then(|()| s.local_addr())).ok().and_then(|a| {
+        match a.ip() {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        }
+    });
+    match apart(there, &own, toward) {
+        Some(here) => format!(
+            ". The TV is on another network than this server ({here}): the router has to let the server reach it on TCP port {}",
+            addr.port()
+        ),
+        None => String::new(),
+    }
+}
+
+/// This server's address, when a television's is on none of the networks the server is on itself.
+fn apart(there: Ipv4Addr, own: &[(Ipv4Addr, Ipv4Addr)], toward: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let holds = |&(ip, mask): &(Ipv4Addr, Ipv4Addr)| u32::from(ip) & u32::from(mask) == u32::from(there) & u32::from(mask);
+    if there.is_loopback() || own.is_empty() || own.iter().any(holds) {
+        return None;
+    }
+    let usable = |ip: &Ipv4Addr| !ip.is_unspecified() && !ip.is_loopback();
+    toward.filter(usable).or_else(|| own.iter().map(|&(ip, _)| ip).find(usable))
 }
 
 /// Reads one message straight off a stream.
@@ -631,6 +670,28 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_television_on_another_network_is_told_apart() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let own = [(ip("192.168.2.10"), ip("255.255.255.0")), (ip("172.17.0.1"), ip("255.255.0.0"))];
+        // A router between the server's network and the television's.
+        assert_eq!(apart(ip("192.168.1.154"), &own, Some(ip("192.168.2.10"))), Some(ip("192.168.2.10")));
+        assert_eq!(apart(ip("192.168.1.154"), &own, None), Some(ip("192.168.2.10")));
+        // One network: nothing to say about routers.
+        assert_eq!(apart(ip("192.168.2.77"), &own, Some(ip("192.168.2.10"))), None);
+        // A wider network than a /24 holds both.
+        assert_eq!(apart(ip("10.0.5.3"), &[(ip("10.0.2.10"), ip("255.255.0.0"))], None), None);
+        // This machine itself.
+        let with_loopback = [(ip("127.0.0.1"), ip("255.0.0.0")), (ip("192.168.2.10"), ip("255.255.255.0"))];
+        assert_eq!(apart(ip("127.0.0.1"), &with_loopback, Some(ip("127.0.0.1"))), None);
+        assert_eq!(apart(ip("127.0.0.1"), &[], None), None);
+        // A route out by the loopback is no address to give: the next one is.
+        assert_eq!(apart(ip("192.168.1.154"), &with_loopback, Some(ip("127.0.0.1"))), Some(ip("192.168.2.10")));
+        // Nothing known of the server's own addresses, or a mask that holds everything: no guess.
+        assert_eq!(apart(ip("192.168.1.154"), &[], Some(ip("192.168.2.10"))), None);
+        assert_eq!(apart(ip("192.168.1.154"), &[(ip("192.168.2.10"), ip("0.0.0.0"))], None), None);
+    }
 
     #[test]
     fn a_film_that_plays_moves_on_between_two_reports() {

@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
 import { openOverlay } from './overlay.js';
-import { refreshTelevisions } from './castbar.js';
+import { refreshTelevisions, findTelevisions } from './castbar.js';
 import { t, tServer } from './i18n.js';
 
 let caps = null;
@@ -45,6 +45,7 @@ let current = null; // only one player at a time
 /**
  * Plays an item. `opts.start` is a position in seconds; without it playback
  * resumes where it stopped. `opts.fileId` picks a version or an extra.
+ * `opts.tv`, a television from /cast, plays it there instead: the player opens as its remote.
  */
 export async function playItem(item, opts = {}) {
   if (current) return;
@@ -133,12 +134,7 @@ export async function playItem(item, opts = {}) {
     st.menu = menu;
     tvBtn.setAttribute('aria-expanded', 'true');
     root.querySelector('.chrome').append(menu);
-    let list = await televisions();
-    // The server starts looking when first asked: what answers within a moment is listed too.
-    if (list && !list.tvs.length && !list.search_failed) {
-      await new Promise((r) => setTimeout(r, 1500));
-      list = await televisions();
-    }
+    const list = await findTelevisions();
     if (st.menu !== menu) return;
     const entry = (label, small, checked, fn) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked),
       onclick: () => { closeMenu(); fn(); tvBtn.focus(); } }, h('span', { class: 'grow' }, label), small ? h('small', {}, small) : null);
@@ -160,6 +156,7 @@ export async function playItem(item, opts = {}) {
     const p = now.state === 'playing' ? now.position + (performance.now() - now.at) / 1000 : now.position;
     return st.duration ? Math.min(p, st.duration) : p;
   }
+  /** Hands the film to a television, from `at`. False when the television could not take it. */
   async function castTo(tv, at) {
     const first = !st.tv;
     if (first) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t`Connecting to ${tv.name}` }));
@@ -169,17 +166,18 @@ export async function playItem(item, opts = {}) {
     } catch (e) {
       if (first && mid.querySelector('.spinner')) mid.replaceChildren();
       toast(e.message, 'error');
-      return;
+      return false;
     }
-    if (st.closed) return;
+    if (st.closed) return false;
     if (!st.tv) {
       report('pause');
       st.tv = { id: tv.id, name: tv.name };
       video.pause();
       dropSource();
     }
-    st.tv = { id: tv.id, name: tv.name, state: status.state, position: status.position, duration: status.duration, at: performance.now() };
-    if (status.duration) st.duration = status.duration;
+    const now = status.playing;
+    st.tv = { id: tv.id, name: tv.name, state: now.state, position: now.position, duration: now.duration, at: performance.now() };
+    if (now.duration) st.duration = now.duration;
     paintOnTv();
     mid.replaceChildren(h('div', { class: 'tv-card' }, icon('tv'), h('b', { class: 'tv-state' }), h('span', { class: 'tv-what' }, title.textContent),
       h('button', { class: 'btn', type: 'button', onclick: () => backHere() }, t('Play here instead'))));
@@ -188,6 +186,7 @@ export async function playItem(item, opts = {}) {
     clearInterval(st.tvTick);
     st.tvTimer = setTimeout(pollTv, 800);
     st.tvTick = setInterval(paint, 500);
+    return true;
   }
   function paintTvState() {
     const now = st.tv;
@@ -622,6 +621,11 @@ export async function playItem(item, opts = {}) {
   wake();
   // Focus starts on the position bar, so left and right scrub straight away.
   seek.focus({ preventScroll: true });
+  if (opts.tv) {
+    // Asked for on a television from the title's page: should it not take the film, that page is where to be.
+    if (!await castTo(opts.tv, start)) close();
+    return;
+  }
   await load(start);
 }
 

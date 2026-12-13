@@ -515,9 +515,7 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         }),
     };
     playing.link.send(Cmd::Load(Box::new(media)));
-    let mut out = playing.describe();
-    out["tv"] = json!(tv);
-    Ok(out)
+    Ok(json!({ "tv": tv.id, "playing": playing.describe() }))
 }
 
 /// Takes back the address a television was handed, and ends the conversion made for it.
