@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-pub async fn list(State(app): State<AppState>, Query(q): Query<ItemQuery>) -> Result<Json<Value>> {
+pub async fn list(State(app): State<AppState>, Extension(who): Extension<Who>, Query(mut q): Query<ItemQuery>) -> Result<Json<Value>> {
+    q.media_only = who.device.is_some();
     let page = blocking(|| -> Result<_> { Ok(model::query_items(&*app.db.get()?, &q)?) })?;
     Ok(Json(json!(page)))
 }

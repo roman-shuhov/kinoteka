@@ -420,6 +420,16 @@ dialog footer .left { margin-right: auto; }
 .page > .banner { margin: 0 0 1.2rem; }
 .banner.offer { justify-content: space-between; }
 .list.doomed { max-height: 40vh; overflow: auto; margin: .2rem 0 .8rem; }
+.list.devices > li.pending { background: rgb(217 183 108 / .07); }
+.list.devices .watched { margin: .45rem 0 0; padding: 0 0 0 1.1rem; list-style: disc; color: var(--ink-2); font-size: .875rem; }
+.list.devices .watched li { margin: .15rem 0; }
+.list.devices .watched span { display: inline; }
+.list.devices .watched .when { color: var(--ink-3); }
+.list.devices .watched .away { color: var(--brass); }
+.settings .reach { margin: 1rem 0 1.4rem; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 12px; }
+.settings .reach h3 { margin-top: 0; }
+.settings .reach .hint.warn { color: var(--alarm); }
+.settings .reach .status { margin: .2rem 0 .7rem; }
 .list.doomed b { word-break: break-all; }
 .btn.danger.solid { background: var(--alarm); border-color: var(--alarm); color: #2a0b05; font-weight: 600; }
 .btn.danger.solid[disabled] { opacity: .45; }

@@ -89,6 +89,9 @@ const SETTINGS: &[&str] = &[
     "transcode.hwaccel",
     "scan.interval_hours",
     "webhooks",
+    "outside.address",
+    "outside.port",
+    "outside.router",
 ];
 
 pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
@@ -134,6 +137,15 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "ui.language" => {
                     // The language of the menus: "auto" (each browser's own), "en" or "ru". Titles have their own.
                     m.insert(key.to_string(), json!(ui_language(&app.db)));
+                }
+                "outside.router" => {
+                    // Whether the router is asked for the public address ("ask", unless changed), also to forward the port ("map"), or left alone.
+                    let choice = match crate::outside::router_setting(&app.db) {
+                        crate::outside::Router::Off => "off",
+                        crate::outside::Router::Ask => "ask",
+                        crate::outside::Router::Map => "map",
+                    };
+                    m.insert(key.to_string(), json!(choice));
                 }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
@@ -200,6 +212,19 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                 "ui.language" if !UI_LANGUAGES.contains(&text.as_str()) => {
                     return Err(AppError::bad(format!("the language of the menus is one of {}", UI_LANGUAGES.join(", "))))
                 }
+                "outside.address" if text.is_empty() => text,
+                "outside.address" => crate::outside::clean_address(&text)
+                    .ok_or_else(|| AppError::bad("the address from outside is a name such as home.example.com, or an address"))?,
+                "outside.port" if text.is_empty() => text,
+                "outside.port" => text
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .map(|p| p.to_string())
+                    .ok_or_else(|| AppError::bad("the port from outside is a number from 1 to 65535"))?,
+                "outside.router" if !["ask", "map", "off"].contains(&text.as_str()) => {
+                    return Err(AppError::bad("outside.router is \"ask\", \"map\" or \"off\""))
+                }
                 _ => text,
             };
             app.db.set_setting(key, &text)?;
@@ -209,6 +234,10 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
     // Fetching on its own was just switched on, or while it is on the language changed, a key was put in,
     // or media was chosen for a fetch to get: look for the titles that now want details, want them in
     // another language, or want their media.
+    if body.keys().any(|k| k.starts_with("outside.")) {
+        // Ask the router again with what changed.
+        app.outside_changed.notify_one();
+    }
     let after = blocking(|| state(&app));
     if after.0 && (after != before || body.contains_key("tmdb.api_key")) && blocking(|| crate::autofetch::possible(&app)) {
         app.autofetch.start(&app, crate::autofetch::Scope::default());

@@ -29,7 +29,7 @@ The server sorts every connection into **home** or **outside** by its address (t
 
 | Answer | Meaning |
 |---|---|
-| `403` `{"refused": true, "address", "why"}` | Outside connections are switched off. Nothing else is served, not even the web client. |
+| `403` `{"refused": true, "address", "why"}` | Outside connections are switched off, or (with `devices`) let in only for paired apps. Nothing else is served, not even the web client. `"device": true` marks a paired app its owner has not allowed out yet. |
 | `401` `{"sign_in": true}` | Sign in first. |
 | `403` `{"admin": true}` | Signed in (or watching at home), but this needs an admin. |
 | `403` `cross-site request refused` | A state-changing request carried another site's `Origin`. Apps send no `Origin` and are not affected. |
@@ -43,7 +43,7 @@ The server sorts every connection into **home** or **outside** by its address (t
  "setup_needed": false}
 ```
 
-`role` is `admin`, `viewer` or `null`; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
+`role` is `admin`, `viewer` or `null`; `device` names the paired app asking (`{id, name, outside}`), `null` for anyone else; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
 
 | Request | Effect |
 |---|---|
@@ -55,6 +55,28 @@ The server sorts every connection into **home** or **outside** by its address (t
 | `DELETE /auth/sessions/{id}` | Signs a device out (your own; any for admins) |
 
 A session ends after thirty days without use. Viewers may use everything under *Browsing*, *Images* and *Playing* below, plus the watched and progress calls; the responses leave out server file paths for them. Everything under *Changing things* and *Server* needs an admin.
+
+## Paired apps
+
+An app pairs once, on the home network, and from then on carries a token of its own. It watches with it, at home and, once allowed, from outside; it never manages anything, and it is never shown a library of photos (those stay on the web client at home). The owner sees every paired app, what it played and from where, and can rename it, allow it out, or unpair it.
+
+| Call | What it does |
+|---|---|
+| `POST /devices` `{name, platform}` | Pairs this app. Only at home, and only for someone who may watch there. Answers `{token, device, server, outside}` once: keep the token (a `kd_…` string) and send it as `Authorization: Bearer` from then on. `platform` is `ios`, `ipados`, `tvos`, `android`, `androidtv`, `roku`… |
+| `GET /devices/self` | For a paired app, each time it is home: `{device, server, outside}`, the same as at pairing without the token |
+| `GET /devices` | For admins: every paired app with `user` (the account it was paired under, or `null`), `outside`, `last_seen`, `address`, `outside_seen`, `played`, and its `recent` log; and `outside` with what the router said |
+| `PUT /devices/{id}` `{name, outside}` | Renames an app, or allows it (`outside: true`) to connect from outside |
+| `DELETE /devices/{id}` | Unpairs it; its token stops working at once |
+| `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play` or `television`), `item`, `file`, `title`, `address`, `outside` |
+
+The first app paired is allowed out by itself; every other waits for the owner. `outside`, as an app receives it:
+
+```json
+{"enabled": true, "addresses": ["home.example.com", "203.0.113.9"], "port": 8321,
+ "certificate": "5a2a67c38d6b9ea7…"}
+```
+
+From outside, an app connects with HTTPS to one of `addresses` at `port`. The server answers TLS on the same port as plain HTTP, with a certificate of its own that no authority signed: the app trusts exactly the certificate whose SHA-256 (of its DER encoding, in hex) is `certificate`, learnt at home, and nothing else. A paired app over plain HTTP from outside is turned away. `enabled` is false while outside access is off; `addresses` are what the owner typed (`outside.address`) and what the home router says its public address is (asked with NAT-PMP on the network's gateway, see the README). An app that cannot reach home at its home address tries these.
 
 ## Browsing
 
@@ -238,10 +260,10 @@ Admin only. A wizard is three ordinary steps over the rest of the API (`POST /li
 | Request | Returns |
 |---|---|
 | `GET /system/info` | Version (with `built_at`, when this build was made, and `commit` where the build knew it), ffmpeg and yt-dlp capabilities, counts, active conversions, update status |
-| `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `signin`; `home`: `open`, `watch`, `signin`), the caller's address and zone, and the ranges, gateway and trusted proxies in effect |
+| `GET /access`, `PUT /access` `{outside, home}` | The access switches (`outside`: `off`, `devices` for paired apps only, `signin` for paired apps and accounts; `home`: `open`, `watch`, `signin`), the caller's address and zone, the ranges, gateway and trusted proxies in effect, and `from_outside`: what apps are told (see [Paired apps](#paired-apps)) with what the router said (`router`: `choice`, `public`, `mapped`, `error`, `checked_at`) |
 | `GET /users`, `POST /users` `{name, password, role}` | Accounts (`role`: `admin`, `viewer`; the first account is always an admin) |
 | `PUT /users/{id}` `{name?, password?, role?}`, `DELETE /users/{id}` | Change or remove an account. A new password signs it out everywhere |
-| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `ui.language`, `fetch.auto`, `fetch.media`, `fetch.keep_free_gb`, `files.delete`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy). `tmdb.language` is `auto` (each title in the language its file is named in; the default) or one language for everything, as a tag such as `ru` or `pt-BR`, stored in TMDB's form (`ru-RU`); `GET` adds `tmdb.languages`, the ones a client can offer by name. `fetch.auto` (`true`/`false`, off by default) has every film and show fetched without anyone asking. `fetch.media` is the list of media a fetch also gets, of `trailer`, `extras` and `theme` (empty by default). `fetch.keep_free_gb` is how many gigabytes a run over the library leaves free on the disk the server keeps its data on (5 by default; 0 for no such limit). `files.delete` (`true`/`false`, off by default) lets titles be deleted from disk. `ui.language` is the language of the web client's menus: `auto` (each browser's own; the default), `en` or `ru` |
+| `GET /settings`, `PUT /settings` | Settings (`server.name`, `tmdb.api_key` (write-only), `tmdb.language`, `ui.language`, `fetch.auto`, `fetch.media`, `fetch.keep_free_gb`, `files.delete`, `update.repo`, `update.auto_check`, `transcode.hwaccel`, `scan.interval_hours`, `webhooks`). Instead of any key, `GET` reports `tmdb.api_key_set` (one is saved) and `tmdb.builtin_key` (one came with this copy). `tmdb.language` is `auto` (each title in the language its file is named in; the default) or one language for everything, as a tag such as `ru` or `pt-BR`, stored in TMDB's form (`ru-RU`); `GET` adds `tmdb.languages`, the ones a client can offer by name. `fetch.auto` (`true`/`false`, off by default) has every film and show fetched without anyone asking. `fetch.media` is the list of media a fetch also gets, of `trailer`, `extras` and `theme` (empty by default). `fetch.keep_free_gb` is how many gigabytes a run over the library leaves free on the disk the server keeps its data on (5 by default; 0 for no such limit). `files.delete` (`true`/`false`, off by default) lets titles be deleted from disk. `ui.language` is the language of the web client's menus: `auto` (each browser's own; the default), `en` or `ru`. `outside.address` is the name or address apps are given for reaching home from outside (empty by default), `outside.port` the port forwarded to the server (the server's own by default), `outside.router` whether the home router is asked for its public address (`ask`, the default), also to forward the port (`map`), or left alone (`off`) |
 | `GET /plugins`, `PUT /plugins/{id}/enabled` | Installed plugins, recent runs; switch one on or off |
 | `GET /sessions` | Running conversions |
 | `GET /update`, `POST /update/check`, `POST /update/apply`, `POST /update/upload` | Update status, check GitHub, install the latest, install an uploaded bundle |

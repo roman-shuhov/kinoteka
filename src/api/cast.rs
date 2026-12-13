@@ -30,8 +30,20 @@ pub async fn list(State(app): State<AppState>) -> Json<Value> {
 }
 
 pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<PlayOn>) -> Result<Json<Value>> {
-    let by = who.user.as_ref().map(|u| u.name.clone());
-    Ok(Json(cast::play(&app, req, by).await?))
+    let by = who.user.as_ref().map(|u| u.name.clone()).or_else(|| who.device.as_ref().map(|d| d.name.clone()));
+    let file = req.file;
+    if who.device.is_some() && !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {
+        return Err(AppError::Forbidden("apps show films and videos; photos stay on the web client at home".into()));
+    }
+    let answer = cast::play(&app, req, by).await?;
+    if let Some(device) = &who.device {
+        let _ = blocking(|| -> Result<()> {
+            let c = app.db.get()?;
+            let item: Option<i64> = c.query_row("SELECT item_id FROM files WHERE id=?1", [file], |r| r.get(0)).ok();
+            crate::devices::log(&c, device.id, "television", item, Some(file), &who.seen)
+        });
+    }
+    Ok(Json(answer))
 }
 
 #[derive(Deserialize)]

@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -188,6 +188,34 @@ const SCHEMA_V6: &str = r#"
 CREATE INDEX items_tmdb ON items(tmdb_id) WHERE tmdb_id IS NOT NULL;
 "#;
 
+/// Version 7: phones and televisions paired at home, and what each of them played.
+const SCHEMA_V7: &str = r#"
+CREATE TABLE devices(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT '',     -- ios, android, tvos, roku… as the app says
+  token_hash TEXT NOT NULL UNIQUE,       -- SHA-256 of the device's token; the token itself is never stored
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,  -- the account it was paired under; NULL: the household's
+  outside INTEGER NOT NULL DEFAULT 0,    -- 1: may connect from outside the home network
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  address TEXT NOT NULL DEFAULT '',      -- where it was last seen from
+  outside_seen INTEGER                   -- when it last connected from outside
+);
+CREATE TABLE device_log(
+  id INTEGER PRIMARY KEY,
+  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  what TEXT NOT NULL,                    -- play | television
+  item_id INTEGER,
+  file_id INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  outside INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX device_log_device ON device_log(device_id, at);
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -284,6 +312,9 @@ impl Db {
                 }
                 if version < 6 {
                     tx.execute_batch(SCHEMA_V6)?;
+                }
+                if version < 7 {
+                    tx.execute_batch(SCHEMA_V7)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

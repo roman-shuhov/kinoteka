@@ -373,7 +373,7 @@ Two switches under **Settings → Access** decide what each side may do:
 
 | Switch | Choices |
 |---|---|
-| From outside the home network | **Refuse** (default): the connection gets a short page saying the library only opens at home, and nothing else — no web client, no API. **Sign in**: outside connections may use the library after signing in. There is no setting that lets the outside in without sign-in. |
+| From outside the home network | **Refuse** (default): the connection gets a short page saying the library only opens at home, and nothing else — no web client, no API. **Paired devices**: only phones and televisions paired at home come in, encrypted by the server itself (see below). **Sign in**: paired devices come in, and anyone else may use the library after signing in. There is no setting that lets the outside in without one or the other. |
 | On the home network | **Open** (default): no sign-in, everyone can watch and change everything. **Watch freely**: everyone can watch; changing the library, settings or accounts needs an admin sign-in. **Sign in**: everyone signs in. |
 
 Accounts are **admins** (everything) or **viewers** (browse and play; no settings, no editing, no fetching, no server paths, no folder browser). The first account you add is an admin. The server refuses changes that would lock you out, and `kinoteka user passwd` on the server itself always gets you back in.
@@ -390,14 +390,25 @@ A media server that trusts local addresses is only as good as its idea of "local
 
 Settings → Access shows the address you are connected from, which side it was sorted to, and the ranges, gateway and proxies the server is working with.
 
-### Reaching it from outside
+### Phones and televisions, at home and away
 
-Kinoteka speaks plain HTTP and leaves encryption to something made for it. Either
+Kinoteka's apps **pair by themselves** the first time they open on the home network: the app gets a token of its own and, at the same time, learns how to reach home from outside and the fingerprint of the server's own certificate. Nobody types anything.
+
+- **Apps only watch.** Whatever account they were paired under, they never manage the server, and they are never shown a library of photos: photos stay on the web client at home.
+- **Away from home, only paired apps the owner allowed.** The first app paired may go out at once (it is the owner's); every other one waits under **Settings → Phones and other devices** for one tap. The same list shows each app, its owner, where it was last seen from (home or outside), and what it watched; an app can be renamed, kept home, or unpaired, which cuts it off at once.
+- **Encrypted, with nobody in between.** The server answers TLS on the same port as plain HTTP, with a certificate it made for itself the first time it started (in the data folder, `tls/`). No certificate authority is asked and nothing on the internet is contacted: an app trusts exactly the certificate it saw at home. A paired app is refused over plain HTTP from outside.
+- **Where home is.** Under **Settings → Access → Reaching home from outside**, the server asks the home router for its public address with NAT-PMP (UniFi, OpenWrt, pfSense and most routers answer it when UPnP is on) and, if you choose, asks it to forward the port too; or you type a name that follows the home's address, such as a dynamic-DNS name the router keeps up to date. Apps pick up a changed address the next time they are home.
+
+So for apps away from home: set **From outside the home network** to **Paired devices**, and forward the server's port on the router (or let the server ask the router to).
+
+### Reaching it from a browser outside
+
+For a browser, Kinoteka's own certificate is a stranger, so either
 
 - **use a VPN** into the home network (WireGuard, Tailscale): nothing is exposed and the access switches can stay as they are — add the VPN's range to `--home-nets` if its clients should count as home, or
 - **put a reverse proxy with HTTPS in front** (Caddy, nginx, Traefik), list it in `--trusted-proxies`, switch outside access to **Sign in**, and consider **Watch freely** for the home network so that only admins can add accounts.
 
-Opening the port to the internet without HTTPS sends passwords and video in the clear; the sign-in form says so when it happens.
+Signing in from outside over plain HTTP sends the password in the clear; the sign-in form says so when it happens.
 
 Limits worth knowing:
 

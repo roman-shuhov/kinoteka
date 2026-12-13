@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -58,8 +58,24 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
     Ok(serve_path(path, mime, req, "private, no-cache").await)
 }
 
-pub async fn playback(State(app): State<AppState>, Path(id): Path<i64>, Json(req): Json<PlayRequest>) -> Result<Json<Value>> {
+pub async fn playback(
+    State(app): State<AppState>,
+    Extension(who): Extension<crate::auth::Who>,
+    Path(id): Path<i64>,
+    Json(req): Json<PlayRequest>,
+) -> Result<Json<Value>> {
     let file = load_file(&app, id)?;
+    if let Some(device) = &who.device {
+        // The owner sees which device watched what. Asking again to change sound or quality is no new film.
+        let (item, seen) = (file.item_id, &who.seen);
+        let _ = blocking(|| -> Result<()> {
+            let c = app.db.get()?;
+            if !crate::devices::started_lately(&c, device.id, item) {
+                crate::devices::log(&c, device.id, "play", Some(item), Some(file.id), seen)?;
+            }
+            Ok(())
+        });
+    }
     let Some(probe) = file.probe.clone() else {
         return Err(AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"));
     };

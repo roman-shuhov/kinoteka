@@ -1,7 +1,9 @@
 //! Accounts, sign-in sessions and the two access switches.
 //!
 //! * `access.outside`: `off` (connections from outside the home network are
-//!   refused) or `signin` (they must sign in). There is no "open" choice.
+//!   refused), `devices` (only phones and televisions paired at home and
+//!   allowed out, over TLS: see `devices`) or `signin` (those devices, and
+//!   anyone who signs in). There is no "open" choice.
 //! * `access.home`: `open` (anyone at home can do everything, no sign-in),
 //!   `watch` (anyone at home can watch; managing needs an admin sign-in) or
 //!   `signin` (everybody signs in).
@@ -56,6 +58,8 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outside {
     Off,
+    /// Paired devices only.
+    Devices,
     SignIn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +79,7 @@ impl Modes {
     pub fn outside_str(&self) -> &'static str {
         match self.outside {
             Outside::Off => "off",
+            Outside::Devices => "devices",
             Outside::SignIn => "signin",
         }
     }
@@ -90,6 +95,7 @@ impl Modes {
     pub fn load(db: &Db) -> Modes {
         let outside = match db.setting("access.outside").as_deref() {
             Some("signin") => Outside::SignIn,
+            Some("devices") => Outside::Devices,
             _ => Outside::Off,
         };
         let home = match db.setting("access.home").as_deref() {
@@ -102,6 +108,7 @@ impl Modes {
     pub fn parse_outside(s: &str) -> Option<Outside> {
         match s {
             "off" => Some(Outside::Off),
+            "devices" => Some(Outside::Devices),
             "signin" => Some(Outside::SignIn),
             _ => None,
         }
@@ -132,6 +139,8 @@ pub struct Who {
     pub session: Option<i64>,
     /// What this request may do; `None` means it must sign in first.
     pub role: Option<Role>,
+    /// The paired app this request comes from, if it is one. Apps only watch, and never see photos.
+    pub device: Option<crate::devices::Device>,
 }
 
 impl Who {

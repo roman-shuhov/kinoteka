@@ -37,7 +37,10 @@ fn library_json(conn: &rusqlite::Connection, statuses: &[crate::scan::ScanStatus
 
 pub async fn list(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
     let statuses = app.scanner.status();
-    let libs = blocking(|| -> Result<_> { Ok(library_json(&*app.db.get()?, &statuses)?) })?;
+    let mut libs = blocking(|| -> Result<_> { Ok(library_json(&*app.db.get()?, &statuses)?) })?;
+    if who.device.is_some() {
+        libs.retain(|l| l["kind"] != "photos"); // photos stay on the web client at home
+    }
     let mut out = json!({ "libraries": libs });
     if !who.is_admin() {
         super::redact(&mut out); // folders on the server are the admin's business
@@ -210,12 +213,18 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
     let statuses = app.scanner.status();
     let mut out = blocking(|| -> Result<Value> {
         let c = app.db.get()?;
-        let libraries = library_json(&c, &statuses)?;
-        let resume = select_items(
+        let mut libraries = library_json(&c, &statuses)?;
+        let mut resume = select_items(
             &c,
             "WHERE p.played=0 AND p.position > 20 AND i.kind IN ('movie','episode','video') ORDER BY p.updated_at DESC LIMIT 20",
             &[],
         )?;
+        if who.device.is_some() {
+            // Photos stay on the web client at home: an app is not shown a library of them, nor a video in one.
+            let photos: Vec<i64> = libraries.iter().filter(|l| l["kind"] == "photos").filter_map(|l| l["id"].as_i64()).collect();
+            libraries.retain(|l| l["kind"] != "photos");
+            resume.retain(|i| !photos.contains(&i.library_id));
+        }
         let mut rows = Vec::new();
         let movies_tail = format!(
             "WHERE i.library_id=? AND i.kind='movie' AND {} AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",

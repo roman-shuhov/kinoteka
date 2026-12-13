@@ -33,6 +33,8 @@ pub async fn me(State(app): State<AppState>, Extension(who): Extension<Who>) -> 
         "address": who.seen.ip.to_string(),
         "user": who.user,
         "role": who.role,
+        // A paired app: which device the server takes it for.
+        "device": who.device.as_ref().map(|d| json!({ "id": d.id, "name": d.name, "outside": d.outside })),
         "sign_in_required": who.role.is_none(),
         "can_sign_in": users > 0,
         // At home in "watch" mode an admin can still sign in to manage.
@@ -190,6 +192,8 @@ pub async fn access_get(State(app): State<AppState>, Extension(who): Extension<W
         "gateways": local.gateways.iter().map(|g| g.to_string()).collect::<Vec<_>>(),
         "trusted_proxies": app.access.policy.trusted_proxies.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
         "listening_on": app.cfg.bind.to_string(),
+        // How apps reach the server from outside: the addresses they are given, the port, the certificate they trust.
+        "from_outside": app.outside.status(&app),
         "min_password": auth::MIN_PASSWORD,
     })))
 }
@@ -203,7 +207,7 @@ pub struct AccessBody {
 pub async fn access_put(State(app): State<AppState>, Extension(who): Extension<Who>, Json(b): Json<AccessBody>) -> Result<Json<Value>> {
     let mut modes = app.auth.modes();
     if let Some(o) = &b.outside {
-        modes.outside = Modes::parse_outside(o).ok_or_else(|| AppError::bad("outside is \"off\" or \"signin\""))?;
+        modes.outside = Modes::parse_outside(o).ok_or_else(|| AppError::bad("outside is \"off\", \"devices\" or \"signin\""))?;
     }
     if let Some(h) = &b.home {
         modes.home = Modes::parse_home(h).ok_or_else(|| AppError::bad("home is \"open\", \"watch\" or \"signin\""))?;

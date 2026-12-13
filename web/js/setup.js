@@ -147,7 +147,7 @@ export async function setupWizard({ onDone }) {
       h('div', { class: 'field' }, h('span', {}, t('On the home network')),
         choice(t('On the home network'), [['open', t('Open')], ['watch', t('Watch freely')], ['signin', t('Sign in')]], access, 'home', () => sync()), homeHint),
       h('div', { class: 'field' }, h('span', {}, t('From outside the home network')),
-        choice(t('From outside the home network'), [['off', t('Refuse')], ['signin', t('Sign in')]], access, 'outside', () => sync()), outsideHint));
+        choice(t('From outside the home network'), [['off', t('Refuse')], ['devices', t('Paired devices')], ['signin', t('Sign in')]], access, 'outside', () => sync()), outsideHint));
     const locked = h('p', { class: 'aside', style: { margin: '-.3rem 0 1rem' } }, t('Fill in a name and a password to change these.'));
     function sync() {
       const ready = has || (access.name.trim() && access.password.length >= d.access.min_password);
@@ -155,7 +155,7 @@ export async function setupWizard({ onDone }) {
       locked.hidden = !!ready;
       homeHint.textContent = HOME_TEXT[access.home];
       outsideHint.textContent = access.outside === 'signin'
-        ? t`${OUTSIDE_TEXT.signin} Put HTTPS or a VPN in front of the server first; on its own it speaks plain HTTP.` : OUTSIDE_TEXT.off;
+        ? t`${OUTSIDE_TEXT.signin} A browser that signs in from outside talks plain HTTP: put HTTPS or a VPN in front of the server for that.` : OUTSIDE_TEXT[access.outside];
     }
     sync();
     const next = h('button', { class: 'btn primary', type: 'button', onclick: () => run(next, async () => {

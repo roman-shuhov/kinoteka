@@ -584,6 +584,72 @@ def main():
         check("apps sign in for a token instead of a cookie", len(tok.get("token", "")) == 43 and call("GET", "/settings", headers=owner).get("http_error") is None, str(tok)[:120])
         check("an admin from outside sees paths again", "path" in call("GET", f"/items/{matrix['id']}", headers=owner))
 
+        print("Paired devices")
+        # An app pairs at home and gets a token of its own; from outside it comes in over the server's own TLS, whose
+        # certificate it learnt at home. Outside connections look outside here because of the proxy header.
+        import hashlib, ssl
+        unverified = ssl.create_default_context()
+        unverified.check_hostname, unverified.verify_mode = False, ssl.CERT_NONE
+
+        def over_tls(method, path, body=None, headers=None):
+            data_bytes = json.dumps(body).encode() if body is not None else None
+            h = {"Content-Type": "application/json"} if body is not None else {}
+            h.update(headers or {})
+            req = urllib.request.Request(f"https://127.0.0.1:{port}/api/v1" + path, data=data_bytes, headers=h, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=60, context=unverified) as r:
+                    return json.loads(r.read() or b"null")
+            except urllib.error.HTTPError as e:
+                payload = e.read()
+                return {"http_error": e.code, "body": payload.decode(errors="replace")}
+
+        paired = call("POST", "/devices", {"name": "Smoke iPhone", "platform": "ios"})
+        token = paired.get("token", "")
+        with socket.create_connection(("127.0.0.1", port)) as raw_socket:
+            with unverified.wrap_socket(raw_socket) as tls_socket:
+                presented = hashlib.sha256(tls_socket.getpeercert(binary_form=True)).hexdigest()
+        check("an app pairs at home: a token, and the certificate it will trust outside",
+              token.startswith("kd_") and paired.get("device", {}).get("outside") is True
+              and paired.get("outside", {}).get("certificate") == presented and paired["outside"].get("port") == port
+              and paired.get("server", {}).get("name"), str(paired)[:300])
+        phone = {"Authorization": "Bearer " + token}
+        who = call("GET", "/auth/me", headers=phone)
+        check("at home the server knows the app as that device, which only watches",
+              who.get("device", {}).get("name") == "Smoke iPhone" and who.get("role") == "viewer", str(who)[:200])
+        check("an app manages nothing", [call(m, q, headers=phone).get("http_error") for m, q in [("GET", "/settings"), ("GET", "/devices")]] == [403, 403])
+        check("an app is not given the photos",
+              all(l["kind"] != "photos" for l in call("GET", "/libraries", headers=phone).get("libraries", []))
+              and call("GET", "/items?kind=photo,video&library=3", headers=phone).get("total") == 0
+              and call("GET", f"/items/{photos[0]['id']}", headers=phone).get("http_error") == 403
+              and call("GET", f"/items/{clip['id']}/thumb", headers=phone).get("http_error") == 403
+              and call("GET", "/items/" + str(photos[0]["id"]) + "/photo", headers=phone).get("http_error") == 403)
+        away = {**outside, **phone}
+        plain = call("GET", "/home", headers=away)
+        check("from outside, a device over plain HTTP is turned away", plain.get("http_error") == 403 and "https" in plain.get("body", ""), str(plain)[:200])
+        tls_home = over_tls("GET", "/home", headers=away)
+        check("from outside, a device over the server's TLS watches", "rows" in tls_home, str(tls_home)[:200])
+        check("pairing happens at home only", over_tls("POST", "/devices", {"name": "x"}, headers=owner).get("http_error") == 403)
+        second = call("POST", "/devices", {"name": "", "platform": "roku"})
+        roku = {**outside, "Authorization": "Bearer " + second.get("token", "")}
+        refused = over_tls("GET", "/home", headers=roku)
+        check("the next device waits for the owner to allow it out", second.get("device", {}).get("outside") is False
+              and second["device"].get("name") == "Roku" and refused.get("http_error") == 403 and '"device":true' in refused.get("body", ""), str(refused)[:200])
+        call("PUT", f"/devices/{second['device']['id']}", {"outside": True, "name": "Living room"}, headers=owner)
+        check("once allowed, it watches from outside", "rows" in over_tls("GET", "/home", headers=roku))
+        started = over_tls("POST", f"/files/{mfile['id']}/playback", {"caps": {"containers": ["mp4", "mkv"], "video": ["h264", "hevc"], "audio": ["aac"]}}, headers=roku)
+        listed = call("GET", "/devices", headers=owner).get("devices", [])
+        living = [d for d in listed if d["name"] == "Living room"]
+        check("the owner sees each device, where it was and what it watched",
+              len(listed) == 2 and living and living[0]["recent"][0]["title"] == "The Matrix" and living[0]["recent"][0]["outside"] is True
+              and living[0].get("outside_seen") and started.get("method"), str(listed)[:300])
+        call("PUT", "/access", {"outside": "devices"})
+        st, _, body = call("POST", "/auth/login", {"name": "guest", "password": "watching films only"}, headers=outside, raw=True)
+        check("devices-only: signing in from outside is refused, paired devices still come in",
+              st == 403 and "rows" in over_tls("GET", "/home", headers=roku), f"{st} {body[:120]}")
+        call("PUT", "/access", {"outside": "signin"})
+        call("DELETE", f"/devices/{second['device']['id']}", headers=owner)
+        check("an unpaired device is cut off at once", over_tls("GET", "/home", headers=roku).get("http_error") == 401)
+
         call("PUT", "/access", {"home": "watch"})
         who = get("/auth/me")
         check("watch mode: home connections watch without sign-in", who["role"] == "viewer" and get("/home").get("http_error") is None, str(who)[:160])
@@ -751,8 +817,9 @@ def main():
             if all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
                 break
             time.sleep(0.2)
-        for _ in range(60):
-            if os.path.exists(probe2):
+        # The plugin opens its file before its request is answered: wait for the answer in it.
+        for _ in range(150):
+            if os.path.exists(probe2) and open(probe2).read().strip():
                 break
             time.sleep(0.1)
         check("plugins still reach the API when this machine's own address is a trusted proxy",

@@ -266,6 +266,9 @@ pub struct ItemQuery {
     pub group: Option<String>,
     /// `true` lists the second copies of a film as well; they are left out otherwise.
     pub copies: Option<bool>,
+    /// For an app: nothing from a library of photos. Set by the server, never by the query string.
+    #[serde(skip)]
+    pub media_only: bool,
 }
 
 #[derive(Serialize)]
@@ -281,6 +284,9 @@ pub struct ItemPage {
 pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
     let mut wh: Vec<String> = Vec::new();
     let mut args: Vec<Value> = Vec::new();
+    if q.media_only {
+        wh.push("i.library_id NOT IN (SELECT id FROM libraries WHERE kind='photos')".into());
+    }
     if let Some(v) = q.library {
         wh.push("i.library_id=?".into());
         args.push(v.into());

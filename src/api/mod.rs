@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod cast;
+pub mod devices;
 pub mod disk;
 pub mod fetch;
 pub mod items;
@@ -53,6 +54,14 @@ pub struct App {
     pub cast: Arc<crate::cast::Cast>,
     /// Accounts, sessions and the access switches.
     pub auth: Auth,
+    /// Phones and televisions paired at home.
+    pub devices: crate::devices::Devices,
+    /// The server's own certificate, for connections from outside.
+    pub tls: Arc<crate::tls::Tls>,
+    /// Where apps find the server from outside, as the router tells it.
+    pub outside: crate::outside::Outside,
+    /// Signalled when the owner changes how the server is reached from outside, so the router is asked again.
+    pub outside_changed: tokio::sync::Notify,
     /// Signalled when the process should restart itself (after an update).
     pub restart: tokio::sync::Notify,
     pub started_at: i64,
@@ -182,7 +191,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         {
             Need::Viewer
         }
-        "/cast" | "/connect" | "/connect/qr.svg" if read => Need::Viewer,
+        "/cast" | "/connect" | "/connect/qr.svg" | "/devices/self" if read => Need::Viewer,
+        // Pairing is for whoever may watch at home; the handler refuses it from outside.
+        "/devices" if *method == Method::POST => Need::Viewer,
         "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" | "/cast/play" | "/cast/control" if *method == Method::POST => {
             Need::Viewer
         }
@@ -215,12 +226,38 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The answer to a connection from outside while outside access is off.
-fn refusal(seen: &Seen, is_api: bool) -> Response {
+/// How a connection reached the server: over its own TLS, or plain. Set for each connection by the listener.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Transport {
+    pub tls: bool,
+}
+
+/// Why a connection from outside is turned away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// Outside access is off.
+    Off,
+    /// Only paired devices may come in from outside, and this is none.
+    DevicesOnly,
+    /// A paired device its owner has not allowed out (yet).
+    DeviceNotAllowed,
+    /// A paired device over plain HTTP: from outside, only the server's TLS.
+    Plain,
+}
+
+/// The answer to a connection from outside that is not let in.
+fn refusal(seen: &Seen, is_api: bool, refused: Refused) -> Response {
     let why = seen.reason.explain();
     if is_api {
-        let body =
-            json!({ "error": "this server only answers on its home network", "refused": true, "address": seen.ip.to_string(), "why": why });
+        let error = match refused {
+            Refused::Off => "this server only answers on its home network",
+            Refused::DevicesOnly => "from outside the home network, this server only lets in phones and televisions paired at home",
+            Refused::DeviceNotAllowed => {
+                "this device may not connect from outside the home network yet: the owner can allow it under Settings → Phones and other devices"
+            }
+            Refused::Plain => "from outside the home network, connect over https",
+        };
+        let body = json!({ "error": error, "refused": true, "address": seen.ip.to_string(), "why": why, "device": matches!(refused, Refused::DeviceNotAllowed) });
         return (StatusCode::FORBIDDEN, Json(body)).into_response();
     }
     let page = format!(
@@ -281,14 +318,28 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         seen.home = true;
         seen.reason = Reason::HomeRange;
     }
+    if req.extensions().get::<Transport>().is_some_and(|t| t.tls) {
+        seen.https = true;
+    }
     let modes = app.auth.modes();
-    if !seen.home && modes.outside == Outside::Off {
-        if app.access.note_refusal(seen.ip) {
-            tracing::info!("refused a connection from {} — outside access is off ({:?})", seen.ip, seen.reason);
+    // A paired app's token is what lets a device in from outside, so it is looked at before anything is refused.
+    let device = if plugin { None } else { token.as_deref().and_then(|t| app.devices.resolve(t, &seen)) };
+    if !seen.home {
+        let refused = match (modes.outside, &device) {
+            (Outside::Off, _) => Some(Refused::Off),
+            (_, Some(d)) if !d.outside => Some(Refused::DeviceNotAllowed),
+            (_, Some(_)) if !seen.https => Some(Refused::Plain),
+            (Outside::Devices, None) => Some(Refused::DevicesOnly),
+            _ => None,
+        };
+        if let Some(refused) = refused {
+            if app.access.note_refusal(seen.ip) {
+                tracing::info!("refused a connection from {} ({:?}; {:?})", seen.ip, refused, seen.reason);
+            }
+            let mut res = refusal(&seen, is_api, refused);
+            harden(&mut res);
+            return res;
         }
-        let mut res = refusal(&seen, is_api);
-        harden(&mut res);
-        return res;
     }
 
     // Requests that change state must come from our own pages (or from a
@@ -305,12 +356,18 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         }
     }
 
-    let (user, session) = match token.filter(|_| !plugin).and_then(|t| app.auth.session(&t, &seen)) {
-        Some((user, session)) => (Some(user), Some(session)),
-        None => (None, None),
+    let (user, session) = match (&device, token.filter(|_| !plugin)) {
+        (Some(d), _) => (d.user.clone(), None),
+        (None, Some(t)) => match app.auth.session(&t, &seen) {
+            Some((user, session)) => (Some(user), Some(session)),
+            None => (None, None),
+        },
+        (None, None) => (None, None),
     };
     let role = match (&user, seen.home, modes.home) {
         _ if plugin => Some(Role::Admin),
+        // An app only ever watches, whoever paired it.
+        _ if device.is_some() => Some(Role::Viewer),
         (Some(u), _, _) => Some(u.role),
         (None, true, Home::Open) => Some(Role::Admin),
         (None, true, Home::Watch) => Some(Role::Viewer),
@@ -325,6 +382,13 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         }
         _ => None,
     };
+    let denied = denied.or_else(|| {
+        let p = pattern.as_deref()?;
+        device
+            .as_ref()
+            .filter(|_| !media_only_allows(&app, p, &path))
+            .map(|_| (StatusCode::FORBIDDEN, json!({ "error": "apps show films and videos; photos stay on the web client at home" })))
+    });
     if let Some((status, body)) = denied {
         let mut res = (status, Json(body)).into_response();
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -332,7 +396,7 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         return res;
     }
     let admin = role == Some(Role::Admin);
-    req.extensions_mut().insert(Who { seen, user, session, role });
+    req.extensions_mut().insert(Who { seen, user, session, role, device });
     let mut res = next.run(req).await;
     if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin {
         // What went wrong inside the server (paths, SQL) is for admins and the log.
@@ -341,6 +405,24 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
     }
     harden(&mut res);
     res
+}
+
+/// Whether an app may make this request: nothing of a library of photos.
+fn media_only_allows(app: &App, pattern: &str, path: &str) -> bool {
+    let id = || path.split('/').nth(4).and_then(|s| s.parse::<i64>().ok());
+    let check =
+        |f: fn(&rusqlite::Connection, i64) -> bool| id().is_some_and(|id| blocking(|| app.db.get().map(|c| f(&c, id)).unwrap_or(false)));
+    match pattern {
+        "/api/v1/items/{id}/photo" => false,
+        "/api/v1/items/{id}" | "/api/v1/items/{id}/thumb" | "/api/v1/items/{id}/progress" | "/api/v1/items/{id}/played" => {
+            check(crate::devices::item_is_media)
+        }
+        "/api/v1/files/{id}/stream"
+        | "/api/v1/files/{id}/frame"
+        | "/api/v1/files/{id}/playback"
+        | "/api/v1/files/{id}/subtitles/{track}" => check(crate::devices::file_is_media),
+        _ => true,
+    }
 }
 
 /// Removes server file paths from a response meant for someone who only watches.
@@ -367,6 +449,10 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/sessions", get(auth::sessions))
         .route("/auth/sessions/{id}", delete(auth::session_revoke))
         .route("/access", get(auth::access_get).put(auth::access_put))
+        .route("/devices", get(devices::list).post(devices::pair))
+        .route("/devices/self", get(devices::this_one))
+        .route("/devices/{id}", put(devices::update).delete(devices::remove))
+        .route("/devices/{id}/log", get(devices::log))
         .route("/setup", get(system::setup_state))
         .route("/setup/finish", post(system::setup_finish))
         .route("/users", get(auth::users).post(auth::user_create))

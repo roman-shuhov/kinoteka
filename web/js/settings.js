@@ -144,7 +144,8 @@ export const HOME_TEXT = {
 };
 export const OUTSIDE_TEXT = {
   off: t('Connections from outside the home network are refused.'),
-  signin: t('Connections from outside the home network must sign in with one of the accounts below.'),
+  devices: t('Only phones and televisions paired at home come in from outside, encrypted by the server itself. Nobody can sign in from outside.'),
+  signin: t('Phones and televisions paired at home come in from outside; anyone else must sign in with one of the accounts below.'),
 };
 
 function accessSection(ctx, a, users, devices) {
@@ -183,7 +184,7 @@ function accessSection(ctx, a, users, devices) {
     notes.push(t('Anyone on the home network can still add accounts and change these switches. Choose “Watch freely” for the home network to require an admin sign-in for that.'));
   }
   if (a.outside === 'signin') {
-    notes.push(t('Kinoteka itself speaks plain HTTP. For use from outside, put HTTPS in front of it (a reverse proxy listed under trusted proxies) or reach the home network through a VPN; otherwise passwords and video travel unprotected.'));
+    notes.push(t('Paired apps connect encrypted on their own. A browser that signs in from outside talks plain HTTP, unless HTTPS is put in front of the server (a reverse proxy listed under trusted proxies) or the home network is reached through a VPN.'));
   }
 
   return h('section', {}, h('h2', {}, t('Access')),
@@ -195,8 +196,9 @@ function accessSection(ctx, a, users, devices) {
     /^(127\.|::1$)/.test(a.you.address) ? h('p', { class: 'note warn', style: { marginBottom: '1.1rem' } },
       t('That is the server’s own address. If you are not sitting at the server, a proxy or tunnel is passing connections on without marking them, and everyone who comes through it looks local. List it under trusted proxies, or set the home network to “Sign in”.')) : null,
     h('div', { class: 'field' }, h('span', {}, t('From outside the home network')),
-      choiceRow(t('From outside the home network'), [['off', t('Refuse')], ['signin', t('Sign in')]], a.outside, (v) => setMode({ outside: v })),
+      choiceRow(t('From outside the home network'), [['off', t('Refuse')], ['devices', t('Paired devices')], ['signin', t('Sign in')]], a.outside, (v) => setMode({ outside: v })),
       h('span', { class: 'hint' }, OUTSIDE_TEXT[a.outside])),
+    a.outside !== 'off' && a.from_outside ? reachSection(ctx, a.from_outside, a.listening_on) : null,
     h('div', { class: 'field' }, h('span', {}, t('On the home network')),
       choiceRow(t('On the home network'), [['open', t('Open')], ['watch', t('Watch freely')], ['signin', t('Sign in')]], a.home, (v) => setMode({ home: v })),
       h('span', { class: 'hint' }, HOME_TEXT[a.home])),
@@ -238,6 +240,39 @@ function accessSection(ctx, a, users, devices) {
           [t('Listening on'), a.listening_on]]
           .map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))),
       h('p', { class: 'hint', style: { marginTop: '.6rem' } }, t('These are start-up options (--home-nets, --trusted-proxies) and cannot be changed from the browser.'))));
+}
+
+/** How apps reach home from outside: the address they are given, the port, and what the router said. */
+function reachSection(ctx, r, listening) {
+  const save = (body) => run(null, async () => { await api.put('/settings', body); toast(t('Saved changes')); ctx.later(() => ctx.refresh(), 1500); });
+  const address = h('input', { type: 'text', value: (r.addresses && r.router && r.addresses[0] !== r.router.public) ? r.addresses[0] || '' : '',
+    placeholder: t('home.example.com'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const port = h('input', { type: 'number', min: '1', max: '65535', value: String(r.port), style: { maxWidth: '8rem' } });
+  const router = r.router || {};
+  const sentence = (s) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? '' : '.');
+  const said = router.choice === 'off' ? t('The router is not asked.')
+    : router.error ? sentence(tServer(router.error))
+    : router.public ? (router.mapped ? t`The router says the home’s address is ${router.public}, and forwards port ${router.mapped} to this server.`
+      : t`The router says the home’s address is ${router.public}.`)
+    : t('Asking the router…');
+  const own = listening.replace(/^0\.0\.0\.0:|^\[::\]:/, '');
+  return h('div', { class: 'reach' },
+    h('h3', {}, t('Reaching home from outside')),
+    h('p', { class: 'hint' }, t('Apps learn this while they are home and use it when they are not. Forward the port on the router to this server, or let the server ask the router to.')),
+    h('div', { class: 'field' }, h('span', {}, t('The router')),
+      choiceRow(t('The router'), [['ask', t('Ask for the address')], ['map', t('Also forward the port')], ['off', t('Leave it alone')]], router.choice || 'ask',
+        (v) => save({ 'outside.router': v })),
+      h('span', { class: `hint ${router.error ? 'warn' : ''}` }, said)),
+    h('form', { onsubmit: (e) => { e.preventDefault(); save({ 'outside.address': address.value.trim(), 'outside.port': port.value.trim() }); } },
+      h('div', { class: 'cols' },
+        field(t('Address from outside (optional)'), address, t('A name that follows the home’s address, such as one the router keeps up to date with dynamic DNS. Without one, apps use what the router says, and learn a new address the next time they are home.')),
+        field(t('Port from outside'), port, t`The port forwarded to this server (${own || listening}).`)),
+      h('button', { class: 'btn', type: 'submit' }, t('Save'))),
+    r.addresses && r.addresses.length
+      ? h('p', { class: 'status on' }, h('span', { class: 'dot' }), t`Apps are told: ${r.addresses.map((a) => `${a}:${r.port}`).join(', ')}.`)
+      : h('p', { class: 'status busy' }, h('span', { class: 'dot' }), t('Apps are not told any address yet: type one, or let the server ask the router.')),
+    h('p', { class: 'hint' }, t('The connection is encrypted with the server’s own certificate; apps trust exactly that one. Its fingerprint begins'), ' ',
+      h('code', {}, r.certificate.slice(0, 16).replace(/(.{4})/g, '$1 ').trim()), '.'));
 }
 
 /** For whoever is signed in: their password and their devices. */
@@ -482,16 +517,59 @@ function televisionsSection(ctx, cast) {
     h('form', { class: 'tv-add', onsubmit: add }, field(t('IP address'), address), field(t('Name (optional)'), name), h('button', { class: 'btn', type: 'submit' }, t('Add'))));
 }
 
-/** How a phone or a television app at home reaches the server: a QR code, the address, and the code an app takes. */
-function devicesSection(c) {
-  if (!c || !c.address) return null;
+const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku' };
+
+/** How a phone or a television app at home reaches the server: a QR code, the address, and the code an app takes;
+ *  then every app paired with it, with what each watched. */
+function devicesSection(ctx, c, paired, outsideMode) {
+  const row = (d) => {
+    const where = d.outside_seen && d.outside_seen >= d.last_seen - 60 ? t`from outside, ${d.address}` : d.address;
+    const owner = d.user ? d.user.name : t('the household');
+    const recent = (d.recent || []).map((r) => h('li', {}, h('span', { class: 'when' }, fmt.ago(r.at)), ' ',
+      r.what === 'television' ? t`${r.title} on a television` : r.title, r.outside ? h('span', { class: 'away' }, ` · ${t('away')}`) : null));
+    return h('li', { class: d.outside ? '' : 'pending' },
+      h('div', { class: 'main' }, h('b', {}, d.name),
+        h('span', {}, [PLATFORMS[d.platform] || d.platform, owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
+        recent.length ? h('details', { class: 'fine' }, h('summary', {}, tn(d.played, 'Watched {0} time', 'Watched {0} times')), h('ul', { class: 'watched' }, recent)) : null),
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.outside, 'aria-label': t`${d.name} may watch away from home`,
+        onchange: (e) => run(null, async () => {
+          await api.put(`/devices/${d.id}`, { outside: e.target.checked });
+          toast(e.target.checked ? t`${d.name} may watch away from home` : t`${d.name} watches at home only`);
+          ctx.refresh();
+        }) }), h('span', {}, t('Away from home'))),
+      h('button', { class: 'btn small', type: 'button', onclick: async () => {
+        const name = h('input', { type: 'text', value: d.name, maxlength: '60', required: true });
+        const value = await dialog(t('Rename device'), (close) => ({
+          body: h('form', { id: 'rename-device', onsubmit: (e) => { e.preventDefault(); close(name.value.trim()); } }, field(t('Name'), name)),
+          footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')),
+            h('button', { class: 'btn primary', type: 'submit', form: 'rename-device' }, t('Save'))],
+        }));
+        if (!value || value === d.name) return;
+        await run(null, async () => { await api.put(`/devices/${d.id}`, { name: value }); toast(t('Saved changes')); });
+        ctx.refresh();
+      } }, t('Rename')),
+      h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+        if (!await confirmDialog(t`Unpair ${d.name}?`, t('It stops working at once. Opening the app at home pairs it again.'), t('Unpair'), true)) return;
+        await run(null, async () => { await api.del(`/devices/${d.id}`); toast(t`Unpaired ${d.name}`); });
+        ctx.refresh();
+      } }, t('Unpair')));
+  };
+  const waiting = paired.filter((d) => !d.outside).length;
   return h('section', {}, h('h2', {}, t('Phones and other devices')),
-    h('p', { class: 'lede' }, t('Point a phone’s camera at the code to open Kinoteka there, or type the address.')),
-    h('div', { class: 'connect' },
-      h('img', { class: 'qr', src: '/api/v1/connect/qr.svg', alt: t('A QR code with this address'), width: '176', height: '176' }),
-      h('div', {}, h('p', { class: 'address' }, c.address),
-        c.code ? h('p', { class: 'hint' }, t('Kinoteka’s apps for televisions find this server on their own on this network. Where one does not, type this code into it:'), ' ',
-          h('b', { class: 'code' }, c.code)) : null)));
+    c && c.address ? [h('p', { class: 'lede' }, t('Point a phone’s camera at the code to open Kinoteka there, or type the address.')),
+      h('div', { class: 'connect' },
+        h('img', { class: 'qr', src: '/api/v1/connect/qr.svg', alt: t('A QR code with this address'), width: '176', height: '176' }),
+        h('div', {}, h('p', { class: 'address' }, c.address),
+          c.code ? h('p', { class: 'hint' }, t('Kinoteka’s apps for televisions find this server on their own on this network. Where one does not, type this code into it:'), ' ',
+            h('b', { class: 'code' }, c.code)) : null))] : null,
+    h('h3', {}, t('Paired apps')),
+    paired.length
+      ? [h('p', { class: 'hint' }, outsideMode === 'off'
+          ? t('Apps pair by themselves the first time they open at home. Outside access is off, so they watch at home only.')
+          : waiting ? tn(waiting, '{0} app waits for you to let it watch away from home.', '{0} apps wait for you to let them watch away from home.')
+          : t('Apps pair by themselves the first time they open at home. The first one may watch away from home at once; allow any other here.')),
+        h('ul', { class: 'list devices' }, paired.map(row))]
+      : h('p', { class: 'hint' }, t('No app has paired yet. An app pairs by itself the first time it opens on the home network.')));
 }
 
 function pluginsSection(ctx, data, info) {
@@ -601,9 +679,9 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
-    api.get('/connect').catch(() => null)]);
+    api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] }))]);
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
@@ -615,7 +693,7 @@ export async function settingsView(ctx) {
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
       televisionsSection(ctx, cast),
-      devicesSection(reach),
+      devicesSection(ctx, reach, paired.devices, access.outside),
       deviceSection(),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),

@@ -32,9 +32,9 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 - Container images for ARM (Raspberry Pi, ARM NAS boxes) beside the x86-64 one.
 - Packages (`.deb`, `.rpm`) around the systemd install.
-- Built-in HTTPS (your own certificate), so outside access needs no reverse proxy.
+- HTTPS a browser trusts as well (apps already have the server's own TLS), so signing in from a browser outside needs no reverse proxy.
 - Two-step sign-in (TOTP) for admin accounts.
 - Listening on IPv6 by default.
-- Russian (and other) translations of the web client.
+- More languages for the web client and the apps, beside English and Russian.
 - DLNA for televisions without a usable browser.
 - Windows and macOS builds.

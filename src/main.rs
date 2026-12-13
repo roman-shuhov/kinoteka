@@ -13,6 +13,7 @@ mod cast;
 mod config;
 mod datadir;
 mod db;
+mod devices;
 mod discover;
 mod error;
 mod images;
@@ -20,10 +21,12 @@ mod install;
 mod lang;
 mod media;
 mod model;
+mod outside;
 mod plugins;
 mod pull;
 mod scan;
 mod setup;
+mod tls;
 mod tmdb;
 mod update;
 mod util;
@@ -146,7 +149,8 @@ enum Command {
     Setup,
     /// Show or change who may connect
     Access {
-        /// Connections from outside the home network: `off` refuses them, `signin` makes them sign in
+        /// Connections from outside the home network: `off` refuses them, `devices` lets in only phones and televisions
+        /// paired at home, `signin` lets those in and makes everyone else sign in
         #[arg(long)]
         outside: Option<String>,
         /// The home network: `open` (no sign-in), `watch` (sign in only to manage) or `signin`
@@ -286,7 +290,7 @@ fn access_command(args: &ServeArgs, outside: Option<String>, home: Option<String
     let mut modes = auth::Modes::load(&db);
     let changed = outside.is_some() || home.is_some();
     if let Some(o) = outside {
-        modes.outside = auth::Modes::parse_outside(&o).context("--outside is `off` or `signin`")?;
+        modes.outside = auth::Modes::parse_outside(&o).context("--outside is `off`, `devices` or `signin`")?;
     }
     if let Some(h) = home {
         modes.home = auth::Modes::parse_home(&h).context("--home is `open`, `watch` or `signin`")?;
@@ -301,7 +305,8 @@ fn access_command(args: &ServeArgs, outside: Option<String>, home: Option<String
         "Outside connections: {}",
         match modes.outside {
             auth::Outside::Off => "refused",
-            auth::Outside::SignIn => "must sign in",
+            auth::Outside::Devices => "paired phones and televisions only",
+            auth::Outside::SignIn => "paired devices, or sign in",
         }
     );
     println!(
@@ -469,6 +474,10 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         access: access::Access::new(net_policy),
         cast: Arc::new(cast::Cast::default()),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
+        devices: devices::Devices::new(db.clone()),
+        tls: Arc::new(tls::Tls::load_or_create(&cfg.data_dir)?),
+        outside: outside::Outside::default(),
+        outside_changed: tokio::sync::Notify::new(),
         restart: tokio::sync::Notify::new(),
         started_at: util::now(),
         cfg: cfg.clone(),
@@ -556,11 +565,17 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         let (bind, lan) = (cfg.bind, setup::reachable_ip(cfg.bind));
         std::thread::spawn(move || discover::announce(&name, &id, bind, lan));
     }
+    // Apps away from home find the server where the router says, or where the owner typed.
+    outside::start(app.clone());
     {
         let modes = app.auth.modes();
         tracing::info!(
             "access: outside connections {}; home network {} ({})",
-            if modes.outside == auth::Outside::Off { "are refused" } else { "must sign in" },
+            match modes.outside {
+                auth::Outside::Off => "are refused",
+                auth::Outside::Devices => "come from paired devices only",
+                auth::Outside::SignIn => "come from paired devices or sign in",
+            },
             match modes.home {
                 auth::Home::Open => "is open, no sign-in",
                 auth::Home::Watch => "watches without sign-in",
@@ -589,13 +604,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     };
     let router = api::router(app.clone());
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(async {
-                let _ = stop_rx.await;
-            })
-            .await
-    });
+    let server = tokio::spawn(tls::serve(listener, router, app.tls.clone(), async {
+        let _ = stop_rx.await;
+    }));
     shutdown.await;
     let _ = stop_tx.send(());
     // Open video streams would keep a graceful shutdown waiting forever.
