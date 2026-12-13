@@ -341,6 +341,8 @@ impl AutoFetch {
             }
             errors_in_a_row = 0;
         }
+        // The sets their films are in, for the pages of the series: those fetched before sets were too.
+        crate::sets::catch_up(app);
         let kinds = crate::pull::media_setting(&app.db);
         if !kinds.is_empty() {
             self.media_pass(app, &kinds, scope.media)?;

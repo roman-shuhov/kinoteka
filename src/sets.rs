@@ -233,6 +233,41 @@ pub fn after_film(app: &AppState, set: i64, lang: &str) {
     });
 }
 
+/// Sets of which the library has two or more fetched films, not fetched yet in the language those films were fetched
+/// in: fetched now, one after another, with their themes where fetches get theme music. For a library fetched before
+/// sets were, and for sets a run left behind. Stops at the first set TMDB does not answer for.
+pub fn catch_up(app: &AppState) {
+    let wanted: Vec<(i64, String)> = match app.db.get().and_then(|c| {
+        let mut stmt = c.prepare(
+            "SELECT i.set_tmdb, i.meta_lang FROM items i
+             WHERE i.kind='movie' AND i.set_tmdb IS NOT NULL AND i.meta_lang IS NOT NULL AND i.hidden=0
+               AND NOT EXISTS (SELECT 1 FROM sets s WHERE s.tmdb_id=i.set_tmdb AND s.lang=i.meta_lang)
+             GROUP BY i.set_tmdb, i.meta_lang HAVING COUNT(*) >= 2",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    }) {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("could not list the sets of films to fetch: {e}");
+            return;
+        }
+    };
+    let downloader = crate::autofetch::downloader_there(app);
+    for (set, lang) in wanted {
+        if let Err(e) = fetch(app, set, &lang, false) {
+            tracing::warn!("could not fetch the set of films {set}: {}", e.message());
+            return;
+        }
+        if downloader {
+            let name = app.db.get().ok().and_then(|c| stored(&c, set, Some(&lang)).ok().flatten()).and_then(|s| s.name).unwrap_or_default();
+            if let Err(e) = theme(app, set, &name, false) {
+                tracing::warn!("could not look up the theme of the set of films {set}: {}", e.message());
+            }
+        }
+    }
+}
+
 /// A picture of a set to send: `poster` or `backdrop` (in the language asked for where there is one), or a film's
 /// poster (`part-<TMDB id>`).
 pub fn picture(cfg: &Config, conn: &Connection, set: i64, which: &str, lang: Option<&str>) -> Result<PathBuf> {

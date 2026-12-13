@@ -27,7 +27,7 @@ As installed, Kinoteka never contacts the internet on its own. These are the onl
 | Get the trailer, extras or theme music with every fetch | Off as installed. You tick them under **A fetch also gets** in Settings. Each fetch, of one title or of all, then looks them up and downloads them | The three rows below |
 | List a title's trailers and extras | You open **Pull extras and music** on its page | `api.themoviedb.org` |
 | Look up a title's theme music | Same | ThemerrDB on GitHub (`raw.githubusercontent.com`); if nothing is found there, its own site `themerr.lizardbyte.dev` |
-| The set a fetched film is in (its story, pictures and other films), and the set's theme music | With the fetch of a film TMDB keeps in a set, once a month at most; the theme only when a fetch also gets theme music. **Fetch again** on a series' page asks at once | `api.themoviedb.org`, `image.tmdb.org`; ThemerrDB as above |
+| The set a fetched film is in (its story, pictures and other films), and the set's theme music | With the fetch of a film TMDB keeps in a set, and in a run over the library for the sets of films fetched before; once a month at most for each set, and only for sets with two or more of your films in a run. The theme only when a fetch also gets theme music. **Fetch again** on a series' page asks at once | `api.themoviedb.org`, `image.tmdb.org`; ThemerrDB as above |
 | Download what you ticked | You press **Pull selected** | YouTube or Vimeo, through `yt-dlp` |
 | Updates | You press **Check now** / **Install**, or enable the daily check | `api.github.com` and the release download |
 
