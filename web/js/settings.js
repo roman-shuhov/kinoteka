@@ -482,6 +482,18 @@ function televisionsSection(ctx, cast) {
     h('form', { class: 'tv-add', onsubmit: add }, field(t('IP address'), address), field(t('Name (optional)'), name), h('button', { class: 'btn', type: 'submit' }, t('Add'))));
 }
 
+/** How a phone or a television app at home reaches the server: a QR code, the address, and the code an app takes. */
+function devicesSection(c) {
+  if (!c || !c.address) return null;
+  return h('section', {}, h('h2', {}, t('Phones and other devices')),
+    h('p', { class: 'lede' }, t('Point a phone’s camera at the code to open Kinoteka there, or type the address.')),
+    h('div', { class: 'connect' },
+      h('img', { class: 'qr', src: '/api/v1/connect/qr.svg', alt: t('A QR code with this address'), width: '176', height: '176' }),
+      h('div', {}, h('p', { class: 'address' }, c.address),
+        c.code ? h('p', { class: 'hint' }, t('Kinoteka’s apps for televisions find this server on their own on this network. Where one does not, type this code into it:'), ' ',
+          h('b', { class: 'code' }, c.code)) : null)));
+}
+
 function pluginsSection(ctx, data, info) {
   const runsOf = (id) => data.runs.filter((r) => r.plugin === id);
   return h('section', {}, h('h2', {}, t('Plugins')),
@@ -589,8 +601,9 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
-    api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null }))]);
+  const [libs, settings, info, plugins, access, users, devices, cast, reach] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+    api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
+    api.get('/connect').catch(() => null)]);
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
@@ -602,6 +615,7 @@ export async function settingsView(ctx) {
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
       televisionsSection(ctx, cast),
+      devicesSection(reach),
       deviceSection(),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),

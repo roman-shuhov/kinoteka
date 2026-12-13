@@ -193,9 +193,9 @@ impl Cast {
                     *me.search.lock().unwrap() = Search::Failed(why);
                 }
             };
-            let daemon = match mdns_sd::ServiceDaemon::new() {
+            let daemon = match crate::discover::daemon() {
                 Ok(d) => d,
-                Err(e) => return fail(e.to_string()),
+                Err(why) => return fail(why),
             };
             let events = match daemon.browse(SERVICE) {
                 Ok(rx) => rx,
@@ -209,7 +209,7 @@ impl Cast {
                     _ => {}
                 }
             }
-            let _ = daemon.shutdown();
+            let _ = daemon.stop_browse(SERVICE);
         });
         if let Err(e) = started {
             *self.search.lock().unwrap() = Search::Failed(e.to_string());

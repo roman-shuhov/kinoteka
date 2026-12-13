@@ -6,7 +6,6 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 - **Android and Android TV** app (Kotlin, Media3/ExoPlayer) against the existing API: direct play of far more formats than a browser, surround passthrough.
 - **iOS and tvOS** app (SwiftUI, AVPlayer).
-- **Discovery** of the server on the local network (mDNS/DNS-SD), so apps need no address typed in. Where that finds nothing (another VLAN), a short code of lowercase letters that is the address itself, and a QR code, both shown in Settings.
 - Sign-in in the apps, with the bearer tokens the API already hands out.
 - Subtitle and audio renditions inside the HLS playlists, for the native players' own menus.
 

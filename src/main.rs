@@ -13,6 +13,7 @@ mod cast;
 mod config;
 mod datadir;
 mod db;
+mod discover;
 mod error;
 mod images;
 mod install;
@@ -548,6 +549,12 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     }
     if cfg.offline {
         tracing::info!("offline mode: fetching, pulling and update checks are disabled");
+    }
+    // Apps at home find the server by its announcement; one that listens only on this machine has nothing to announce.
+    if !cfg.bind.ip().is_loopback() {
+        let (name, id) = (app.db.setting_or("server.name", APP_NAME), app.db.setting("server.id").unwrap_or_default());
+        let (bind, lan) = (cfg.bind, setup::reachable_ip(cfg.bind));
+        std::thread::spawn(move || discover::announce(&name, &id, bind, lan));
     }
     {
         let modes = app.auth.modes();

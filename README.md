@@ -316,7 +316,7 @@ Ready-made examples are in [`examples/plugins`](examples/plugins): an event log,
 
 ## Apps
 
-The server is built API-first so that native apps are thin clients: [docs/API.md](docs/API.md) describes the endpoints and the playback handshake. Today the bundled web client covers phones (add it to the home screen), desktops and TV browsers — it is fully usable with a remote's arrow keys, and `?tv=1` switches to a larger layout. Native Android/Android TV and iOS/tvOS apps are on the [roadmap](ROADMAP.md).
+The server is built API-first so that native apps are thin clients: [docs/API.md](docs/API.md) describes the endpoints and the playback handshake. It announces itself on the home network (mDNS, `_kinoteka._tcp`), so an app at home finds it without being told; where an app is on another network, the few letters under *Settings → Phones and other devices* say where the server is (`xu` for 192.168.2.10), and the QR code there opens the web client on a phone. Today the bundled web client covers phones (add it to the home screen), desktops and TV browsers — it is fully usable with a remote's arrow keys, and `?tv=1` switches to a larger layout. Native Android/Android TV and iOS/tvOS apps are on the [roadmap](ROADMAP.md).
 
 ## Updates and releasing
 

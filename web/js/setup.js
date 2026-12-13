@@ -204,8 +204,9 @@ export async function setupWizard({ onDone }) {
       h('p', { class: 'lede' }, t('Kinoteka is reading your folders now. Titles appear as they are found; a large library takes a few minutes the first time.')),
       list,
       h('p', { class: 'lede', style: { margin: '1.4rem 0 .4rem' } }, t('On your other devices at home, open')),
-      h('p', { class: 'address' }, d.address),
-      h('p', { class: 'aside' }, t('On a phone, add it to the home screen from the browser’s menu and it opens like an app.'))),
+      h('div', { class: 'connect' }, h('img', { class: 'qr', src: '/api/v1/connect/qr.svg', alt: t('A QR code with this address'), width: '144', height: '144' }),
+        h('div', {}, h('p', { class: 'address' }, d.address),
+          h('p', { class: 'aside' }, t('On a phone, point the camera at the code to open it. Added to the home screen from the browser’s menu, it opens like an app.'))))),
     [h('button', { class: 'btn primary', type: 'button', onclick: () => { clearTimeout(timer); onDone(); } }, t('Open the library'))]);
     watch();
   }

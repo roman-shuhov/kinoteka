@@ -501,3 +501,7 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .001s !important; transition-duration: .001s !important; scroll-behavior: auto !important; }
 }
+.connect { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.6rem; }
+.connect .qr { border-radius: 12px; background: #f1e9d6; flex: none; }
+.settings .connect .address { font-size: 1.25rem; font-weight: 500; overflow-wrap: anywhere; }
+.connect .code { display: inline-block; margin-left: .2rem; font-size: 1.6rem; font-weight: 500; letter-spacing: .14em; color: var(--brass); }

@@ -8,6 +8,7 @@ use crate::error::{AppError, Result};
 use crate::plugins::Event;
 use crate::util::now;
 use axum::extract::{Multipart, Path, State};
+use axum::response::Response;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -213,6 +214,52 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
         app.autofetch.start(&app, crate::autofetch::Scope::default());
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Where another device at home reaches the server: the address this browser used when it is an address
+/// (else the server's main one), and the code a television app takes for it.
+fn reach(app: &AppState, headers: &axum::http::HeaderMap) -> (String, Option<String>) {
+    let port = app.cfg.bind.port();
+    let host = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let used = host
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .or_else(|| host.parse::<std::net::IpAddr>().ok().map(|ip| std::net::SocketAddr::new(ip, 80)));
+    let at = match used {
+        Some(addr) if !addr.ip().is_loopback() => addr,
+        _ => std::net::SocketAddr::new(crate::setup::reachable_ip(app.cfg.bind), port),
+    };
+    let url = match (used, host.is_empty()) {
+        // A name the browser knows the server by (nuc.home.arpa:8321) works for the others at home too.
+        (None, false) => format!("http://{host}/"),
+        _ => match at.ip() {
+            std::net::IpAddr::V6(ip) => format!("http://[{ip}]:{}/", at.port()),
+            ip => format!("http://{ip}:{}/", at.port()),
+        },
+    };
+    (url, crate::discover::code(at))
+}
+
+pub async fn connect(State(app): State<AppState>, headers: axum::http::HeaderMap) -> Json<Value> {
+    let (address, code) = reach(&app, &headers);
+    Json(json!({ "address": address, "code": code }))
+}
+
+/// The address as a QR code, for a phone's camera.
+pub async fn connect_qr(State(app): State<AppState>, headers: axum::http::HeaderMap) -> Result<Response> {
+    let (address, _) = reach(&app, &headers);
+    let qr = qrcode::QrCode::new(address.as_bytes()).map_err(|e| AppError::bad(e.to_string()))?;
+    let svg = qr
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(232, 232)
+        .dark_color(qrcode::render::svg::Color("#0b1612"))
+        .light_color(qrcode::render::svg::Color("#f1e9d6"))
+        .quiet_zone(true)
+        .build();
+    let mut res = Response::new(axum::body::Body::from(svg));
+    res.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("image/svg+xml"));
+    res.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
+    Ok(res)
 }
 
 pub async fn plugins(State(app): State<AppState>) -> Json<Value> {

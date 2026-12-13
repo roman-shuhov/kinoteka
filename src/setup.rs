@@ -280,11 +280,10 @@ pub fn default_roots() -> Vec<PathBuf> {
     ["/media", "/mnt", "/srv", "/home", "/volume1", "/share", "/storage"].iter().map(PathBuf::from).collect()
 }
 
-/// The address to type on another device at home. Finds this machine's main
-/// address by asking the system which one it would use to reach the outside;
-/// no packet is sent for that.
-pub fn reachable_url(bind: SocketAddr) -> String {
-    let ip = if bind.ip().is_unspecified() {
+/// The address other devices at home reach this machine at: the one it is bound to, or else its main
+/// address, which the system says by which one it would use to reach the outside (no packet is sent).
+pub fn reachable_ip(bind: SocketAddr) -> IpAddr {
+    if bind.ip().is_unspecified() {
         UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr()))
             .map(|a| a.ip())
@@ -293,8 +292,12 @@ pub fn reachable_url(bind: SocketAddr) -> String {
             .unwrap_or(IpAddr::from([127, 0, 0, 1]))
     } else {
         bind.ip()
-    };
-    match ip {
+    }
+}
+
+/// The address to type on another device at home.
+pub fn reachable_url(bind: SocketAddr) -> String {
+    match reachable_ip(bind) {
         IpAddr::V6(v6) => format!("http://[{v6}]:{}", bind.port()),
         IpAddr::V4(v4) => format!("http://{v4}:{}", bind.port()),
     }

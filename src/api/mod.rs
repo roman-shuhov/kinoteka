@@ -182,7 +182,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         {
             Need::Viewer
         }
-        "/cast" if read => Need::Viewer,
+        "/cast" | "/connect" | "/connect/qr.svg" if read => Need::Viewer,
         "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" | "/cast/play" | "/cast/control" if *method == Method::POST => {
             Need::Viewer
         }
@@ -415,6 +415,8 @@ pub fn router(state: AppState) -> Router {
         .route("/hls/{sid}/{file}", get(play::hls_file))
         .route("/hls/{sid}", delete(play::hls_close))
         .route("/sessions", get(play::sessions))
+        .route("/connect", get(system::connect))
+        .route("/connect/qr.svg", get(system::connect_qr))
         .route("/cast", get(cast::list))
         .route("/cast/play", post(cast::play_on))
         .route("/cast/control", post(cast::control))

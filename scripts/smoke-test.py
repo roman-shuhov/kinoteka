@@ -355,6 +355,13 @@ def main():
         counts = {l["kind"]: l["item_count"] for l in libs}
         check("every library was scanned", counts == {"movies": 5, "shows": 2, "photos": 9, "homevideos": 3}, str(counts))
         check("a server with a library no longer asks to be set up", get("/auth/me").get("setup_needed") is False)
+        at_home = {"Host": "192.168.2.10:8321"}
+        reach = call("GET", "/connect", headers=at_home)
+        st, hd, svg = call("GET", "/connect/qr.svg", headers=at_home, raw=True)
+        named = call("GET", "/connect", headers={"Host": "nuc.home.arpa:8321"})
+        check("other devices are told where the server is, with the code for a television app, and as a QR code",
+              reach == {"address": "http://192.168.2.10:8321/", "code": "xu"} and st == 200 and hd.get("Content-Type") == "image/svg+xml"
+              and b"<svg" in svg[:300] and named.get("address") == "http://nuc.home.arpa:8321/", str([reach, st, named]))
         said = call("PUT", "/settings", {"ui.language": "ru"})
         refused = call("PUT", "/settings", {"ui.language": "de"})
         told = get("/auth/me").get("ui_language")
