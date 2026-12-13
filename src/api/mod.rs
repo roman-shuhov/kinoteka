@@ -46,6 +46,8 @@ pub struct App {
     pub updater: Updater,
     /// Downloads of extras and theme music.
     pub pull: Arc<crate::pull::PullManager>,
+    /// Keeps the studios', directors' and kept searches' collections up to date.
+    pub smart: Arc<crate::smart::Smart>,
     /// Looking titles up on its own, when the owner has asked for that.
     pub autofetch: crate::autofetch::AutoFetch,
     /// Decides whether a connection comes from the home network.
@@ -181,6 +183,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/people/{id}/image"
         | "/collections"
         | "/collections/{id}"
+        | "/collections/{id}/art/{name}"
+        | "/collections/{id}/theme"
+        | "/search/suggest"
         | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
@@ -494,6 +499,11 @@ pub fn router(state: AppState) -> Router {
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))
         .route("/collections/{id}/items", post(items::collection_add))
         .route("/collections/{id}/items/{item}", delete(items::collection_remove))
+        .route("/collections/{id}/art/{name}", get(items::collection_art))
+        .route("/collections/{id}/theme", get(items::collection_theme))
+        .route("/collections/{id}/fetch", post(items::collection_fetch))
+        .route("/items/{id}/hide", post(items::hide).delete(items::unhide))
+        .route("/search/suggest", get(items::suggest))
         .route("/files/{id}/stream", get(play::stream))
         .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))

@@ -148,6 +148,15 @@ MORE_VIDEOS = {
     346364: [("itTrailerAA", "Trailer", "Trailer")],
 }
 THEMES = {603: "themeAAAAAA", 70160: "hg1ThemeAAA"}
+# The set of The Hunger Games has a theme of its own; TMDB lists two more films of it that the library lacks:
+# one that came out, and one still to come.
+HUNGER_SET = zlib.crc32(b"The Hunger Games Collection")
+SET_THEMES = {HUNGER_SET: "hgSetThemeA"}
+SET_MORE = {HUNGER_SET: [
+    {"id": 695721, "title": {"ru": "Голодные игры: Баллада о змеях и певчих птицах", "en": "The Hunger Games: The Ballad of Songbirds & Snakes"},
+     "date": "2023-11-15"},
+    {"id": 1290000, "title": {"ru": "Голодные игры: Рассвет жатвы", "en": "The Hunger Games: Sunrise on the Reaping"}, "date": "2099-11-20"},
+]}
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
 VIDEOS_RU = [
     {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
@@ -166,6 +175,16 @@ def tmdb_answer(path, query):
         return {"id": ident, title: t[lang]["title"], "original_" + title: t["original"], date: t["date"], "overview": t[lang]["overview"],
                 "vote_average": 7.6, "poster_path": f"/poster-{lang}.jpg"}
 
+    if parts[0] == "collection" and len(parts) == 2 and parts[1].isdigit():
+        ident = int(parts[1])
+        films = [(i, t) for (kind, i), t in CATALOG.items() if kind == "movie" and "collection" in t["en"] and zlib.crc32(t["en"]["collection"].encode()) == ident]
+        if not films:
+            return None
+        return {"id": ident, "name": films[0][1][lang]["collection"], "overview": "Панем и его игры." if lang == "ru" else "Panem and its games.",
+                "poster_path": f"/set-poster-{lang}.jpg", "backdrop_path": "/set-backdrop.jpg",
+                "parts": [brief("movie", i, t, lang) for i, t in films]
+                + [{"id": m["id"], "title": m["title"][lang], "original_title": m["title"]["en"], "release_date": m["date"], "overview": "",
+                    "vote_average": 0, "poster_path": "/part.jpg"} for m in SET_MORE.get(ident, [])]}
     if parts[0] == "search" and len(parts) == 2:
         # Like TMDB, it does not mind punctuation and finds every title that begins with the words asked for,
         # but it does not know that "2" and "II" are one number, or what a "02." in front of a name is.
@@ -233,6 +252,9 @@ class StandIn(http.server.BaseHTTPRequestHandler):
             body, code = VIDEOS, 200
         elif known is not None:
             body, code = known, 200
+        elif url.path.startswith("/themes/movie_collections/themoviedb/") and url.path[37:-5].isdigit() and int(url.path[37:-5]) in SET_THEMES:
+            ident = int(url.path[37:-5])
+            body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + SET_THEMES[ident]}, 200
         elif url.path.startswith("/themes/movies/themoviedb/") and url.path[26:-5].isdigit() and int(url.path[26:-5]) in THEMES:
             ident = int(url.path[26:-5])
             body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + THEMES[ident]}, 200
@@ -1262,6 +1284,51 @@ def main():
               and back == "Голодные игры: Сойка-пересмешница. Часть II" and series_cards() == [(series["id"], "Сойка", 5, "Голодные игры")]
               and not [p for p, _ in StandIn.asked if p.startswith("/3/")],
               str({k: f[k] for k in ("auto", "waiting", "other_language")}) + back + str(series_cards()) + str(StandIn.asked[:3]))
+        print("Search by field, hiding, kept searches and a series' own page (second server)")
+        found = lambda q: sorted(i["title"] for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100&q=" + urllib.parse.quote(q), headers=home)["items"])
+        by_field = (found('director:"Kelsey Mann" year:2015'), found("режиссёр: mann год:2013"), found("year:soon"), found("@genre фантастика"))
+        check("a search can ask one field, in English or Russian, and a field's value that means nothing finds nothing",
+              by_field[0] == ["Головоломка", "Голодные игры: Сойка-пересмешница. Часть II"] and by_field[1] == ["Голодные игры: И вспыхнет пламя"]
+              and by_field[2] == [] and len(by_field[3]) == 4, str(by_field))
+        fields = call("GET", "/search/suggest", headers=home).get("fields", [])
+        names = call("GET", "/search/suggest?field=director&kind=movie&q=kel", headers=home).get("values", [])
+        decades = [v["value"] for v in call("GET", "/search/suggest?field=" + urllib.parse.quote("год") + "&q=201", headers=home).get("values", [])]
+        check("the search box is told the fields there are, and the names and decades the library has as you type",
+              fields[:3] == ["director", "actor", "genre"] and names[:1] and names[0]["value"] == "Kelsey Mann" and names[0]["term"] == 'director:"Kelsey Mann"'
+              and names[0]["count"] >= 4 and decades == ["2010s"], str(fields) + str(names[:1]) + str(decades))
+        inside_out = [i["id"] for i in call("GET", f"/items?kind=movie&library={series_lib}&q=" + urllib.parse.quote("головоломка"), headers=home)["items"]]
+        hid = call("POST", f"/items/{inside_out[0]}/hide", headers=home) if inside_out else {}
+        gone = (found("головоломка"), [i["id"] for i in call("GET", f"/items?library={series_lib}&hidden=true", headers=home)["items"]],
+                "Головоломка" in [c["name"] for c in call("GET", "/collections", headers=home)["collections"]], call("GET", f"/items/{inside_out[0]}", headers=home).get("hidden"))
+        call("DELETE", f"/items/{inside_out[0]}/hide", headers=home)
+        check("a hidden film leaves the lists, the search and its collection, and is listed with the hidden ones; shown again it is back",
+              hid.get("hidden") is True and gone == ([], inside_out, False, True) and found("головоломка") == ["Головоломка"]
+              and "Головоломка" in [c["name"] for c in call("GET", "/collections", headers=home)["collections"]], str(hid) + str(gone))
+        kept = call("POST", "/collections", {"name": "Пятнадцатый год", "rule": {"q": "year:2015", "kind": "movie"}}, headers=home)
+        page = call("GET", f"/collections/{kept.get('id')}", headers=home)
+        check("a search can be kept as a collection, and holds what the search finds",
+              page.get("kind") == "custom" and (page.get("rule") or {}).get("q") == "year:2015"
+              and sorted(i["title"] for i in page.get("items", [])) == ["Головоломка", "Голодные игры: Сойка-пересмешница. Часть II"], str(page)[:300])
+        call("DELETE", f"/collections/{kept.get('id')}", headers=home)
+        r = call("POST", f"/collections/{series['id']}/fetch", headers=home)
+        page = {}
+        for _ in range(150):
+            page = call("GET", f"/collections/{series['id']}", headers=home)
+            if page.get("jobs") and all(j["state"] in ("done", "failed") for j in page["jobs"]) and page.get("theme"):
+                break
+            time.sleep(0.2)
+        parts = [(p["title"], p["item"] is not None, p["upcoming"]) for p in page.get("parts", [])]
+        check("a series' page tells the story of the whole set and lists every film of it, those the library lacks and those to come",
+              r.get("ok") is True and page.get("overview") == "Панем и его игры." and page.get("fetched") is True
+              and len(parts) == 6 and parts[4] == ("Голодные игры: Баллада о змеях и певчих птицах", False, False)
+              and parts[5] == ("Голодные игры: Рассвет жатвы", False, True) and sum(1 for p in parts if p[1]) == 4
+              and page["facts"]["missing"] == 1 and page["facts"]["upcoming"] == 1 and page["facts"]["count"] == 5, str(parts) + str(page.get("facts")))
+        pictures = [call("GET", u.replace("/api/v1", ""), headers=home, raw=True) for u in (page.get("poster"), page.get("backdrop"), page["parts"][4]["poster"])] if len(page.get("parts", [])) == 6 else []
+        theme = call("GET", page["theme"]["url"].replace("/api/v1", ""), headers=home, raw=True) if page.get("theme") else (0, {}, b"")
+        check("…with its own poster, backdrop and posters of the missing films, and a theme of its own to play",
+              [p[0] for p in pictures] == [200, 200, 200] and all(p[1]["Content-Type"].startswith("image/") for p in pictures)
+              and page.get("poster", "").endswith("/art/poster") and page["theme"]["own"] is True and theme[0] == 200
+              and theme[1]["Content-Type"] == "audio/mp4" and len(theme[2]) > 1000, str([p[0] for p in pictures]) + str(page.get("theme")) + str(theme[0]))
         print("Media for every film: what a fetch also gets (second server)")
         by_tmdb = {}
         for i in call("GET", f"/items?kind=movie&library={series_lib}&limit=100", headers=home)["items"]:

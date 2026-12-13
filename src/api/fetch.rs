@@ -561,6 +561,17 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
     let original = s(if movie { &d["original_title"] } else { &d["original_name"] }).filter(|o| Some(o) != title.as_ref());
     let date = s(if movie { &d["release_date"] } else { &d["first_air_date"] });
     let studio = s(if movie { &d["production_companies"][0]["name"] } else { &d["networks"][0]["name"] });
+    // Every studio, for a search by studio and the studios' collections: a show's networks first.
+    let companies: Vec<String> = {
+        let mut names: Vec<String> = Vec::new();
+        let lists = if movie { vec![&d["production_companies"]] } else { vec![&d["networks"], &d["production_companies"]] };
+        for c in lists.into_iter().filter_map(|l| l.as_array()).flatten() {
+            if let Some(name) = s(&c["name"]).filter(|n| !names.contains(n)) {
+                names.push(name);
+            }
+        }
+        names
+    };
     let rating = d["vote_average"].as_f64().filter(|r| *r > 0.0);
     let certification = if movie { movie_certification(&d) } else { tv_certification(&d) };
     let imdb = s(&d["imdb_id"]).or_else(|| s(&d["external_ids"]["imdb_id"]));
@@ -688,6 +699,12 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         set_genres(&tx, id, &genres)?;
         tx.execute("UPDATE items SET locks=json_set(locks, '$.genres', 'tmdb') WHERE id=?1", [id])?;
     }
+    if !companies.is_empty() && !manual_lock(&tx, id, "studio") {
+        tx.execute("DELETE FROM companies WHERE item_id=?1", [id])?;
+        for (n, name) in companies.iter().enumerate() {
+            tx.execute("INSERT OR IGNORE INTO companies(item_id, name, ord) VALUES(?1, ?2, ?3)", params![id, name, n as i64])?;
+        }
+    }
     let set_name = if movie { s(&d["belongs_to_collection"]["name"]) } else { None };
     keep_texts(
         &tx,
@@ -795,6 +812,11 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
             let _ = std::fs::remove_file(f);
         }
     }
+    // The set the film is in, for its collection's page; and the studios' and directors' collections.
+    if let Some(set) = d["belongs_to_collection"]["id"].as_i64().filter(|_| movie) {
+        crate::sets::after_film(app, set, &pick.tag);
+    }
+    app.smart.touch();
     Ok(json!({
         "ok": true,
         "title": title,

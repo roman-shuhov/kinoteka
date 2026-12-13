@@ -153,6 +153,11 @@ impl Tmdb {
         self.get(&format!("/{}/{id}/videos", kind.path()), &[("language", &self.lang), ("include_video_language", &langs)])
     }
 
+    /// A set of films (TMDB calls it a collection): its name, story, pictures and every film in it.
+    pub fn collection(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/collection/{id}"), &[("language", &self.lang)])
+    }
+
     pub fn season(&self, show: i64, season: i32) -> Result<Value> {
         self.get(&format!("/tv/{show}/season/{season}"), &[("language", &self.lang)])
     }

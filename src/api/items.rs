@@ -5,6 +5,7 @@ use super::{blocking, AppState};
 use crate::auth::Who;
 use crate::error::{AppError, Result};
 use crate::model::{self, ItemQuery};
+use crate::smart::Rule;
 use crate::util::{now, random_hex, search_key, sort_key};
 use axum::extract::{Multipart, Path, Query, State};
 use axum::{Extension, Json};
@@ -16,6 +17,10 @@ use std::collections::HashMap;
 
 pub async fn list(State(app): State<AppState>, Extension(who): Extension<Who>, Query(mut q): Query<ItemQuery>) -> Result<Json<Value>> {
     q.media_only = who.device.is_some();
+    // Only the owner lists what was hidden.
+    if !who.is_admin() {
+        q.hidden = None;
+    }
     let page = blocking(|| -> Result<_> { Ok(model::query_items(&*app.db.get()?, &q)?) })?;
     Ok(Json(json!(page)))
 }
@@ -40,16 +45,12 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
         let summary = model::get_summary(&c, id)?.ok_or_else(|| AppError::not_found("item not found"))?;
         let mut v = json!(summary);
         let o = v.as_object_mut().unwrap();
-        let (studio, release_date, tmdb_id, imdb_id, path, locks): (
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-            String,
-            String,
-        ) = c.query_row("SELECT studio, release_date, tmdb_id, imdb_id, path, locks FROM items WHERE id=?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-        })?;
+        type Row = (Option<String>, Option<String>, Option<i64>, Option<String>, String, String, bool);
+        let (studio, release_date, tmdb_id, imdb_id, path, locks, hidden): Row =
+            c.query_row("SELECT studio, release_date, tmdb_id, imdb_id, path, locks, hidden FROM items WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })?;
+        o.insert("hidden".into(), json!(hidden));
         o.insert("studio".into(), json!(studio));
         o.insert("release_date".into(), json!(release_date));
         o.insert("tmdb_id".into(), json!(tmdb_id));
@@ -88,7 +89,7 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
             // The episode the Play button starts: first in progress, else first unplayed, else the first.
             let next = model::select_items(
                 &c,
-                "WHERE i.root_id=? AND i.kind='episode'
+                "WHERE i.root_id=? AND i.kind='episode' AND i.hidden=0
                  ORDER BY (COALESCE(p.played,0)=0 AND COALESCE(p.position,0) > 20) DESC, COALESCE(p.played,0), (i.season_number = 0),
                           i.season_number, i.index_number LIMIT 1",
                 &[id.into()],
@@ -99,7 +100,7 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
             let (root, season, index) = (summary.root_id.unwrap_or(0), summary.season.unwrap_or(0), summary.index.unwrap_or(0));
             let next = model::select_items(
                 &c,
-                "WHERE i.root_id=?1 AND i.kind='episode' AND (i.season_number > ?2 OR (i.season_number = ?2 AND i.index_number > ?3))
+                "WHERE i.root_id=?1 AND i.kind='episode' AND i.hidden=0 AND (i.season_number > ?2 OR (i.season_number = ?2 AND i.index_number > ?3))
                  ORDER BY i.season_number, i.index_number LIMIT 1",
                 &[root.into(), season.into(), index.into()],
             )?;
@@ -194,6 +195,7 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
         (c.query_row("SELECT library_id FROM items WHERE id=?1", [id], |r| r.get::<_, i64>(0)).ok(), item_event(&c, id))
     });
     app.events.emit("item.updated", payload);
+    app.smart.touch();
     if body.contains_key("unlock") {
         if let Some(lib) = library {
             app.scanner.request(lib);
@@ -352,7 +354,7 @@ pub async fn genres(State(app): State<AppState>, Query(q): Query<GenreQuery>) ->
         let c = app.db.get()?;
         let mut stmt = c.prepare(
             "SELECT g.name, COUNT(*) FROM genres g JOIN items i ON i.id=g.item_id
-             WHERE (?1 IS NULL OR i.library_id=?1) GROUP BY g.name ORDER BY g.name",
+             WHERE (?1 IS NULL OR i.library_id=?1) AND i.hidden=0 GROUP BY g.name ORDER BY g.name",
         )?;
         let rows = stmt.query_map([q.library], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -370,7 +372,8 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
         let items = model::select_items(
             &c,
             &format!(
-                "WHERE i.id IN (SELECT item_id FROM credits WHERE person_id=?) AND {} ORDER BY i.year DESC, i.sort_title",
+                "WHERE i.id IN (SELECT item_id FROM credits WHERE person_id=?) AND {} AND {} ORDER BY i.year DESC, i.sort_title",
+                model::SHOWN,
                 model::not_a_copy("i")
             ),
             &[id.into()],
@@ -382,29 +385,69 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
 
 // ───────────────────────────── collections ─────────────────────────────
 
-/// The collections there are to show. One a scan or a fetch made is only a
-/// collection once it holds two titles: TMDB puts most films in some set, and
-/// a set of which the library has a single film says nothing.
+/// A collection's kinds in the order they are listed: series of films, studios, directors, then the ones people made.
+const KIND_ORDER: &str = "CASE c.kind WHEN 'series' THEN 0 WHEN 'studio' THEN 1 WHEN 'director' THEN 2 ELSE 3 END";
+
+fn rule_json(rule: Option<&str>) -> Value {
+    rule.and_then(Rule::parse).map(|r| json!({ "q": r.q, "kind": r.kind })).unwrap_or(Value::Null)
+}
+
+/// The language most of a collection's titles were fetched in: its set's story is shown in that one.
+fn language_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT i.meta_lang FROM collection_items ci JOIN items i ON i.id=ci.item_id
+         WHERE ci.collection_id=?1 AND i.meta_lang IS NOT NULL GROUP BY i.meta_lang ORDER BY COUNT(*) DESC LIMIT 1",
+        [collection],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// The pictures of a collection's own, where its set was fetched: `(poster, backdrop)` addresses.
+fn own_art(conn: &Connection, id: i64, kind: &str) -> rusqlite::Result<(Option<String>, Option<String>, Option<crate::sets::Stored>)> {
+    if kind != "series" {
+        return Ok((None, None, None));
+    }
+    let Some(set) = crate::sets::of_collection(conn, id)? else { return Ok((None, None, None)) };
+    let kept = crate::sets::stored(conn, set, language_of(conn, id)?.as_deref())?;
+    let url = |name: &str| format!("/api/v1/collections/{id}/art/{name}");
+    Ok((
+        kept.as_ref().and_then(|k| k.poster.as_ref()).map(|_| url("poster")),
+        kept.as_ref().and_then(|k| k.backdrop.as_ref()).map(|_| url("backdrop")),
+        kept,
+    ))
+}
+
+/// The collections there are to show. One a scan, a fetch or the server made is only a collection once it holds two
+/// titles: TMDB puts most films in some set, and a set of which the library has a single film says nothing.
 pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.name, c.overview, c.auto, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) AS n
-         FROM collections c WHERE c.auto=0 OR n >= 2 ORDER BY c.name",
-    )?;
-    let rows: Vec<(i64, String, Option<String>, i64, i64)> =
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, c.name, c.overview, c.auto, c.kind, c.rule,
+                (SELECT COUNT(*) FROM collection_items ci JOIN items i ON i.id=ci.item_id
+                 WHERE ci.collection_id=c.id AND i.hidden=0 AND {}) AS n
+         FROM collections c WHERE (c.auto=0 OR n >= 2) ORDER BY {KIND_ORDER}, c.name",
+        model::not_a_copy("i")
+    ))?;
+    type Row = (i64, String, Option<String>, i64, String, Option<String>, i64);
+    let rows: Vec<Row> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
-    for (id, name, overview, auto, count) in rows {
+    for (id, name, overview, auto, kind, rule, count) in rows {
         // Up to four posters for the cover mosaic.
         let covers = model::select_items(
             conn,
             &format!(
-                "WHERE i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?) AND {} ORDER BY i.year, i.sort_title LIMIT 4",
+                "WHERE i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?) AND {} AND {} ORDER BY i.year, i.sort_title LIMIT 4",
+                model::SHOWN,
                 model::not_a_copy("i")
             ),
             &[id.into()],
         )?;
+        let (poster, backdrop, _) = own_art(conn, id, &kind)?;
         out.push(json!({
-            "id": id, "name": name, "overview": overview, "auto": auto != 0, "count": count,
+            "id": id, "name": name, "overview": overview, "auto": auto != 0, "kind": kind, "rule": rule_json(rule.as_deref()),
+            "count": count, "poster": poster, "backdrop": backdrop,
             "covers": covers.iter().map(|i| i.images.poster.clone().or(i.images.thumb.clone())).collect::<Vec<_>>(),
         }));
     }
@@ -417,42 +460,291 @@ pub async fn collections(State(app): State<AppState>) -> Result<Json<Value>> {
 }
 
 #[derive(Deserialize)]
+pub struct RuleBody {
+    q: String,
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct CollectionBody {
     name: Option<String>,
     overview: Option<String>,
+    /// A search the collection keeps to; an empty `q` makes it a plain collection again.
+    rule: Option<RuleBody>,
+}
+
+fn rule_of(body: &RuleBody) -> Option<Rule> {
+    let q = body.q.trim();
+    let kind = body.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
+    (!q.is_empty()).then(|| Rule { q: q.to_string(), kind, except: Vec::new() })
 }
 
 pub async fn create_collection(State(app): State<AppState>, Json(b): Json<CollectionBody>) -> Result<Json<Value>> {
     let name = b.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad("name is required"))?;
+    let rule = b.rule.as_ref().and_then(rule_of);
     let id = blocking(|| -> Result<i64> {
         let c = app.db.get()?;
         if let Some(existing) = c.query_row("SELECT id FROM collections WHERE name=?1", [&name], |r| r.get::<_, i64>(0)).optional()? {
+            if rule.is_some() {
+                return Err(AppError::bad(format!("there is already a collection called \"{name}\"")));
+            }
             return Ok(existing);
         }
-        c.execute("INSERT INTO collections(name, overview, auto, created_at) VALUES(?1, ?2, 0, ?3)", params![name, b.overview, now()])?;
-        Ok(c.last_insert_rowid())
+        c.execute(
+            "INSERT INTO collections(name, overview, auto, created_at, kind, rule) VALUES(?1, ?2, 0, ?3, 'custom', ?4)",
+            params![name, b.overview, now(), rule.as_ref().map(Rule::to_json)],
+        )?;
+        let id = c.last_insert_rowid();
+        if let Some(rule) = &rule {
+            crate::smart::undismiss(&c, &rule.q)?;
+            crate::smart::refresh_one(&c, id)?;
+        }
+        Ok(id)
     })?;
     Ok(Json(json!({ "id": id })))
 }
 
+/// A collection with everything its page shows: its titles in order, the story and pictures of its set, its theme,
+/// every film of the set (those the library lacks and those still to come too), a few facts, what to watch next, and
+/// the people who come back from film to film.
 pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
     let out = blocking(|| -> Result<Value> {
         let c = app.db.get()?;
-        let (name, overview, auto): (String, Option<String>, i64) = c
-            .query_row("SELECT name, overview, auto FROM collections WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let (name, overview, auto, kind, rule): (String, Option<String>, i64, String, Option<String>) = c
+            .query_row("SELECT name, overview, auto, kind, rule FROM collections WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .optional()?
             .ok_or_else(|| AppError::not_found("collection not found"))?;
         let items = model::select_items(
             &c,
             &format!(
-                "JOIN collection_items ci ON ci.item_id=i.id AND ci.collection_id=? WHERE {} ORDER BY ci.ord, i.year IS NULL, i.year, i.sort_title",
+                "JOIN collection_items ci ON ci.item_id=i.id AND ci.collection_id=? WHERE {} AND {}
+                 ORDER BY ci.ord, i.year IS NULL, i.year, i.sort_title",
+                model::SHOWN,
                 model::not_a_copy("i")
             ),
             &[id.into()],
         )?;
-        Ok(json!({ "id": id, "name": name, "overview": overview, "auto": auto != 0, "items": items }))
+        let (poster, backdrop, kept) = own_art(&c, id, &kind)?;
+        let set = kept.as_ref().map(|k| k.tmdb_id);
+        let poster = poster.or_else(|| items.iter().find_map(|i| i.images.poster.clone()));
+        // A picture fetched for one of its films where the set has none of its own; never a frame of a video.
+        let backdrop =
+            backdrop.or_else(|| items.iter().find_map(|i| i.images.backdrop.clone().filter(|b| b.starts_with("/api/v1/images/"))));
+
+        // Its own theme, or the first of its films that has one.
+        let own_theme: Option<String> = match set {
+            Some(set) => {
+                c.query_row("SELECT path FROM set_themes WHERE tmdb_id=?1 AND path IS NOT NULL", [set], |r| r.get(0)).optional()?
+            }
+            None => None,
+        };
+        let mut theme = own_theme.map(|_| json!({ "url": format!("/api/v1/collections/{id}/theme"), "own": true }));
+        if theme.is_none() {
+            let mut stmt =
+                c.prepare_cached("SELECT id FROM files WHERE item_id=?1 AND role='music' ORDER BY (extra_type='soundtrack'), id LIMIT 1")?;
+            for item in &items {
+                if let Some(file) = stmt.query_row([item.id], |r| r.get::<_, i64>(0)).optional()? {
+                    theme = Some(json!({ "url": format!("/api/v1/files/{file}/stream"), "own": false, "from": item.title }));
+                    break;
+                }
+            }
+        }
+
+        // Every film of the set, the library's own where it has it.
+        let today = crate::util::today();
+        let mut parts: Vec<Value> = Vec::new();
+        if let Some(kept) = &kept {
+            let mut owned_by_tmdb = c.prepare_cached(&format!(
+                "SELECT i.id FROM items i WHERE i.kind='movie' AND i.tmdb_id=?1 AND i.hidden=0 AND {} ORDER BY i.id LIMIT 1",
+                model::not_a_copy("i")
+            ))?;
+            for p in &kept.parts {
+                let owned: Option<i64> = owned_by_tmdb.query_row([p.tmdb], |r| r.get(0)).optional()?;
+                let item = match owned {
+                    Some(own) => match items.iter().find(|i| i.id == own) {
+                        Some(i) => Some(i.clone()),
+                        None => model::get_summary(&c, own)?,
+                    },
+                    None => None,
+                };
+                let upcoming = item.is_none() && p.date.as_deref().is_none_or(|d| d > today.as_str());
+                parts.push(json!({
+                    "tmdb": p.tmdb,
+                    "title": item.as_ref().map(|i| i.title.clone()).unwrap_or_else(|| p.title.clone()),
+                    "year": p.date.as_deref().and_then(|d| d.get(..4)).and_then(|y| y.parse::<i32>().ok()),
+                    "date": p.date,
+                    "overview": item.as_ref().and_then(|i| i.overview.clone()).or_else(|| p.overview.clone()),
+                    "rating": p.rating,
+                    "poster": match &item {
+                        Some(i) => i.images.poster.clone(),
+                        None => p.poster.as_ref().map(|_| format!("/api/v1/collections/{id}/art/part-{}", p.tmdb)),
+                    },
+                    "upcoming": upcoming,
+                    "item": item,
+                }));
+            }
+        }
+
+        // A few facts about the whole collection.
+        let years: Vec<i32> = items.iter().filter_map(|i| i.year).collect();
+        let ratings: Vec<f64> = items.iter().filter_map(|i| i.rating).collect();
+        let played = |i: &model::ItemSummary| i.state.as_ref().is_some_and(|s| s.played);
+        let missing = parts.iter().filter(|p| p["item"].is_null() && p["upcoming"] == false).count();
+        let upcoming = parts.iter().filter(|p| p["upcoming"] == true).count();
+        let facts = json!({
+            "count": items.len(),
+            "first_year": years.iter().min(),
+            "last_year": years.iter().max(),
+            "runtime": items.iter().filter_map(|i| i.duration).filter(|d| *d > 0.0).sum::<f64>().round(),
+            "rating": (!ratings.is_empty()).then(|| (ratings.iter().sum::<f64>() / ratings.len() as f64 * 10.0).round() / 10.0),
+            "watched": items.iter().filter(|i| played(i)).count(),
+            "parts": (!parts.is_empty()).then_some(parts.len()),
+            "missing": missing,
+            "upcoming": upcoming,
+        });
+        // What to watch next: one already begun, else the first not yet watched, in the collection's order.
+        let playable = |i: &&model::ItemSummary| matches!(i.kind.as_str(), "movie" | "episode" | "video");
+        let next = items
+            .iter()
+            .filter(playable)
+            .find(|i| i.state.as_ref().is_some_and(|s| !s.played && s.position > 20.0))
+            .or_else(|| items.iter().filter(playable).find(|i| !played(i)));
+
+        // People who come back from film to film: in two or more of them.
+        let mut people: Vec<Value> = Vec::new();
+        if items.len() >= 2 {
+            let ids = items.iter().map(|i| i.id.to_string()).collect::<Vec<_>>().join(",");
+            let mut stmt = c.prepare(&format!(
+                "SELECT pe.id, pe.name, pe.image, cr.role, COUNT(DISTINCT cr.item_id) AS n, MIN(cr.ord) AS o
+                 FROM credits cr JOIN people pe ON pe.id=cr.person_id
+                 WHERE cr.item_id IN ({ids}) AND cr.role IN ('director', 'writer', 'actor')
+                 GROUP BY pe.id, cr.role HAVING n >= 2
+                 ORDER BY CASE cr.role WHEN 'director' THEN 0 WHEN 'writer' THEN 1 ELSE 2 END, n DESC, o LIMIT 40"
+            ))?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (person, who, image, role, films) = row?;
+                // A director's own collection does not list them again.
+                if kind == "director" && role == "director" && who == name {
+                    continue;
+                }
+                if let Some(p) = people.iter_mut().find(|p| p["id"] == person) {
+                    if let Some(roles) = p["roles"].as_array_mut() {
+                        roles.push(json!(role));
+                    }
+                    if p["films"].as_i64() < Some(films) {
+                        p["films"] = json!(films);
+                    }
+                } else if people.len() < 18 {
+                    people.push(json!({
+                        "id": person, "name": who, "roles": [role], "films": films,
+                        "image": image.map(|_| format!("/api/v1/people/{person}/image")),
+                    }));
+                }
+            }
+        }
+        let genres: Vec<String> = if items.is_empty() {
+            Vec::new()
+        } else {
+            let ids = items.iter().map(|i| i.id.to_string()).collect::<Vec<_>>().join(",");
+            let mut stmt =
+                c.prepare(&format!("SELECT name FROM genres WHERE item_id IN ({ids}) GROUP BY name ORDER BY COUNT(*) DESC, name LIMIT 4"))?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(json!({
+            "id": id, "name": name, "kind": kind, "auto": auto != 0, "rule": rule_json(rule.as_deref()),
+            "overview": overview.or_else(|| kept.as_ref().and_then(|k| k.overview.clone())),
+            "items": items, "poster": poster, "backdrop": backdrop, "theme": theme,
+            "parts": parts, "facts": facts, "next": next, "people": people, "genres": genres,
+            "set": set.or(if kind == "series" { crate::sets::of_collection(&c, id)? } else { None }),
+            "fetched": kept.is_some(),
+            "language": kept.as_ref().map(|k| k.lang.clone()),
+            "jobs": set.map(|s| app.pull.set_jobs(s)).unwrap_or_default(),
+        }))
     })?;
     Ok(Json(out))
+}
+
+/// Fetches a series' set from TMDB again, with its pictures and every film of it, and looks for its theme.
+pub async fn collection_fetch(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let (set, name, language) = blocking(|| -> Result<(Option<i64>, String, String)> {
+        let c = app.db.get()?;
+        let name: String = c
+            .query_row("SELECT name FROM collections WHERE id=?1", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::not_found("collection not found"))?;
+        let language = match language_of(&c, id)? {
+            Some(l) => l,
+            None => crate::lang::for_title(&crate::lang::stored(&app.db), "", &name).tag,
+        };
+        Ok((crate::sets::of_collection(&c, id)?, name, language))
+    })?;
+    let set = set.ok_or_else(|| AppError::bad("TMDB keeps none of its films in a set: fetch the details of its films first"))?;
+    let app2 = app.clone();
+    let theme = tokio::task::spawn_blocking(move || -> Result<bool> {
+        crate::sets::fetch(&app2, set, &language, true)?;
+        if !crate::autofetch::downloader_there(&app2) {
+            return Ok(false);
+        }
+        match crate::sets::theme(&app2, set, &name, true) {
+            Ok(queued) => Ok(queued),
+            Err(e) => {
+                tracing::warn!("the theme of the set of films {set}: {}", e.message());
+                Ok(false)
+            }
+        }
+    })
+    .await??;
+    Ok(Json(json!({ "ok": true, "theme": theme })))
+}
+
+pub async fn collection_art(
+    State(app): State<AppState>,
+    Path((id, name)): Path<(i64, String)>,
+    Query(q): Query<super::play::ImageQuery>,
+    req: axum::extract::Request,
+) -> Result<axum::response::Response> {
+    let path = blocking(|| -> Result<std::path::PathBuf> {
+        let c = app.db.get()?;
+        let set = crate::sets::of_collection(&c, id)?.ok_or_else(|| AppError::not_found("this collection has no pictures of its own"))?;
+        crate::sets::picture(&app.cfg, &c, set, &name, language_of(&c, id)?.as_deref())
+    })?;
+    let r = app.images.resized(&path, q.w.unwrap_or(780)).await?;
+    Ok(super::play::send_rendered(r, req).await)
+}
+
+pub async fn collection_theme(
+    State(app): State<AppState>,
+    Path(id): Path<i64>,
+    req: axum::extract::Request,
+) -> Result<axum::response::Response> {
+    let path: String = blocking(|| -> Result<String> {
+        let c = app.db.get()?;
+        let set = crate::sets::of_collection(&c, id)?.ok_or_else(|| AppError::not_found("this collection has no theme of its own"))?;
+        c.query_row("SELECT path FROM set_themes WHERE tmdb_id=?1 AND path IS NOT NULL", [set], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::not_found("this collection has no theme of its own"))
+    })?;
+    let path = std::path::PathBuf::from(path);
+    let mime = match crate::scan::names::ext_of(&path).as_str() {
+        "m4a" | "mp4" => Some("audio/mp4"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "webm" => Some("audio/webm"),
+        _ => None,
+    };
+    Ok(super::play::serve_path(&path, mime, req, "private, no-cache").await)
 }
 
 pub async fn update_collection(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<CollectionBody>) -> Result<Json<Value>> {
@@ -467,6 +759,14 @@ pub async fn update_collection(State(app): State<AppState>, Path(id): Path<i64>,
                 params![b.overview.as_deref().filter(|o| !o.trim().is_empty()), id],
             )?;
         }
+        if let Some(body) = &b.rule {
+            let rule = rule_of(body);
+            c.execute("UPDATE collections SET rule=?1, auto=0 WHERE id=?2", params![rule.as_ref().map(Rule::to_json), id])?;
+            if let Some(rule) = &rule {
+                crate::smart::undismiss(&c, &rule.q)?;
+            }
+            crate::smart::refresh_one(&c, id)?;
+        }
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -474,7 +774,14 @@ pub async fn update_collection(State(app): State<AppState>, Path(id): Path<i64>,
 
 pub async fn delete_collection(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
     blocking(|| -> Result<()> {
-        app.db.get()?.execute("DELETE FROM collections WHERE id=?1", [id])?;
+        let c = app.db.get()?;
+        let row: Option<(String, Option<String>)> =
+            c.query_row("SELECT kind, rule FROM collections WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((kind, rule)) = row {
+            // A studio's or director's collection someone deleted is not made again.
+            crate::smart::dismiss(&c, &kind, rule.as_deref())?;
+        }
+        c.execute("DELETE FROM collections WHERE id=?1", [id])?;
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -504,8 +811,13 @@ pub async fn collection_add(State(app): State<AppState>, Path(id): Path<i64>, Js
                 return Err(AppError::not_found("collection or item not found"));
             }
         }
-        // A collection someone adds to by hand is theirs to keep.
+        // A collection someone adds to by hand is theirs to keep, and a title taken out of its search is back.
         c.execute("UPDATE collections SET auto=0 WHERE id=?1", [id])?;
+        let rule: Option<String> = c.query_row("SELECT rule FROM collections WHERE id=?1", [id], |r| r.get(0))?;
+        if let Some(mut rule) = rule.as_deref().and_then(Rule::parse).filter(|r| r.except.contains(&b.item_id)) {
+            rule.except.retain(|i| *i != b.item_id);
+            c.execute("UPDATE collections SET rule=?1 WHERE id=?2", params![rule.to_json(), id])?;
+        }
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
@@ -513,8 +825,193 @@ pub async fn collection_add(State(app): State<AppState>, Path(id): Path<i64>, Js
 
 pub async fn collection_remove(State(app): State<AppState>, Path((id, item)): Path<(i64, i64)>) -> Result<Json<Value>> {
     blocking(|| -> Result<()> {
-        app.db.get()?.execute("DELETE FROM collection_items WHERE collection_id=?1 AND item_id=?2", params![id, item])?;
+        let c = app.db.get()?;
+        // A title its search put in stays out once taken out.
+        let rule: Option<String> = c.query_row("SELECT rule FROM collections WHERE id=?1", [id], |r| r.get(0)).optional()?.flatten();
+        if let Some(mut rule) = rule.as_deref().and_then(Rule::parse) {
+            if !rule.except.contains(&item) {
+                rule.except.push(item);
+                c.execute("UPDATE collections SET rule=?1 WHERE id=?2", params![rule.to_json(), id])?;
+            }
+        }
+        c.execute("DELETE FROM collection_items WHERE collection_id=?1 AND item_id=?2", params![id, item])?;
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ───────────────────────────── hiding ─────────────────────────────
+
+/// Hides a title from every list, row and search, for everyone; its page still opens. For a title that cannot be
+/// deleted, or should not be seen.
+pub async fn hide(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    set_hidden(&app, id, true)
+}
+
+pub async fn unhide(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    set_hidden(&app, id, false)
+}
+
+fn set_hidden(app: &AppState, id: i64, hidden: bool) -> Result<Json<Value>> {
+    let changed =
+        blocking(|| -> Result<usize> { Ok(app.db.get()?.execute("UPDATE items SET hidden=?2 WHERE id=?1", params![id, hidden])?) })?;
+    if changed == 0 {
+        return Err(AppError::not_found("item not found"));
+    }
+    app.smart.touch();
+    let payload = blocking(|| app.db.get().map(|c| item_event(&c, id)).unwrap_or(Value::Null));
+    app.events.emit("item.updated", payload);
+    Ok(Json(json!({ "ok": true, "hidden": hidden })))
+}
+
+// ───────────────────────────── search suggestions ─────────────────────────────
+
+#[derive(Deserialize)]
+pub struct SuggestQuery {
+    /// A field (`director`, `режиссёр`…); without one, the fields there are.
+    field: Option<String>,
+    /// What has been typed of the value so far.
+    q: Option<String>,
+    /// Comma-separated kinds of title the search is over, e.g. `movie`.
+    kind: Option<String>,
+}
+
+/// What the search box offers: the fields there are, or the values of one field that the library's titles have,
+/// most titles first, each with the search term that picks it (`director:"Hayao Miyazaki"`).
+pub async fn suggest(State(app): State<AppState>, Extension(who): Extension<Who>, Query(sq): Query<SuggestQuery>) -> Result<Json<Value>> {
+    use crate::search::{term, Field};
+    let Some(field) = sq.field.as_deref().filter(|f| !f.trim().is_empty()) else {
+        return Ok(Json(json!({ "fields": Field::OFFERED.iter().map(|f| f.key()).collect::<Vec<_>>() })));
+    };
+    let field = Field::named(field).ok_or_else(|| AppError::bad(format!("\"{field}\" is not a field to search by")))?;
+    let typed = search_key(&[sq.q.as_deref()]).trim().to_string();
+    let like = format!("%{}%", typed.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let starts = format!("{}%", typed.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let scope = ItemQuery { kind: sq.kind.clone(), media_only: who.device.is_some(), ..Default::default() };
+    let values = blocking(|| -> Result<Vec<Value>> {
+        let c = app.db.get()?;
+        let (titles, mut args) = model::id_subquery(&scope);
+        let named = |sql: &str, extra: Vec<Sql>, args: &mut Vec<Sql>| -> Result<Vec<(String, i64, Option<i64>)>> {
+            args.extend(extra);
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let rows: Vec<(String, i64, Option<i64>)> = match field {
+            Field::Director | Field::Actor | Field::Writer | Field::Person => {
+                let role = match field {
+                    Field::Director => "AND cr.role='director'",
+                    Field::Actor => "AND cr.role='actor'",
+                    Field::Writer => "AND cr.role='writer'",
+                    _ => "",
+                };
+                named(
+                    &format!(
+                        "SELECT pe.name, COUNT(DISTINCT cr.item_id) AS n, CASE WHEN pe.image IS NULL THEN NULL ELSE pe.id END
+                         FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN ({titles}) v ON v.id=cr.item_id
+                         WHERE kt_fold(pe.name) LIKE ? ESCAPE '\\' {role}
+                         GROUP BY pe.id ORDER BY (kt_fold(pe.name) LIKE ? ESCAPE '\\') DESC, n DESC, pe.name LIMIT 12"
+                    ),
+                    vec![like.clone().into(), starts.clone().into()],
+                    &mut args,
+                )?
+            }
+            Field::Genre => named(
+                &format!(
+                    "SELECT g.name, COUNT(*) AS n, NULL FROM genres g JOIN ({titles}) v ON v.id=g.item_id
+                     WHERE kt_fold(g.name) LIKE ? ESCAPE '\\' GROUP BY g.name ORDER BY n DESC, g.name LIMIT 20"
+                ),
+                vec![like.clone().into()],
+                &mut args,
+            )?,
+            Field::Studio => named(
+                &format!(
+                    "SELECT co.name, COUNT(DISTINCT co.item_id) AS n, NULL FROM companies co JOIN ({titles}) v ON v.id=co.item_id
+                     WHERE kt_fold(co.name) LIKE ? ESCAPE '\\'
+                     GROUP BY co.name ORDER BY (kt_fold(co.name) LIKE ? ESCAPE '\\') DESC, n DESC, co.name LIMIT 12"
+                ),
+                vec![like.clone().into(), starts.clone().into()],
+                &mut args,
+            )?,
+            Field::Collection => named(
+                &format!(
+                    "SELECT co.name, COUNT(DISTINCT ci.item_id) AS n, NULL FROM collections co
+                     JOIN collection_items ci ON ci.collection_id=co.id JOIN ({titles}) v ON v.id=ci.item_id
+                     WHERE kt_fold(co.name) LIKE ? ESCAPE '\\' GROUP BY co.id HAVING n >= 2 ORDER BY n DESC, co.name LIMIT 12"
+                ),
+                vec![like.clone().into()],
+                &mut args,
+            )?,
+            Field::Year => {
+                // Decades, newest first; a whole year typed is offered on its own as well.
+                let mut out = named(
+                    &format!(
+                        "SELECT (i.year / 10 * 10) || 's', COUNT(*) AS n, NULL FROM items i JOIN ({titles}) v ON v.id=i.id
+                         WHERE i.year IS NOT NULL AND CAST(i.year / 10 * 10 AS TEXT) LIKE ? GROUP BY i.year / 10 ORDER BY i.year / 10 DESC"
+                    ),
+                    vec![format!("{}%", typed.chars().take(3).collect::<String>()).into()],
+                    &mut args,
+                )?;
+                if let Some((Some(year), _)) = crate::search::years(&typed).filter(|_| typed.len() == 4) {
+                    let (titles, mut args) = model::id_subquery(&scope);
+                    args.push(year.into());
+                    let n: i64 = c.query_row(
+                        &format!("SELECT COUNT(*) FROM items i JOIN ({titles}) v ON v.id=i.id WHERE i.year=?"),
+                        params_from_iter(args.iter()),
+                        |r| r.get(0),
+                    )?;
+                    if n > 0 {
+                        out.insert(0, (year.to_string(), n, None));
+                    }
+                }
+                out
+            }
+            Field::Rating => {
+                let mut out = Vec::new();
+                for least in [9, 8, 7, 6, 5] {
+                    let (titles, mut args) = model::id_subquery(&scope);
+                    args.push(f64::from(least).into());
+                    let n: i64 = c.query_row(
+                        &format!("SELECT COUNT(*) FROM items i JOIN ({titles}) v ON v.id=i.id WHERE i.rating >= ?"),
+                        params_from_iter(args.iter()),
+                        |r| r.get(0),
+                    )?;
+                    if n > 0 {
+                        out.push((format!("{least}+"), n, None));
+                    }
+                }
+                out
+            }
+            Field::Is => {
+                let mut out = Vec::new();
+                for (value, condition) in [
+                    ("unwatched", "COALESCE(p.played,0)=0"),
+                    ("started", "COALESCE(p.played,0)=0 AND COALESCE(p.position,0) > 20"),
+                    ("watched", "p.played=1"),
+                ] {
+                    let (titles, args) = model::id_subquery(&scope);
+                    let n: i64 = c.query_row(
+                        &format!("SELECT COUNT(*) FROM ({titles}) v LEFT JOIN playstate p ON p.item_id=v.id WHERE {condition}"),
+                        params_from_iter(args.iter()),
+                        |r| r.get(0),
+                    )?;
+                    if n > 0 {
+                        out.push((value.to_string(), n, None));
+                    }
+                }
+                out
+            }
+            Field::Title => Vec::new(),
+        };
+        Ok(rows
+            .into_iter()
+            .map(|(value, count, person)| {
+                json!({
+                    "value": value, "count": count, "term": term(field, &value),
+                    "image": person.map(|p| format!("/api/v1/people/{p}/image")),
+                })
+            })
+            .collect())
+    })?;
+    Ok(Json(json!({ "field": field.key(), "values": values })))
 }

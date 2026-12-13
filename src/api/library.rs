@@ -216,7 +216,10 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
         let mut libraries = library_json(&c, &statuses)?;
         let mut resume = select_items(
             &c,
-            "WHERE p.played=0 AND p.position > 20 AND i.kind IN ('movie','episode','video') ORDER BY p.updated_at DESC LIMIT 20",
+            &format!(
+                "WHERE p.played=0 AND p.position > 20 AND i.kind IN ('movie','episode','video') AND {} ORDER BY p.updated_at DESC LIMIT 20",
+                crate::model::SHOWN
+            ),
             &[],
         )?;
         if who.device.is_some() {
@@ -227,7 +230,8 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
         }
         let mut rows = Vec::new();
         let movies_tail = format!(
-            "WHERE i.library_id=? AND i.kind='movie' AND {} AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",
+            "WHERE i.library_id=? AND i.kind='movie' AND {} AND {} AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",
+            crate::model::SHOWN,
             crate::model::not_a_copy("i"),
             crate::model::one_per_series(),
             crate::model::newest_in_series()
@@ -239,12 +243,12 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
                 "movies" => ("Recently added", movies_tail.as_str()),
                 "shows" => (
                     "Recently updated",
-                    "WHERE i.library_id=? AND i.kind='show'
+                    "WHERE i.library_id=? AND i.kind='show' AND i.hidden=0
                      ORDER BY (SELECT MAX(e.added_at) FROM items e WHERE e.root_id=i.id) DESC, i.id DESC LIMIT 24",
                 ),
                 _ => (
                     "Latest albums",
-                    "WHERE i.library_id=? AND i.kind='album'
+                    "WHERE i.library_id=? AND i.kind='album' AND i.hidden=0
                      ORDER BY (SELECT MAX(c.taken_at) FROM items c WHERE c.parent_id=i.id) DESC, i.id DESC LIMIT 24",
                 ),
             };
@@ -257,7 +261,7 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
         // Next episode after the most recently finished one, per show.
         let next_up = select_items(
             &c,
-            "WHERE i.kind='episode' AND COALESCE(p.played,0)=0 AND COALESCE(p.position,0) <= 20 AND i.id IN (
+            "WHERE i.kind='episode' AND COALESCE(p.played,0)=0 AND COALESCE(p.position,0) <= 20 AND i.hidden=0 AND COALESCE(r.hidden,0)=0 AND i.id IN (
                SELECT (SELECT n.id FROM items n LEFT JOIN playstate np ON np.item_id=n.id
                        WHERE n.root_id=w.root_id AND n.kind='episode' AND COALESCE(np.played,0)=0
                          AND (n.season_number > w.season_number OR (n.season_number = w.season_number AND n.index_number > w.index_number))

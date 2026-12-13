@@ -594,7 +594,7 @@ fn disk_low(app: &AppState, keep_gb: u64) -> Option<String> {
 }
 
 /// Looks whether yt-dlp is installed, and remembers the answer for the pages that show it.
-fn downloader_there(app: &AppState) -> bool {
+pub(crate) fn downloader_there(app: &AppState) -> bool {
     let version = crate::media::tools::ytdlp_version(&app.cfg.ytdlp);
     app.tools.write().unwrap().ytdlp = version.clone();
     version.is_some()

@@ -194,10 +194,10 @@ pub(crate) async fn subtitle_vtt(app: &AppState, file: &FileRow, track: &str) ->
 #[derive(Deserialize)]
 pub struct ImageQuery {
     #[serde(default)]
-    w: Option<u32>,
+    pub(crate) w: Option<u32>,
 }
 
-async fn send_rendered(r: Rendered, req: Request) -> Response {
+pub(crate) async fn send_rendered(r: Rendered, req: Request) -> Response {
     serve_path(&r.path, Some(r.mime), req, "private, max-age=600").await
 }
 

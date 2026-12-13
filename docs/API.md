@@ -96,11 +96,13 @@ From outside, an app connects with HTTPS to one of `addresses` at `port`. The se
 | `GET /items?…` | A page of item summaries: `{items, total, offset, limit, grouped}` |
 | `GET /items/{id}` | Full detail: `files`, their tracks, `extras`, `music` (theme first, then soundtrack; play a track with `/files/{id}/stream`), cast, genres, collections, artwork, children. Extras and music that were pulled carry `pulled: true` and an `origin` |
 | `GET /genres?library=` | Genre names with counts |
-| `GET /collections`, `GET /collections/{id}` | Collections and their items, a series of films in the order of its parts. A collection a scan or a fetch made is listed once it holds two titles |
+| `GET /collections` | Collections, by kind (`series`, `studio`, `director`, `custom`), then name: `id`, `name`, `kind`, `rule`, `count`, `covers` (up to four posters), and for a series whose set TMDB told about, its own `poster` and `backdrop`. One a scan, a fetch or the server made (`auto`) is listed once it holds two titles |
+| `GET /collections/{id}` | A collection's page, see [Collections](#collections) |
+| `GET /search/suggest?field=&q=&kind=` | For the search box. Without `field`: `{fields: […]}`, the fields to offer. With one: `{field, values: [{value, count, term, image}]}`, the values the library's titles have that contain `q`, most titles first; `term` is what to put in the box (`director:"Hayao Miyazaki"`), `image` a person's picture |
 | `GET /fetch/progress` | `{running, phase, done, total}`: whether a run over the library is going right now (see [Fetching for the whole library](#fetching-for-the-whole-library)), for a line to show meanwhile. `phase` is `details` (titles being fetched) or `media` (trailers, extras and music coming down, counted in titles) |
 | `GET /people/{id}` | A person and the titles they appear in |
 
-`/items` filters: `library`, `kind` (comma separated: `movie,show,season,episode,album,photo,video`), `parent`, `root` (all episodes of a show), `collection`, `person`, `genre`, `year`, `q` (one search box: every word has to turn up in the title or original title, the year, a name in the cast or crew, the description or tagline, a genre, the studio or a collection the title is in; case and "ё" do not matter), `unplayed=true|false`. Sorting: `sort=title|added|year|rating|taken|index|played|duration|random`, `order=asc|desc`. Paging: `limit` (≤ 500), `offset`.
+`/items` filters: `library`, `kind` (comma separated: `movie,show,season,episode,album,photo,video`), `parent`, `root` (all episodes of a show), `collection`, `person`, `genre`, `year`, `q` (one search box: every word has to turn up in the title or original title, the year, a name in the cast or crew, the description or tagline, a genre, a studio or a collection the title is in; case and "ё" do not matter; see [The search box](#the-search-box)), `unplayed=true|false`, `hidden=true` (the hidden titles instead, for the owner). Sorting: `sort=title|added|year|rating|taken|index|played|duration|random`, `order=asc|desc`. Paging: `limit` (≤ 500), `offset`.
 
 `group=series` lists a series of films once, by its first film, which carries `series`; `total` counts cards, not films, and `sort=added` puts a series where its newest film belongs. It applies to a plain list of a library (`library`, `kind`, sorting, paging). With `parent`, `root`, `collection`, `person`, `genre`, `year`, `q` or `unplayed` every film is listed, and the answer's `grouped` says which of the two it was. Show `series.name` and `series.count` on such a card and open `/collections/{series.id}` from it.
 
@@ -124,6 +126,26 @@ An item summary:
 `series` is the series a film is part of when its library has two or more of its films, and `null` otherwise: films kept together in a folder (numbered or named alike), the set an NFO file names, or the set TMDB keeps a fetched film in; `count` is how many of its films are in this film's library. `languages` are the languages of a film's audio tracks, two-letter codes where the file's tag is a known one. `images.thumb` is a frame from the video: what to show for a film whose `images.poster` is `null`. `fetched` says the title's details came from TMDB; a film or show without it is one `POST /items/{id}/fetch/auto` can do at one click.
 
 Shows contain seasons, seasons contain episodes (`parent_id`), and every season and episode carries the show in `root_id` / `root_title`. For shows and seasons `unplayed` counts unwatched episodes. Albums contain photos and videos.
+
+A hidden title (see `POST /items/{id}/hide`) is left out of every list, row, count and search; its page still opens, with `hidden: true`.
+
+### The search box
+
+Plain words are found anywhere about a title. A word with a field in front looks in one place only, and a value with spaces goes in quotes: `director:"Hayao Miyazaki"`, `actor:hanks`, `writer:`, `person:` (anyone in the cast or crew), `genre:animation`, `studio:ghibli`, `collection:"Harry Potter"`, `title:`, `year:1994`, `year:1990s` (or `90s`, `90-е`), `year:1980-1989`, `year:2000+`, `year:<1990`, `rating:8+`, `rating:<5`, `is:unwatched`, `is:started`, `is:watched`. Fields may be written in Russian too (`режиссёр:`, `актёр:`, `жанр:`, `студия:`, `год:`, `коллекция:`, `рейтинг:`), may start with `@`, and may stand before their value with a space (`director: nolan`). Every word and field has to match. Something that only looks like a field (`http:`) is a plain word; a field whose value cannot mean anything (`year:soon`) matches nothing.
+
+### Collections
+
+`GET /collections/{id}` answers `id`, `name`, `kind`, `auto`, `rule` (`{q, kind}`: the search it keeps to, or `null`), `overview`, `items` (in order: a series by its parts, the rest oldest first), `poster` and `backdrop` (the set's own where TMDB told about it, else a film's), `theme`, `parts`, `facts`, `next`, `people`, `genres`, `set` (TMDB's id of the set), `fetched`, `language` (the language its set's story is in) and `jobs` (its theme's downloads).
+
+- `theme`: `{url, own, from}`. `own: true` is the set's own theme (`/collections/{id}/theme`); otherwise the first of its films that has one (`/files/{id}/stream`, `from` the film), or `null`.
+- `parts`: every film TMDB puts in the set, in the order they came out: `tmdb`, `title`, `year`, `date`, `overview`, `rating`, `poster`, `item` (the library's film, a summary, or `null` for one it lacks) and `upcoming` (not out yet).
+- `facts`: `count`, `first_year`, `last_year`, `runtime` (seconds, all its titles together), `rating` (the average), `watched`, `parts` (how many films the set has), `missing` (out, but not in the library), `upcoming`.
+- `next`: the title to watch next, one already begun or else the first not yet watched, or `null`.
+- `people`: up to 18 people in two or more of its titles: `id`, `name`, `roles` (`director`, `writer`, `actor`), `films`, `image`.
+
+Kinds: `series` (films kept together in a folder, by an NFO or by TMDB's sets), `studio` (made by the server for a well-known studio whose films people look for as one, such as Studio Ghibli, Pixar or Soyuzmultfilm, once the library has two of its films), `director` (made by the server for anyone who directed three or more of the library's films) and `custom` (made by someone: picked by hand, or a kept search). A studio's or director's collection someone deleted is not made again. A collection with a `rule` holds whatever its search finds, and follows the library as it changes.
+
+The set of a series is fetched from TMDB along with its films, once in each language, with its pictures and the posters of the films the library lacks; its theme comes from the theme database when fetches get theme music. `GET /collections/{id}/art/{name}` sends a picture (`poster`, `backdrop`, `part-<TMDB id>`, `?w=` as for images), `GET /collections/{id}/theme` the set's theme.
 
 ## Images
 
@@ -207,8 +229,10 @@ The place in the film is kept by the server while a television plays it: there i
 | `PUT /items/{id}` | Edit `title`, `original_title`, `year`, `overview`, `tagline`, `rating`, `content_rating`, `studio`, `release_date`, `genres`. Edited fields are locked against scans; `{"unlock": ["title"]}` releases them |
 | `POST /items/{id}/images/{kind}` | Upload artwork (multipart field `file`; `kind`: `poster`, `backdrop`, `logo`, `banner`, `thumb`) |
 | `PUT /images/{id}/select`, `DELETE /images/{id}` | Choose which artwork is shown / remove uploaded or fetched artwork |
-| `POST /collections` `{name, overview}`, `PUT`/`DELETE /collections/{id}` | Manage collections |
-| `POST /collections/{id}/items` `{item_id}`, `DELETE /collections/{id}/items/{item}` | Add / remove a title |
+| `POST /collections` `{name, overview, rule?}`, `PUT`/`DELETE /collections/{id}` | Manage collections. `rule: {q, kind}` keeps a search as a collection (`{"q": "genre:animation year:1980s", "kind": "movie"}`); an empty `q` in a `PUT` makes it a plain collection again |
+| `POST /collections/{id}/items` `{item_id}`, `DELETE /collections/{id}/items/{item}` | Add / remove a title. A title taken out of a kept search stays out |
+| `POST /collections/{id}/fetch` | Fetch a series' set from TMDB again (story, pictures, every film of it) and look for its theme; answers `{ok, theme}`, `theme` saying whether a download was queued |
+| `POST /items/{id}/hide`, `DELETE /items/{id}/hide` | Hide a title from every list, row and search, for everyone, or show it again; for what cannot be deleted. A hidden show hides its seasons and episodes, a hidden album its photos |
 | `GET /items/{id}/fetch/search?q=&year=&language=`, `POST /items/{id}/fetch` `{tmdb_id, language?}` | The opt-in TMDB fetch. Without `q` the title is looked up by its own name, then by its original title and by the name its file has. Each name is also tried in plainer forms (without a number in front, without what stands in brackets, by the part in front of a dash or colon), and so is a `q`, which may be a pasted file name: a year in it is used when no `year` is given. The search answers `query` (the name that found something), `year`, `results`, and the language in use: `language` (a tag such as `ru-RU`), `language_name`, `language_auto` (the title's own name decided it) and `languages` (`tag`, `name`) to choose from. `language` in the request sets one for this fetch only; otherwise the `tmdb.language` setting decides. The fetch answers `title`, `language`, `from_english` (pieces of text TMDB lacked in that language and that were taken in English), `images`, `people`, `episodes`, `warnings` |
 | `POST /items/{id}/fetch/auto` | One title at one click: its details, if it is plain which title it is, and the media a fetch also gets. Answers `{fetched, why, media_queued, item}`; with `fetched: false`, `why` says why it was left alone, and `fetch/search` is the way to choose |
 | `GET /fetch`, `POST /fetch/run` `{again?, media_again?}`, `POST /fetch/stop` | The fetch for every film and show: where it stands, one run now, stop the run. See [Fetching for the whole library](#fetching-for-the-whole-library) |

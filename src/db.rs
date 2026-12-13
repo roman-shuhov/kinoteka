@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -243,6 +243,42 @@ INSERT OR IGNORE INTO texts(item_id, lang, title, overview, saved_at)
   FROM items i JOIN items r ON r.id=i.root_id WHERE i.kind IN ('season', 'episode') AND r.meta_lang IS NOT NULL;
 "#;
 
+/// Version 9: a title can be hidden from every list; a collection says what kind of group it is, and can be a search
+/// that keeps itself up to date; every studio a fetch names for a title; what TMDB tells about a set of films, and the
+/// set's theme music.
+const SCHEMA_V9: &str = r#"
+ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;   -- 1: left out of every list, row and search; its page still opens
+ALTER TABLE collections ADD COLUMN kind TEXT NOT NULL DEFAULT 'series';  -- series | studio | director | custom
+ALTER TABLE collections ADD COLUMN rule TEXT;   -- JSON {"q": "studio:\"Studio Ghibli\"", "kind": "movie"}: the search it keeps to
+CREATE TABLE companies(
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  ord INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(item_id, name)
+);
+CREATE INDEX companies_name ON companies(name);
+INSERT OR IGNORE INTO companies(item_id, name) SELECT id, TRIM(studio) FROM items WHERE studio IS NOT NULL AND TRIM(studio)<>'';
+CREATE TABLE sets(
+  tmdb_id INTEGER NOT NULL,
+  lang TEXT NOT NULL,                    -- TMDB's tag (ru-RU)
+  name TEXT,
+  overview TEXT,
+  parts TEXT NOT NULL DEFAULT '[]',      -- JSON: every film TMDB puts in the set, those the library lacks too
+  poster TEXT,                           -- files in the data folder
+  backdrop TEXT,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY(tmdb_id, lang)
+);
+CREATE TABLE set_themes(
+  tmdb_id INTEGER PRIMARY KEY,
+  path TEXT,                             -- the downloaded theme; NULL: none yet
+  origin TEXT,                           -- youtube:<id>
+  checked_at INTEGER NOT NULL
+);
+UPDATE collections SET kind='custom' WHERE auto=0 AND scan_name IS NULL
+  AND NOT EXISTS (SELECT 1 FROM collection_items ci WHERE ci.collection_id=collections.id AND ci.source IN ('folder', 'nfo', 'tmdb'));
+"#;
+
 /// Version 3 adds no tables. Titles are found and put in order by keys kept
 /// next to them, and the way those keys are made changed: accents and "ё" no
 /// longer stand in the way, and names a Mac stored letter-by-part are whole.
@@ -356,6 +392,9 @@ impl Db {
                 if version < 8 {
                     tx.execute_batch(SCHEMA_V8)?;
                 }
+                if version < 9 {
+                    tx.execute_batch(SCHEMA_V9)?;
+                }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;
             }
@@ -368,6 +407,11 @@ impl Db {
         c.busy_timeout(std::time::Duration::from_secs(10))?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
         add_functions(&c)?;
+        // A transaction takes the write lock when it begins. One that read first and wrote later could not take it
+        // once another connection had written meanwhile ("database is locked" at once, waiting would not help);
+        // taken at the start, it waits its turn instead.
+        let mut c = c;
+        c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         Ok(c)
     }
 

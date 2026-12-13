@@ -25,7 +25,10 @@ mod outside;
 mod plugins;
 mod pull;
 mod scan;
+mod search;
+mod sets;
 mod setup;
+mod smart;
 mod tls;
 mod tmdb;
 mod update;
@@ -468,6 +471,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         images: images::Images::new(cfg.clone()),
         updater: update::Updater::new(cfg.clone(), db.clone()),
         pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),
+        smart: smart::Smart::start(db.clone()),
         autofetch: autofetch::AutoFetch::default(),
         tools: RwLock::new(media::tools::Tools::default()),
         tools_probed: std::sync::atomic::AtomicBool::new(false),
@@ -500,6 +504,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         let app = Arc::downgrade(&app);
         scanner.after_each_scan(move |_library| {
             if let Some(app) = app.upgrade() {
+                app.smart.touch();
                 if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {
                     app.autofetch.start(&app, autofetch::Scope::default());
                 }

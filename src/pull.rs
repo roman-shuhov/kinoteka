@@ -177,6 +177,32 @@ pub fn theme_lookup(cfg: &Config, kind: Kind, tmdb_id: Option<i64>, imdb_id: Opt
     }
 }
 
+/// Looks a set of films up in ThemerrDB, by TMDB's id of the set. `Ok(None)` means it has no theme song there.
+pub fn set_theme_lookup(cfg: &Config, set: i64) -> Result<Option<String>> {
+    if cfg.offline {
+        return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+    }
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build();
+    let mut last_error = None;
+    for base in &cfg.themes_api {
+        let url = format!("{}/movie_collections/themoviedb/{set}.json", base.trim_end_matches('/'));
+        match agent.get(&url).set("User-Agent", &format!("kinoteka/{VERSION}")).call() {
+            Ok(res) => {
+                let mut body = String::new();
+                res.into_reader().take(2 * 1024 * 1024).read_to_string(&mut body)?;
+                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                return Ok(v["youtube_theme_url"].as_str().and_then(youtube_id));
+            }
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(e) => last_error = Some(crate::util::net_reason(&e)),
+        }
+    }
+    match last_error {
+        Some(e) => Err(AppError::unavailable(format!("could not reach the theme database ({e})"))),
+        None => Ok(None),
+    }
+}
+
 /// The kinds of media a fetch can be told to get as well, in the order they are kept in:
 /// the one best trailer, everything TMDB lists (trailers included), the theme song.
 pub const MEDIA_KINDS: [&str; 3] = ["trailer", "extras", "theme"];
@@ -260,8 +286,12 @@ pub struct Listing {
 #[derive(Clone, Debug, Serialize)]
 pub struct Job {
     pub id: u64,
+    /// The title the download is for; 0 for the theme of a set of films.
     pub item_id: i64,
     pub item_title: String,
+    /// The set of films (TMDB's id) a set's theme is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_tmdb: Option<i64>,
     /// `video` or `theme`
     pub what: &'static str,
     pub key: String,
@@ -488,6 +518,7 @@ impl PullManager {
                 id: self.next_id.fetch_add(1, Ordering::SeqCst),
                 item_id,
                 item_title: info.title.clone(),
+                set_tmdb: None,
                 what: w.what,
                 key: w.key,
                 name: w.name,
@@ -504,6 +535,53 @@ impl PullManager {
             jobs.push(job);
         }
         Ok(added)
+    }
+
+    /// Queues the theme of a set of films (`youtube:<id>`), unless it is queued or there already.
+    pub fn enqueue_set_theme(&self, set: i64, name: &str, key: String, auto: bool) -> Result<Option<Job>> {
+        if self.cfg.offline {
+            return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+        }
+        if source_url(&key).is_none() {
+            return Err(AppError::bad(format!("\"{key}\" is not something that can be pulled")));
+        }
+        let have: Option<String> = self
+            .db
+            .get()?
+            .query_row("SELECT origin FROM set_themes WHERE tmdb_id=?1 AND path IS NOT NULL", [set], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if have.as_deref() == Some(key.as_str()) {
+            return Ok(None);
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if jobs.iter().any(|j| j.set_tmdb == Some(set) && j.key == key && j.finished_at.is_none()) {
+            return Ok(None);
+        }
+        let job = Job {
+            id: self.next_id.fetch_add(1, Ordering::SeqCst),
+            item_id: 0,
+            item_title: name.to_string(),
+            set_tmdb: Some(set),
+            what: "set-theme",
+            key,
+            name: "Theme".into(),
+            extra_type: "theme".into(),
+            state: "queued",
+            auto,
+            percent: 0.0,
+            error: None,
+            created_at: now(),
+            finished_at: None,
+        };
+        let _ = self.queue.lock().unwrap().send(());
+        jobs.push(job.clone());
+        Ok(Some(job))
+    }
+
+    /// The downloads for one set of films.
+    pub fn set_jobs(&self, set: i64) -> Vec<Job> {
+        self.jobs.lock().unwrap().iter().filter(|j| j.set_tmdb == Some(set)).cloned().collect()
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Job)) {
@@ -545,8 +623,10 @@ impl PullManager {
                     j.percent = 100.0;
                     j.finished_at = Some(now());
                 });
-                let payload = self.db.get().map(|c| crate::api::items::item_event(&c, job.item_id)).unwrap_or(Value::Null);
-                self.events.emit("item.updated", payload);
+                if job.set_tmdb.is_none() {
+                    let payload = self.db.get().map(|c| crate::api::items::item_event(&c, job.item_id)).unwrap_or(Value::Null);
+                    self.events.emit("item.updated", payload);
+                }
             }
             Err(e) => {
                 let message = e.message();
@@ -569,7 +649,7 @@ impl PullManager {
         let work = self.work_dir(job.id);
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
-        let theme = job.what == "theme";
+        let theme = job.what == "theme" || job.what == "set-theme";
 
         let mut cmd = Command::new(&self.cfg.ytdlp);
         cmd.args([
@@ -668,13 +748,34 @@ impl PullManager {
             .ok_or_else(|| AppError::unavailable("the download finished but produced no file"))?;
         let ext = crate::scan::names::ext_of(&produced);
         let safe_key = job.key.replace(':', "-");
-        let dir = self.cfg.meta_dir().join("items").join(job.item_id.to_string()).join(if theme { "music" } else { "extras" });
+        let dir = match job.set_tmdb {
+            Some(set) => crate::sets::folder(&self.cfg, set),
+            None => self.cfg.meta_dir().join("items").join(job.item_id.to_string()).join(if theme { "music" } else { "extras" }),
+        };
         std::fs::create_dir_all(&dir)?;
         let dest = dir.join(format!("{safe_key}.{ext}"));
         if std::fs::rename(&produced, &dest).is_err() {
             std::fs::copy(&produced, &dest)?; // the cache may live on another disk
         }
-        self.record(job, &dest)
+        match job.set_tmdb {
+            Some(set) => self.record_set_theme(set, job, &dest),
+            None => self.record(job, &dest),
+        }
+    }
+
+    /// Keeps a set's downloaded theme as the set's; the one it replaces is removed.
+    fn record_set_theme(&self, set: i64, job: &Job, path: &Path) -> Result<()> {
+        let c = self.db.get()?;
+        let old: Option<String> = c.query_row("SELECT path FROM set_themes WHERE tmdb_id=?1", [set], |r| r.get(0)).optional()?.flatten();
+        c.execute(
+            "INSERT INTO set_themes(tmdb_id, path, origin, checked_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(tmdb_id) DO UPDATE SET path=excluded.path, origin=excluded.origin, checked_at=excluded.checked_at",
+            params![set, path_str(path), job.key, now()],
+        )?;
+        if let Some(old) = old.filter(|o| Path::new(o) != path && Path::new(o).starts_with(self.cfg.meta_dir())) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
     }
 
     /// Adds the downloaded file to the title, analysed and ready to play.
@@ -817,6 +918,7 @@ mod tests {
             id,
             item_id: 1,
             item_title: String::new(),
+            set_tmdb: None,
             what: "video",
             key: format!("youtube:{id:011}"),
             name: String::new(),

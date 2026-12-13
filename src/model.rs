@@ -63,6 +63,11 @@ pub const ITEM_FROM: &str = "FROM items i LEFT JOIN playstate p ON p.item_id=i.i
        WHERE ci.item_id=i.id AND ci.source IN ('folder', 'nfo', 'tmdb')
        ORDER BY (ci.source='folder') DESC, (ci.source='nfo') DESC, ci.collection_id LIMIT 1)";
 
+/// True for every title nobody hid: not hidden itself, nor its show, nor the season or album it is in. Pair with
+/// [`ITEM_FROM`]. A hidden title is left out of every list, row and search, and its page still opens.
+pub const SHOWN: &str =
+    "(i.hidden=0 AND COALESCE(r.hidden,0)=0 AND NOT EXISTS (SELECT 1 FROM items h WHERE h.id=i.parent_id AND h.hidden=1))";
+
 /// How much of a film there is on disk: the size of its largest file.
 fn film_size(alias: &str) -> String {
     format!("COALESCE((SELECT MAX(f.size) FROM files f WHERE f.item_id={alias}.id AND f.role='main'), 0)")
@@ -96,7 +101,7 @@ pub fn copies_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<i64>> {
 fn series_films() -> String {
     format!(
         "collection_items x JOIN items xi ON xi.id=x.item_id
-         WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND {}",
+         WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND xi.hidden=0 AND {}",
         not_a_copy("xi")
     )
 }
@@ -280,6 +285,8 @@ pub struct ItemQuery {
     /// For an app: nothing from a library of photos. Set by the server, never by the query string.
     #[serde(skip)]
     pub media_only: bool,
+    /// `true` lists the hidden titles instead of the shown ones. Only for the owner: the server drops it for anyone else.
+    pub hidden: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -292,7 +299,8 @@ pub struct ItemPage {
     pub grouped: bool,
 }
 
-pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
+/// The WHERE clause a query asks for, its values, and whether a series of films is to be listed once.
+fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
     let mut wh: Vec<String> = Vec::new();
     let mut args: Vec<Value> = Vec::new();
     if q.media_only {
@@ -332,28 +340,18 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
         args.push(v.into());
     }
     if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        // One box for everything: each word has to turn up somewhere — the title, the year, someone in the cast or
-        // crew, the description, a genre, the studio or a collection the title is in.
-        for word in crate::util::search_key(&[Some(text)]).split_whitespace() {
-            let like = format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-            let mut anywhere = vec![
-                "i.search LIKE ? ESCAPE '\\'",
-                "kt_fold(i.overview) LIKE ? ESCAPE '\\'",
-                "kt_fold(i.tagline) LIKE ? ESCAPE '\\'",
-                "kt_fold(i.studio) LIKE ? ESCAPE '\\'",
-                "i.id IN (SELECT cr.item_id FROM credits cr WHERE cr.person_id IN
-                   (SELECT pe.id FROM people pe WHERE kt_fold(pe.name) LIKE ? ESCAPE '\\'))",
-                "i.id IN (SELECT g.item_id FROM genres g WHERE kt_fold(g.name) LIKE ? ESCAPE '\\')",
-                "i.id IN (SELECT ci.item_id FROM collection_items ci JOIN collections co ON co.id=ci.collection_id
-                   WHERE kt_fold(co.name) LIKE ? ESCAPE '\\')",
-            ];
-            args.extend(std::iter::repeat_n(Value::from(like), anywhere.len()));
-            if word.len() == 4 && word.bytes().all(|b| b.is_ascii_digit()) {
-                anywhere.push("i.year=?");
-                args.push(word.parse::<i64>().unwrap_or_default().into());
-            }
-            wh.push(format!("({})", anywhere.join(" OR ")));
-        }
+        // One box for everything: plain words anywhere about a title, `field:value` in one place.
+        let (conditions, values) = crate::search::conditions(&crate::search::parse(text));
+        wh.extend(conditions);
+        args.extend(values);
+    }
+    if q.hidden == Some(true) {
+        wh.push("i.hidden=1".into());
+    } else if q.parent.is_some() || q.root.is_some() {
+        // Inside a show or an album someone opened: what it holds, but for what was hidden on its own.
+        wh.push("i.hidden=0".into());
+    } else {
+        wh.push(SHOWN.into());
     }
     match q.unplayed {
         Some(true) => wh.push("COALESCE(p.played,0)=0".into()),
@@ -376,6 +374,25 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
         wh.push(one_per_series());
     }
     let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
+    (where_sql, args, grouped)
+}
+
+/// `SELECT i.id AS id …` for the titles a query matches, and its values: to join other tables to.
+pub fn id_subquery(q: &ItemQuery) -> (String, Vec<Value>) {
+    let (where_sql, args, _) = item_filter(q);
+    (format!("SELECT i.id AS id {ITEM_FROM} {where_sql}"), args)
+}
+
+/// Every title a query matches, by id, oldest first: what a collection that keeps to a search holds.
+pub fn matching_ids(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<Vec<i64>> {
+    let (where_sql, args, _) = item_filter(q);
+    let mut stmt = conn.prepare(&format!("SELECT i.id {ITEM_FROM} {where_sql} ORDER BY i.year IS NULL, i.year, i.sort_title, i.id"))?;
+    let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
+    let (where_sql, args, grouped) = item_filter(q);
     let desc = q.order.as_deref() == Some("desc");
     let dir = if desc { "DESC" } else { "ASC" };
     let order = match q.sort.as_deref().unwrap_or("title") {
@@ -604,10 +621,15 @@ pub fn credits_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_js
 
 pub fn collections_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT c.id, c.name FROM collections c JOIN collection_items ci ON ci.collection_id=c.id
-         WHERE ci.item_id=?1 AND (c.auto=0 OR (SELECT COUNT(*) FROM collection_items n WHERE n.collection_id=c.id) >= 2) ORDER BY c.name",
+        "SELECT c.id, c.name, c.kind, (SELECT COUNT(*) FROM collection_items n JOIN items ni ON ni.id=n.item_id
+                                        WHERE n.collection_id=c.id AND ni.hidden=0) AS count
+         FROM collections c JOIN collection_items ci ON ci.collection_id=c.id
+         WHERE ci.item_id=?1 AND (c.auto=0 OR count >= 2)
+         ORDER BY CASE c.kind WHEN 'series' THEN 0 WHEN 'studio' THEN 1 WHEN 'director' THEN 2 ELSE 3 END, c.name",
     )?;
-    let rows = stmt.query_map([item], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })))?;
+    let rows = stmt.query_map([item], |r| {
+        Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "count": r.get::<_, i64>(3)? }))
+    })?;
     rows.collect()
 }
 
