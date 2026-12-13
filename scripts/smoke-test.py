@@ -112,6 +112,12 @@ CATALOG = {
         "ru": {"title": "Головоломка", "overview": "Эмоции Райли.", "tagline": "", "genres": ["мультфильм"], "collection": "Головоломка (Коллекция)"},
         "en": {"title": "Inside Out", "overview": "Riley's emotions.", "tagline": "", "genres": ["Animation"], "collection": "Inside Out Collection"},
     },
+    # Named on disk in Latin letters, the way Russian is often spelled out.
+    ("movie", 328111): {
+        "names": ["тайная жизнь домашних животных", "the secret life of pets"], "date": "2016-06-18", "original": "The Secret Life of Pets", "imdb": "tt2709768",
+        "ru": {"title": "Тайная жизнь домашних животных", "overview": "Макс и Дюк.", "tagline": "", "genres": ["мультфильм"]},
+        "en": {"title": "The Secret Life of Pets", "overview": "Max and Duke.", "tagline": "", "genres": ["Animation"]},
+    },
     ("movie", 949): {
         "names": ["heat", "схватка"], "date": "1995-12-15", "original": "Heat", "imdb": "tt0113277",
         "ru": {"title": "Схватка", "overview": "Полицейский и вор.", "tagline": "", "genres": ["криминал"]},
@@ -1432,6 +1438,62 @@ def main():
         r = call("POST", f"/items/{ono['id']}/fetch", {"tmdb_id": 346364}, headers=home)
         jobs = pulls_done(ono["id"])
         check("a title placed by hand gets its media as well", r.get("media_queued") == 1 and media_of(ono["id"]) == (["youtube:itTrailerAA"], []), str(r)[:200] + str(jobs)[:200])
+        # Heat is in two libraries now. Each library lists its own copy; a list across the libraries has the film once,
+        # and its page has the other copy to play.
+        libs_now = {l["name"]: l["id"] for l in call("GET", "/libraries", headers=home)["libraries"]}
+        heats = lambda extra="": [i["id"] for i in call("GET", f"/items?kind=movie&limit=200&q=heat{extra}", headers=home)["items"] if i["title"] == "Heat"]
+        across, in_movies, in_series = heats(), heats(f"&library={libs_now['Movies']}"), heats(f"&library={series_lib}")
+        page = call("GET", f"/items/{across[0]}", headers=home) if len(across) == 1 else {}
+        check("a film in two libraries is listed once across them, each library lists its own, and its page has the other to play",
+              len(across) == 1 and len(in_movies) == 1 and len(in_series) == 1 and in_movies != in_series and set(across) <= set(in_movies + in_series)
+              and page.get("copies") == [i for i in in_movies + in_series if i != across[0]]
+              and [f.get("copy_item") for f in page.get("files", [])][-1:] == page.get("copies"), str([across, in_movies, in_series, page.get("copies")]))
+        # Before anything is fetched, two films of one name and year are copies too.
+        svoi_files = [place("movies/Свои (2004).mkv"), place("series/Свои (2004).mkv")]
+        for lib in (libs_now["Фильмы"], series_lib):
+            call("POST", f"/libraries/{lib}/scan", headers=home)
+        scans_done()
+        svoi = lambda extra="": [i for i in call("GET", "/items?kind=movie&limit=200&q=" + urllib.parse.quote("свои") + extra, headers=home)["items"]
+                                 if i["title"] == "Свои"]
+        once, both = svoi(), svoi("&copies=true")
+        check("two films not fetched yet, of one name and year, are listed once, with the other as a version",
+              len(once) == 1 and len(both) == 2 and once[0]["fetched"] is False
+              and call("GET", f"/items/{once[0]['id']}", headers=home).get("copies") == [i["id"] for i in both if i["id"] != once[0]["id"]],
+              str([once, both])[:400])
+        for path in svoi_files:
+            os.remove(path)
+        for lib in (libs_now["Фильмы"], series_lib):
+            call("POST", f"/libraries/{lib}/scan", headers=home)
+        scans_done()
+        # A Russian name spelled in Latin letters is looked for as Russian spells it, and, with the language on
+        # "auto", fetched in Russian.
+        was = call("GET", "/settings", headers=home).get("tmdb.language")
+        call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
+        StandIn.asked.clear()
+        spelled_file = place("movies/Tainaya zhizn` domashnih zhyvotnyh (2016).mkv")
+        call("POST", f"/libraries/{libs_now['Фильмы']}/scan", headers=home)
+        scans_done()
+        time.sleep(0.5)
+        fetch_done()
+        pets_of = lambda: [i for i in call("GET", f"/items?kind=movie&library={libs_now['Фильмы']}&limit=200", headers=home)["items"] if i.get("year") == 2016]
+        pets = pets_of()
+        if pets and not pets[0]["fetched"]:
+            call("POST", f"/items/{pets[0]['id']}/fetch/auto", {}, headers=home)
+            pets = pets_of()
+        searched = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/movie")]
+        # Typed without the mark for ь, the name written back is a word off; TMDB still finds the film by its first words.
+        window = call("GET", f"/items/{pets[0]['id']}/fetch/search?q=" + urllib.parse.quote("Tainaya zhizn domashnih zhivotnyh"), headers=home) if pets else {}
+        check("a Russian name spelled in Latin letters is found as Russian spells it, fetched in Russian, and found so in the Fetch window too",
+              len(pets) == 1 and pets[0]["title"] == "Тайная жизнь домашних животных" and pets[0]["fetched"] is True
+              and (["Тайная жизнь домашних животных"], ["ru-RU"]) in [(q.get("query"), q.get("language")) for q in searched]
+              and (window.get("query") or "").startswith("Тайная") and window.get("language") == "ru-RU"
+              and [c["tmdb_id"] for c in window.get("results", [])][:1] == [328111],
+              str([(i["title"], i["fetched"]) for i in pets]) + str([(q.get("query"), q.get("language")) for q in searched])
+              + str([window.get("query"), window.get("language"), [c["tmdb_id"] for c in window.get("results", [])]]))
+        os.remove(spelled_file)
+        call("POST", f"/libraries/{libs_now['Фильмы']}/scan", headers=home)
+        scans_done()
+        call("PUT", "/settings", {"tmdb.language": was}, headers=home)
         # A run can be stopped while it downloads; what it did not get to waits for the next one.
         call("POST", "/fetch/run", {"media_again": True}, headers=home)
         call("POST", "/fetch/stop", headers=home)

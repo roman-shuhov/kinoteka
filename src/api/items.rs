@@ -64,8 +64,8 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
         o.insert("all_images".into(), json!(model::images_of(&c, id)?));
         let files = model::files_of(&c, id)?;
         let of_role = |role: &str| json!(files.iter().filter(|f| f.role == role).map(model::file_json).collect::<Vec<_>>());
-        // The film's own files, then those of its other copies in this library: versions of it to play, each
-        // saying which title it belongs to.
+        // The film's own files, then those of its other copies, in this library or another: versions of it to play,
+        // each saying which title it belongs to.
         let mut versions: Vec<Value> = files.iter().filter(|f| f.role == "main").map(model::file_json).collect();
         let copies = model::copies_of(&c, id)?;
         for copy in &copies {

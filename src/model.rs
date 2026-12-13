@@ -73,26 +73,46 @@ fn film_size(alias: &str) -> String {
     format!("COALESCE((SELECT MAX(f.size) FROM files f WHERE f.item_id={alias}.id AND f.role='main'), 0)")
 }
 
-/// True for every title but the second copies of a film. Two films in one
-/// library that TMDB knows as one film are two copies of it: the one with
-/// the largest file is shown (the earlier one where they are as large), and
-/// the others are reached from its page, as versions of it. A film TMDB does
-/// not know yet is a copy of nothing.
-pub fn not_a_copy(alias: &str) -> String {
-    let (mine, theirs) = (film_size(alias), film_size("o"));
+/// What makes film `o` a copy of film `{alias}`: TMDB knows the two as one film; or neither is fetched yet, and
+/// they have the same name and the same year.
+fn same_film(alias: &str) -> String {
     format!(
-        "NOT ({alias}.kind='movie' AND {alias}.tmdb_id IS NOT NULL AND EXISTS (
-           SELECT 1 FROM items o WHERE o.tmdb_id={alias}.tmdb_id AND o.kind='movie' AND o.library_id={alias}.library_id AND o.id<>{alias}.id
-             AND ({theirs} > {mine} OR ({theirs} = {mine} AND o.id < {alias}.id))))"
+        "(o.tmdb_id={a}.tmdb_id OR ({a}.tmdb_id IS NULL AND o.tmdb_id IS NULL AND {a}.year IS NOT NULL
+           AND o.year={a}.year AND o.sort_title={a}.sort_title))",
+        a = alias
     )
 }
 
-/// The other copies of a film: the films of its library that TMDB knows as the same film.
+fn copy_filter(alias: &str, scope: &str) -> String {
+    let (mine, theirs) = (film_size(alias), film_size("o"));
+    format!(
+        "NOT ({alias}.kind='movie' AND EXISTS (
+           SELECT 1 FROM items o WHERE o.kind='movie' AND o.id<>{alias}.id {scope} AND {same}
+             AND ({theirs} > {mine} OR ({theirs} = {mine} AND o.id < {alias}.id))))",
+        same = same_film(alias)
+    )
+}
+
+/// True for every title but the second copies of a film. Two films are two copies of one when TMDB knows them as
+/// one film, or, before either is fetched, when they have the same name and year; in one library or in two. The
+/// one with the largest file is shown (the earlier one where they are as large), and the others are reached from
+/// its page, as versions of it.
+pub fn not_a_copy(alias: &str) -> String {
+    copy_filter(alias, "")
+}
+
+/// The same within one library: the list of a library shows its own copy of a film that another library has too.
+pub fn not_a_copy_in_library(alias: &str) -> String {
+    copy_filter(alias, &format!("AND o.library_id={alias}.library_id"))
+}
+
+/// The other copies of a film, in any library.
 pub fn copies_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT o.id FROM items i JOIN items o ON o.tmdb_id=i.tmdb_id AND o.kind='movie' AND o.library_id=i.library_id AND o.id<>i.id
-         WHERE i.id=?1 AND i.kind='movie' AND i.tmdb_id IS NOT NULL ORDER BY o.id",
-    )?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT o.id FROM items i JOIN items o ON o.kind='movie' AND o.id<>i.id AND {}
+         WHERE i.id=?1 AND i.kind='movie' ORDER BY o.id",
+        same_film("i")
+    ))?;
     let rows = stmt.query_map([item], |r| r.get(0))?;
     rows.collect()
 }
@@ -102,7 +122,7 @@ fn series_films() -> String {
     format!(
         "collection_items x JOIN items xi ON xi.id=x.item_id
          WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND xi.hidden=0 AND {}",
-        not_a_copy("xi")
+        not_a_copy_in_library("xi")
     )
 }
 
@@ -359,7 +379,8 @@ fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
         None => {}
     }
     if q.copies != Some(true) {
-        wh.push(not_a_copy("i"));
+        // One library's list shows its own copy of a film; a list across the libraries shows the film once.
+        wh.push(if q.library.is_some() { not_a_copy_in_library("i") } else { not_a_copy("i") });
     }
     let narrowed = q.parent.is_some()
         || q.root.is_some()

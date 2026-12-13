@@ -524,6 +524,20 @@ function music(item, ctx) {
   return section;
 }
 
+/** On the page of a film or show whose details were never fetched: the same one click as on its card. */
+function fetchNowButton(item, ctx) {
+  if (item.fetched || !['movie', 'show'].includes(item.kind) || !who.can_manage) return null;
+  const slot = h('span', { hidden: true });
+  fetchState().then((f) => {
+    const onFetch = fetchAtOneClick(ctx, f);
+    if (onFetch) {
+      slot.replaceWith(h('button', { class: 'btn', type: 'button', title: t('Fetch its details'), onclick: (e) => onFetch(item, e.currentTarget) },
+        icon('fetch'), t('Fetch details')));
+    }
+  });
+  return slot;
+}
+
 function moreButton(item, ctx) {
   if (!who.can_manage) return null; // editing, artwork and fetching are for admins
   return h('button', { class: 'btn', type: 'button', 'aria-label': t('More actions'), onclick: () => moreActions(item, ctx.refresh) }, icon('more'), t('More'));
@@ -593,7 +607,7 @@ function titlePage(ctx, item) {
           [t('Score'), item.rating ? item.rating.toFixed(1) : null], [t('Edition'), item.edition], [t('Audio'), languageBoxes(item, 6)]]),
         h('div', { class: 'btn-row' }, playButtons(item, ctx),
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, t('Trailer')) : null,
-          watchedButton(item, ctx), moreButton(item, ctx)),
+          fetchNowButton(item, ctx), watchedButton(item, ctx), moreButton(item, ctx)),
         item.overview ? h('p', { class: 'overview' }, item.overview) : null,
         collectionLinks(item),
       ],
@@ -634,7 +648,7 @@ function showPage(ctx, show, wantedSeason) {
         show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
         facts([[t('Year'), show.year], [t('Seasons'), seasons.filter((s) => s.index > 0).length || null], [t('Rated'), show.content_rating],
           [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
-        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, watchedButton(show, ctx), moreButton(show, ctx)),
+        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, fetchNowButton(show, ctx), watchedButton(show, ctx), moreButton(show, ctx)),
         show.overview ? h('p', { class: 'overview' }, show.overview) : null,
         collectionLinks(show),
       ],

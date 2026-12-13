@@ -197,7 +197,7 @@ export function posterCard(it, opts = {}) {
   // The button sits on the card, not in it: a link cannot hold a button. A remote's arrows pass it by.
   return h('div', { class: 'card-wrap' }, card,
     h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
-      onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch')));
+      onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
 }
 
 /** Landscape card for episodes, home videos, extras and albums. */

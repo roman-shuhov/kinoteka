@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -243,6 +243,11 @@ INSERT OR IGNORE INTO texts(item_id, lang, title, overview, saved_at)
   FROM items i JOIN items r ON r.id=i.root_id WHERE i.kind IN ('season', 'episode') AND r.meta_lang IS NOT NULL;
 "#;
 
+/// Version 10: films not fetched yet are found as copies of one another by their name and year, wherever they are.
+const SCHEMA_V10: &str = r#"
+CREATE INDEX items_unfetched_film ON items(sort_title, year) WHERE kind='movie' AND tmdb_id IS NULL;
+"#;
+
 /// Version 9: a title can be hidden from every list; a collection says what kind of group it is, and can be a search
 /// that keeps itself up to date; every studio a fetch names for a title; what TMDB tells about a set of films, and the
 /// set's theme music.
@@ -394,6 +399,9 @@ impl Db {
                 }
                 if version < 9 {
                     tx.execute_batch(SCHEMA_V9)?;
+                }
+                if version < 10 {
+                    tx.execute_batch(SCHEMA_V10)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

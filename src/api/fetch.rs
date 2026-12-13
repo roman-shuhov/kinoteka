@@ -82,6 +82,11 @@ pub(crate) struct Names {
     /// The series the film's folder puts it in. A TMDB title that begins
     /// with it, of the film's year, is a part of that series.
     pub series: Vec<String>,
+    /// Its names in Latin letters that may be Russian spelled out, each with
+    /// the same written back in Cyrillic: "Tainaya zhizn` domashnih
+    /// zhyvotnyh", "Тайная жизнь домашних животных". Looked for in Russian
+    /// when nothing was found under the names as they are.
+    pub russian: Vec<(String, String)>,
 }
 
 impl Names {
@@ -154,7 +159,21 @@ pub(crate) fn names_of(info: &ItemInfo) -> Names {
             }
         }
     }
-    Names { own, fronts, series: info.series.clone() }
+    let russian = spelled_russian(&own);
+    Names { own, fronts, series: info.series.clone(), russian }
+}
+
+/// The names of `own` that may be Russian in Latin letters, at most two, with each written back in Cyrillic.
+pub(crate) fn spelled_russian(own: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for name in own.iter().filter(|n| crate::translit::may_be_russian(n)) {
+        let cyrillic = crate::translit::to_cyrillic(name);
+        if !out.iter().any(|(_, c)| c.to_lowercase() == cyrillic.to_lowercase()) {
+            out.push((name.clone(), cyrillic));
+        }
+    }
+    out.truncate(2);
+    out
 }
 
 fn s(v: &Value) -> Option<String> {
@@ -232,7 +251,30 @@ pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): 
                 break;
             }
         }
-        let (query, found) = tried;
+        let (mut query, mut found) = tried;
+        let mut shown_in = pick.tag.clone();
+        if found.is_empty() {
+            let spelled = match custom {
+                Some(text) => spelled_russian(&[text.to_string()]),
+                None => names_of(&info).russian,
+            };
+            // In Russian, unless a language was chosen for this search: the answers are then named as the file means.
+            let (ru, ru_tag) = if pick.auto {
+                let tag = lang::tmdb_tag("ru");
+                (Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&tag), tag)
+            } else {
+                (tmdb.clone(), pick.tag.clone())
+            };
+            'spelled: for (_, cyrillic) in &spelled {
+                for q in crate::translit::queries(cyrillic) {
+                    let answers = ru.search(info.kind, &q, year)?;
+                    if !answers.is_empty() {
+                        (query, found, shown_in) = (q, answers, ru_tag);
+                        break 'spelled;
+                    }
+                }
+            }
+        }
         let mut list: Vec<Value> = found.iter().map(|r| candidate(info.kind, r, false)).collect();
 
         // Ids from an NFO file or a `{tmdb-123}` folder tag beat any search.
@@ -253,11 +295,11 @@ pub async fn search(State(app): State<AppState>, Path(id): Path<i64>, Query(q): 
         Ok(json!({
             "query": query,
             "year": year,
-            "language": pick.tag,
-            "language_name": lang::name(&pick.tag),
+            "language": shown_in,
+            "language_name": lang::name(&shown_in),
             // Whether the title's own name decided the language (Settings on "auto", none asked for here).
             "language_auto": pick.auto,
-            "languages": lang::choices_json(&pick.tag),
+            "languages": lang::choices_json(&shown_in),
             "results": list,
         }))
     })

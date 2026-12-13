@@ -470,12 +470,14 @@ impl AutoFetch {
         if shown {
             self.status.lock().unwrap().current = Some(info.title.clone());
         }
-        let found = match info.tmdb_id {
-            Some(tmdb_id) => Choice::One(tmdb_id),
+        let (found, named_in) = match info.tmdb_id {
+            Some(tmdb_id) => (Choice::One(tmdb_id), None),
             None => self.look_up(app, &info)?,
         };
+        // Found as a Russian name spelled in Latin letters: with the language on "auto", its details are in Russian too.
+        let language = named_in.filter(|_| lang::stored(&app.db) == lang::AUTO);
         let note = match found {
-            Choice::One(tmdb_id) => match fetch_into(app, id, tmdb_id, None) {
+            Choice::One(tmdb_id) => match fetch_into(app, id, tmdb_id, language.as_deref()) {
                 Ok(_) => {
                     let payload = app.db.get().map(|c| crate::api::items::item_event(&c, id)).unwrap_or(Value::Null);
                     app.events.emit("item.updated", payload);
@@ -508,13 +510,15 @@ impl AutoFetch {
         Ok((why, queued))
     }
 
-    /// Searches TMDB under each name the title goes by, until one search gives a plain answer.
-    fn look_up(&self, app: &AppState, info: &ItemInfo) -> Result<Choice> {
+    /// Searches TMDB under each name the title goes by, until one search gives a plain answer. Says the language
+    /// the title turned out to be named in, where that is not what its letters say: Russian, for a Russian name
+    /// spelled in Latin letters.
+    fn look_up(&self, app: &AppState, info: &ItemInfo) -> Result<(Choice, Option<String>)> {
         let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?;
         if let Some(imdb) = &info.imdb_id {
             // An id from an NFO file or a folder tag says more than any name.
             if let Some(id) = tmdb.find_by_imdb(info.kind, imdb)? {
-                return Ok(Choice::One(id));
+                return Ok((Choice::One(id), None));
             }
         }
         let names = names_of(info);
@@ -525,14 +529,61 @@ impl AutoFetch {
             let tmdb = tmdb.clone().in_language(&language);
             for name in names.to_search() {
                 match choose(info.kind, &names, info.year, &tmdb.search(info.kind, &name, info.year)?) {
-                    Choice::One(id) => return Ok(Choice::One(id)),
+                    Choice::One(id) => return Ok((Choice::One(id), None)),
                     Choice::Several => least = Choice::Several,
                     Choice::Unlike if least == Choice::Nothing => least = Choice::Unlike,
                     _ => {}
                 }
             }
         }
-        Ok(least)
+        // A Russian name spelled in Latin letters: looked for as Russian spells it, in Russian. An answer is taken
+        // only when its name is the same name spelled another way.
+        if !names.russian.is_empty() {
+            let ru = lang::tmdb_tag("ru");
+            let tmdb = tmdb.clone().in_language(&ru);
+            for (latin, cyrillic) in &names.russian {
+                for query in crate::translit::queries(cyrillic) {
+                    match choose_spelled(info.kind, latin, info.year, &tmdb.search(info.kind, &query, info.year)?) {
+                        Some(Choice::One(id)) => return Ok((Choice::One(id), Some(ru))),
+                        Some(_) => least = Choice::Several,
+                        None => {}
+                    }
+                }
+            }
+        }
+        Ok((least, None))
+    }
+}
+
+/// Among TMDB's answers, the title whose name, in either alphabet, is `latin` spelled another way; of the year, where
+/// it is known (or the next or last, as release dates differ by country). None when no answer spells the name.
+fn choose_spelled(kind: Kind, latin: &str, year: Option<i32>, results: &[Value]) -> Option<Choice> {
+    let key = crate::translit::skeleton(latin);
+    if key.chars().count() < 3 {
+        return None;
+    }
+    let (title, original, date) = match kind {
+        Kind::Movie => ("title", "original_title", "release_date"),
+        Kind::Tv => ("name", "original_name", "first_air_date"),
+    };
+    let mut same: Vec<(i64, Option<i32>)> = Vec::new();
+    for r in results {
+        let spelled = [title, original].iter().filter_map(|f| r[*f].as_str()).any(|t| crate::translit::skeleton(t) == key);
+        if let (true, Some(id)) = (spelled, r["id"].as_i64()) {
+            if !same.iter().any(|(i, _)| *i == id) {
+                same.push((id, r[date].as_str().and_then(|d| d.get(0..4)).and_then(|y| y.parse().ok())));
+            }
+        }
+    }
+    let pick = |ids: Vec<i64>| match ids.len() {
+        0 => None,
+        1 => Some(Choice::One(ids[0])),
+        _ => Some(Choice::Several),
+    };
+    match year {
+        Some(y) => pick(same.iter().filter(|(_, ry)| *ry == Some(y)).map(|(id, _)| *id).collect())
+            .or_else(|| pick(same.iter().filter(|(_, ry)| ry.is_some_and(|r| (r - y).abs() == 1)).map(|(id, _)| *id).collect())),
+        None => pick(same.iter().map(|(id, _)| *id).collect()),
     }
 }
 
@@ -722,6 +773,26 @@ pub fn waiting(conn: &rusqlite::Connection, setting: &str) -> rusqlite::Result<(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_russian_name_spelled_in_latin_letters_is_taken_only_when_it_is_the_same_name() {
+        let answers = vec![
+            json!({"id": 1, "title": "Тайная жизнь домашних животных", "original_title": "The Secret Life of Pets", "release_date": "2016-06-18"}),
+            json!({"id": 2, "title": "Тайная жизнь домашних животных 2", "original_title": "The Secret Life of Pets 2", "release_date": "2019-05-24"}),
+            json!({"id": 3, "title": "Тайная жизнь пчёл", "original_title": "The Secret Life of Bees", "release_date": "2008-09-17"}),
+        ];
+        let spelled = "Tainaya zhizn` domashnih zhyvotnyh";
+        assert_eq!(choose_spelled(Kind::Movie, spelled, Some(2016), &answers), Some(Choice::One(1)));
+        assert_eq!(
+            choose_spelled(Kind::Movie, spelled, Some(2017), &answers),
+            Some(Choice::One(1)),
+            "a year off, as dates differ by country"
+        );
+        assert_eq!(choose_spelled(Kind::Movie, spelled, None, &answers), Some(Choice::One(1)));
+        assert_eq!(choose_spelled(Kind::Movie, spelled, Some(2010), &answers), None, "the name, but not of that year");
+        assert_eq!(choose_spelled(Kind::Movie, "Tainaya zhizn", None, &answers), None, "a name that is only the start of theirs");
+        assert_eq!(choose_spelled(Kind::Movie, "Big Buck Bunny", None, &answers), None);
+    }
+
     fn film(id: i64, title: &str, original: &str, date: &str) -> Value {
         json!({ "id": id, "title": title, "original_title": original, "release_date": date })
     }
@@ -789,7 +860,7 @@ mod tests {
         let names = |list: &[&str]| {
             let marked = |mark: &str| list.iter().filter_map(|n| n.strip_prefix(mark)).map(str::to_string).collect::<Vec<_>>();
             let own = list.iter().filter(|n| !n.starts_with(['|', '~'])).map(|n| n.to_string()).collect();
-            Names { own, fronts: marked("~"), series: marked("|") }
+            Names { own, fronts: marked("~"), series: marked("|"), russian: Vec::new() }
         };
         let hunger = vec![
             film(131634, "Голодные игры: Сойка-пересмешница. Часть II", "The Hunger Games: Mockingjay - Part 2", "2015-11-18"),

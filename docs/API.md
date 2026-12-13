@@ -106,7 +106,7 @@ From outside, an app connects with HTTPS to one of `addresses` at `port`. The se
 
 `group=series` lists a series of films once, by its first film, which carries `series`; `total` counts cards, not films, and `sort=added` puts a series where its newest film belongs. It applies to a plain list of a library (`library`, `kind`, sorting, paging). With `parent`, `root`, `collection`, `person`, `genre`, `year`, `q` or `unplayed` every film is listed, and the answer's `grouped` says which of the two it was. Show `series.name` and `series.count` on such a card and open `/collections/{series.id}` from it.
 
-Two films in one library that TMDB knows as the same film (the same `tmdb_id`) are copies of one film. Lists leave out all but the copy with the largest file; `copies=true` lists them all. A film's detail carries the ids of its other copies in `copies`, and their files after its own in `files`, each with `copy_item`: the title that file belongs to on disk.
+Two films that TMDB knows as the same film (the same `tmdb_id`) are copies of one film, in one library or in two; so are two films not fetched yet with the same name and year. Lists leave out all but the copy with the largest file: across the libraries, or within the one a list asks for with `library=`, which so lists its own copy. `copies=true` lists them all. A film's detail carries the ids of its other copies in `copies`, and their files after its own in `files`, each with `copy_item`: the title that file belongs to on disk.
 
 An item summary:
 

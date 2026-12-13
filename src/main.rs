@@ -31,6 +31,7 @@ mod setup;
 mod smart;
 mod tls;
 mod tmdb;
+mod translit;
 mod update;
 mod util;
 

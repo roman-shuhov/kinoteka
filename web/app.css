@@ -167,10 +167,11 @@ select { appearance: none; padding-right: 2.2rem; background-image: linear-gradi
 .card.series .art { box-shadow: 0 -.4rem 0 -.2rem #3b5d50, 0 -.78rem 0 -.42rem #2c4a3e; }
 .card-wrap { position: relative; width: var(--card); }
 .grid .card-wrap, .card-wrap > .card { width: auto; }
-.fetch-one { position: absolute; top: .4rem; left: .4rem; width: 2.4rem; height: 2.4rem; padding: 0; border-radius: 50%; display: grid; place-items: center;
-  background: rgb(8 20 16 / .72); color: var(--ink); border: 1px solid rgb(255 255 255 / .28); cursor: pointer; }
-.fetch-one svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.fetch-one:hover, .fetch-one:focus-visible { background: var(--brass); border-color: var(--brass); color: var(--brass-ink); outline: none; }
+.fetch-one { position: absolute; top: .4rem; left: .4rem; height: 2rem; padding: 0 .7rem 0 .5rem; border-radius: 999px; display: inline-flex; align-items: center; gap: .3rem;
+  background: var(--brass); color: var(--brass-ink); border: 1px solid rgb(0 0 0 / .25); box-shadow: 0 2px 8px rgb(0 0 0 / .4); cursor: pointer;
+  font: inherit; font-size: .75rem; font-weight: 700; letter-spacing: .02em; }
+.fetch-one svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.fetch-one:hover, .fetch-one:focus-visible { background: var(--ink); color: var(--deep); outline: none; }
 .fetch-one[disabled] { opacity: .55; cursor: default; }
 .fetch-one.busy svg { animation: fetch-drop 1s ease-in-out infinite; }
 @keyframes fetch-drop { 0%, 100% { transform: translateY(-2px); } 50% { transform: translateY(2px); } }
