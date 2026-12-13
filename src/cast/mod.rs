@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ struct Kept {
 /// What a television may fetch with the key in the address it was handed.
 #[derive(Clone, Debug)]
 pub struct Handed {
+    /// Set by the first request the television makes for it: until then, it may not be able to reach the server.
+    pub fetched: Arc<AtomicBool>,
     pub file: i64,
     /// The conversion it plays; `None` when it plays the file as it is.
     pub session: Option<String>,
@@ -86,6 +89,9 @@ struct Now {
     /// The television has begun to play it.
     started: bool,
     saved: Instant,
+    /// When it was handed to the television, and whether the television has asked this server for it since.
+    handed: Instant,
+    fetched: Arc<AtomicBool>,
 }
 
 /// One connection to one television, and what it plays.
@@ -449,9 +455,17 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
     };
     let key = crate::util::random_hex(16);
     let subtitle_id = subtitle.as_ref().and_then(|s| s["id"].as_str()).map(str::to_string);
+    let fetched = Arc::new(AtomicBool::new(false));
     app.cast.handed.lock().unwrap().insert(
         key.clone(),
-        Handed { file: file.id, session: session.clone(), subtitle: subtitle_id.clone(), poster: about.poster.clone(), mime },
+        Handed {
+            fetched: fetched.clone(),
+            file: file.id,
+            session: session.clone(),
+            subtitle: subtitle_id.clone(),
+            poster: about.poster.clone(),
+            mime,
+        },
     );
     let now = Now {
         item: file.item_id,
@@ -464,6 +478,8 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         subtitle: subtitle_id,
         started: false,
         saved: Instant::now(),
+        handed: Instant::now(),
+        fetched,
     };
 
     // On the connection there is, or on a new one.
@@ -567,11 +583,36 @@ fn finish(app: &AppState, tv: &Tv, now: &Now, status: &Status) {
 }
 
 /// Follows one connection to its end.
+/// How long a television may take to ask for the film it was handed. One that has not asked by then cannot reach
+/// this server: its player would wait on its loading screen for good. `KINOTEKA_CAST_FETCH_WAIT` (seconds) shortens it
+/// for tests.
+fn fetch_wait() -> Duration {
+    static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let secs = std::env::var("KINOTEKA_CAST_FETCH_WAIT").ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(20);
+        Duration::from_secs(secs.max(1))
+    })
+}
+
 async fn watch(app: AppState, p: Arc<Playing>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut gave_up = false;
     loop {
         tick.tick().await;
         let status = p.link.status();
+        let unfetched = {
+            let now = p.now.lock().unwrap();
+            !now.started && !now.fetched.load(Ordering::Relaxed) && now.handed.elapsed() >= fetch_wait()
+        };
+        if unfetched && !gave_up && matches!(status.state, State::Starting | State::Buffering) {
+            gave_up = true;
+            let base = base_url(app.cfg.bind, p.local);
+            tracing::warn!("{} took the film but never fetched it from {base}", p.tv.name);
+            p.link.send(Cmd::GiveUp(format!(
+                "the television never fetched the film from {base}: a firewall between them has to let the television reach this server on TCP port {}",
+                app.cfg.bind.port()
+            )));
+        }
         let (begin, save_now) = {
             let mut now = p.now.lock().unwrap();
             // A film that is already paused, or over, when this looks was playing before: it began all the same.

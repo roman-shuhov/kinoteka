@@ -129,6 +129,16 @@ class Tv:
     def load(self, conn, msg):
         media, start = msg.get("media", {}), float(msg.get("currentTime") or 0)
         url, ok = media.get("contentId", ""), True
+        if self.args.unreachable:
+            # A television that cannot reach the server: its player waits on the loading screen for good.
+            self.log(event="cannot-fetch", url=url)
+            with self.lock:
+                self.media = {"id": self.next_media, "url": url, "state": "BUFFERING", "time": start, "at": time.monotonic(),
+                              "duration": float(media.get("duration") or self.args.duration), "title": (media.get("metadata") or {}).get("title")}
+                self.next_media += 1
+                status = self.media_status(msg.get("requestId", 0))
+            self.broadcast(NS_MEDIA, status, self.app["transportId"])
+            return
         if media.get("contentType") == "application/x-mpegURL":
             master = self.fetch(url, "master")
             ok = master is not None
@@ -302,6 +312,7 @@ def main():
     ap.add_argument("--log", default="fake-chromecast.jsonl")
     ap.add_argument("--speed", type=float, default=1.0, help="how much faster than real time a film plays")
     ap.add_argument("--duration", type=float, default=600.0, help="length of a film the loader names none for")
+    ap.add_argument("--unreachable", action="store_true", help="never fetch what it is handed, as behind a firewall")
     ap.add_argument("--announce", action="store_true")
     ap.add_argument("--announce-ip")
     args = ap.parse_args()

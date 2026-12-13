@@ -343,7 +343,9 @@ def main():
                     f"open({probe_file!r}, 'a').write(f\"{{status({{}})}} {{status({{'Authorization': 'Bearer ' + os.environ['KINOTEKA_TOKEN']}})}}\\n\")\n")
 
         log = open(os.path.join(tmp, "server.log"), "w")
-        server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline"], stdout=log, stderr=subprocess.STDOUT)
+        # A television that has not fetched what it was handed is given up on after 3 s here, not 20.
+        server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline"], stdout=log, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "KINOTEKA_CAST_FETCH_WAIT": "3"})
         for _ in range(100):
             try:
                 if get("/ping").get("product") == "kinoteka":
@@ -702,20 +704,20 @@ def main():
             except FileNotFoundError:
                 return []
 
-        def tv_now(headers):
+        def tv_now(headers, name="Smoke TV"):
             for t in call("GET", "/cast", headers=headers).get("tvs", []):
-                if t["name"] == "Smoke TV":
+                if t["name"] == name:
                     return t.get("playing") or {}
             return {}
 
-        def tv_until(headers, want, seconds=20):
+        def tv_until(headers, want, seconds=20, name="Smoke TV"):
             end = time.time() + seconds
             while time.time() < end:
-                now = tv_now(headers)
+                now = tv_now(headers, name)
                 if now.get("state") == want:
                     return now
                 time.sleep(0.25)
-            return tv_now(headers)
+            return tv_now(headers, name)
 
         try:
             added = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{tv_port}", "name": "Smoke TV"}, headers=owner)
@@ -755,6 +757,29 @@ def main():
                   and "playback.started The Matrix" in seen and "playback.stopped Big Buck Bunny" in seen, str([stopped, gone, seen[-6:]]))
             call("DELETE", f"/cast/tvs/{tv_id}", headers=owner)
             check("a television added by hand can be removed", not any(t["name"] == "Smoke TV" for t in call("GET", "/cast", headers=owner).get("tvs", [])))
+
+            # A television behind a firewall takes the film and never fetches it: the server says why, and puts it back.
+            walled_log = os.path.join(tmp, "walled-television.jsonl")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                walled_port = sock.getsockname()[1]
+            walled = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-chromecast.py"), "--bind", "127.0.0.1", "--port", str(walled_port),
+                                       "--log", walled_log, "--name", "Walled TV", "--unreachable"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            walled.stdout.readline()
+            try:
+                walled_id = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{walled_port}", "name": "Walled TV"}, headers=owner).get("tv", {}).get("id")
+                call("POST", "/cast/play", {"tv": walled_id, "file": bunny["id"], "start": 0}, headers=at_home)
+                waiting = tv_until(at_home, "buffering", 2, name="Walled TV")
+                failed = tv_until(at_home, "failed", 10, name="Walled TV")
+                heard = [json.loads(line) for line in open(walled_log)]
+                check("a television that never fetches the film is stopped, with the port the firewall has to open",
+                      waiting.get("state") == "buffering" and failed.get("state") == "failed"
+                      and "never fetched the film" in (failed.get("error") or "") and f"TCP port {port}" in (failed.get("error") or "")
+                      and ("media", "STOP") in [(e.get("ns"), e.get("type")) for e in heard], str([waiting, failed, heard[-4:]])[:600])
+                call("DELETE", f"/cast/tvs/{walled_id}", headers=owner)
+            finally:
+                walled.terminate()
+                walled.wait(timeout=10)
         finally:
             fake_tv.terminate()
             fake_tv.wait(timeout=10)

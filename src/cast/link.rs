@@ -124,6 +124,8 @@ pub enum Cmd {
     Stop,
     /// Hangs up without touching the television: another connection plays on it now.
     Leave,
+    /// Stops the film on the television, which never began, saying why.
+    GiveUp(String),
 }
 
 /// A television presents a certificate it made itself, which no authority
@@ -370,6 +372,8 @@ enum End {
     /// Stopped, with what to tell the person if they did not ask for it themselves.
     Stopped(Option<String>),
     Failed(String),
+    /// Stopped from here, as the film was not going to begin: the television is put back as it was.
+    GaveUp(String),
 }
 
 struct Driver {
@@ -519,6 +523,7 @@ impl Driver {
         match cmd {
             Cmd::Stop => return Err(End::Stopped(None)),
             Cmd::Leave => return Err(End::Stopped(Some("another player took the television over".into()))),
+            Cmd::GiveUp(why) => return Err(End::GaveUp(why)),
             _ => {}
         }
         let (Some(to), Some(id)) = (self.transport.clone(), self.media_session) else { return Ok(()) };
@@ -527,7 +532,7 @@ impl Driver {
             Cmd::Play => (json!({ "type": "PLAY", "mediaSessionId": id, "requestId": request }), None),
             Cmd::Pause => (json!({ "type": "PAUSE", "mediaSessionId": id, "requestId": request }), None),
             Cmd::Seek(to) => (json!({ "type": "SEEK", "mediaSessionId": id, "requestId": request, "currentTime": to }), Some(to)),
-            Cmd::Load(_) | Cmd::Stop | Cmd::Leave => unreachable!(),
+            Cmd::Load(_) | Cmd::Stop | Cmd::Leave | Cmd::GiveUp(_) => unreachable!(),
         };
         // What the person asked for shows at once; the television's own word follows within the second.
         self.set(|s| {
@@ -633,7 +638,7 @@ impl Driver {
         let position = self.shared.lock().unwrap().position_now();
         // Stopped from here, or run to its end: close the player, so the television goes back to what it shows
         // when idle. Anything else, and the television is not ours to touch any more.
-        if matches!(end, End::Ended | End::Stopped(None)) {
+        if matches!(end, End::Ended | End::Stopped(None) | End::GaveUp(_)) {
             if let (Some(to), Some(id)) = (self.transport.clone(), self.media_session) {
                 let request = self.next();
                 let _ = self.say(&to, NS_MEDIA, json!({ "type": "STOP", "mediaSessionId": id, "requestId": request })).await;
@@ -658,7 +663,7 @@ impl Driver {
                     s.state = State::Stopped;
                     s.error = why;
                 }
-                End::Failed(why) => {
+                End::Failed(why) | End::GaveUp(why) => {
                     s.state = State::Failed;
                     s.error = Some(why);
                 }

@@ -732,6 +732,7 @@ export default {
     'No television answered: {0}.': 'Телевизор не ответил: {0}.',
     'The TV is on another network than this server ({0}): the router has to let the server reach it on TCP port {1}': 'Телевизор в другой сети, чем сервер ({0}): роутер должен пропускать сервер к нему на TCP-порт {1}',
     'nothing answered at {0}': 'по адресу {0} никто не ответил',
+    'the television never fetched the film from {0}: a firewall between them has to let the television reach this server on TCP port {1}': 'телевизор так и не забрал фильм с {0}: сетевой экран между ними должен пускать телевизор к серверу на TCP-порт {1}',
     '{0} could not be reached ({1})': 'до {0} не достучаться ({1})',
     'something answers at {0}, but not the way a Chromecast does': 'по адресу {0} что-то отвечает, но не так, как Chromecast',
     'something answers at {0}, but not the way a Chromecast does ({1})': 'по адресу {0} что-то отвечает, но не так, как Chromecast ({1})',

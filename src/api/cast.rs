@@ -80,10 +80,15 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<String>) -> Resu
 /// Google's player on the television reads them from a page of its own, so
 /// they are open to every page.
 pub async fn media(State(app): State<AppState>, Path((key, name)): Path<(String, String)>, req: Request) -> Result<Response> {
+    let handed = app.cast.handed(&key);
+    if let Some(h) = &handed {
+        // Whatever it asks for first, the television reaches this server.
+        h.fetched.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if req.method() == Method::OPTIONS {
         return Ok(open_to_all(StatusCode::NO_CONTENT.into_response()));
     }
-    let handed = app.cast.handed(&key).ok_or_else(|| AppError::not_found("this address is no longer in use"))?;
+    let handed = handed.ok_or_else(|| AppError::not_found("this address is no longer in use"))?;
     let file = || -> Result<crate::model::FileRow> {
         blocking(|| crate::model::get_file(&*app.db.get()?, handed.file)?.ok_or_else(|| AppError::not_found("file not found")))
     };
