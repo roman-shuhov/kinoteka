@@ -150,6 +150,18 @@ pub fn day_of(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// A moment as HTTP and SSDP write it: `Mon, 14 Dec 2026 10:00:00 GMT`.
+pub fn http_date(secs: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let day = day_of(secs);
+    let (y, m, d) = (&day[..4], day[5..7].parse::<usize>().unwrap_or(1), &day[8..10]);
+    // The first of January 1970 was a Thursday.
+    let weekday = DAYS[(secs.div_euclid(86_400) + 4).rem_euclid(7) as usize];
+    let t = secs.rem_euclid(86_400);
+    format!("{weekday}, {d} {} {y} {:02}:{:02}:{:02} GMT", MONTHS[(m - 1).min(11)], t / 3600, t / 60 % 60, t % 60)
+}
+
 /// Parses `YYYY:MM:DD HH:MM:SS` (EXIF) and ISO 8601 timestamps into epoch
 /// seconds. Timestamps without a zone are taken as written (wall-clock time).
 pub fn parse_datetime(s: &str) -> Option<i64> {
@@ -354,6 +366,13 @@ pub fn folder_problem(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod folder_tests {
     use super::*;
+
+    #[test]
+    fn http_dates() {
+        assert_eq!(http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(http_date(1_797_243_600), "Mon, 14 Dec 2026 10:20:00 GMT");
+        assert_eq!(http_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT");
+    }
 
     #[test]
     fn shell_values() {

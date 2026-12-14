@@ -346,9 +346,9 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .castbar .icon-btn { color: var(--ink); }
 body.has-castbar main { padding-bottom: 6rem; }
 body.has-castbar #toasts { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
-.settings .tv-add { display: flex; flex-wrap: wrap; gap: 0 .8rem; align-items: end; }
-.settings .tv-add .field input { width: 14rem; max-width: 100%; }
-.settings .tv-add .btn { margin-bottom: .9rem; }
+.settings .tv-add, .settings .dlna-form { display: flex; flex-wrap: wrap; gap: 0 .8rem; align-items: end; }
+.settings .tv-add .field input, .settings .dlna-form .field input { width: 14rem; max-width: 100%; }
+.settings .tv-add .btn, .settings .dlna-form .btn { margin-bottom: .9rem; }
 .player .menu button[aria-checked="true"]::before { background: var(--brass); }
 .player .up-next { position: absolute; right: 1rem; bottom: 6rem; }
 

@@ -92,6 +92,9 @@ const SETTINGS: &[&str] = &[
     "outside.address",
     "outside.port",
     "outside.router",
+    "dlna.enabled",
+    "dlna.name",
+    "dlna.announce_to",
 ];
 
 pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
@@ -146,6 +149,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                         crate::outside::Router::Map => "map",
                     };
                     m.insert(key.to_string(), json!(choice));
+                }
+                "dlna.enabled" => {
+                    // Whether televisions find the library by DLNA: off unless someone turns it on.
+                    m.insert(key.to_string(), json!(crate::dlna::enabled(&app.db)));
                 }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
@@ -225,6 +232,8 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                 "outside.router" if !["ask", "map", "off"].contains(&text.as_str()) => {
                     return Err(AppError::bad("outside.router is \"ask\", \"map\" or \"off\""))
                 }
+                "dlna.announce_to" => crate::dlna::clean_named(&text)?,
+                "dlna.name" => text.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string(),
                 _ => text,
             };
             app.db.set_setting(key, &text)?;
@@ -237,6 +246,10 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
     if body.keys().any(|k| k.starts_with("outside.")) {
         // Ask the router again with what changed.
         app.outside_changed.notify_one();
+    }
+    if body.keys().any(|k| k.starts_with("dlna.")) {
+        // Televisions are told of the change: the server announces itself again, or says goodbye.
+        blocking(|| app.dlna.apply(&app));
     }
     let after = blocking(|| state(&app));
     if after.1 != before.1 {

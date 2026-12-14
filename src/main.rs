@@ -15,6 +15,7 @@ mod datadir;
 mod db;
 mod devices;
 mod discover;
+mod dlna;
 mod error;
 mod images;
 mod install;
@@ -486,6 +487,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
         cast: Arc::new(cast::Cast::default()),
+        dlna: dlna::Dlna::default(),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         devices: devices::Devices::new(db.clone()),
         tls: Arc::new(tls::Tls::load_or_create(&cfg.data_dir)?),
@@ -583,6 +585,11 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         let (name2, id2) = (name.clone(), id.clone());
         std::thread::spawn(move || discover::announce(&name, &id, bind, lan));
         std::thread::spawn(move || discover::answer_broadcasts(&name2, &id2, bind, lan));
+    }
+    // Televisions find the library by DLNA, when the owner has switched that on.
+    {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || app.dlna.apply(&app));
     }
     // Apps away from home find the server where the router says, or where the owner typed.
     outside::start(app.clone());

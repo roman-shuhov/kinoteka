@@ -450,6 +450,23 @@ pub struct PeopleQuery {
 /// People to narrow the calendar to, for a name being typed: the library's own first (those whose TMDB id a fetch
 /// told, the most films first), then those TMDB knows by it, those in the line of work asked first. Each with
 /// TMDB's id, the name, a face where there is one, and how many of the library's films are theirs.
+/// The server's TMDB key, for a paired app's own release calendar: with it the app shows the calendar where
+/// it cannot reach the server, or after it has been moved to another. Only apps get it (the web client asks
+/// the server instead), and a server that runs offline gives none.
+pub async fn key(State(app): State<AppState>, axum::Extension(who): axum::Extension<crate::auth::Who>) -> Result<Json<Value>> {
+    if who.device.is_none() {
+        return Err(AppError::Forbidden("the TMDB key is only given to paired apps".into()));
+    }
+    let own = blocking(|| app.db.setting("tmdb.api_key")).map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let (key, source) = match (own, app.cfg.tmdb_key.clone()) {
+        _ if app.cfg.offline => (None, None),
+        (Some(k), _) => (Some(k), Some("own")),
+        (None, Some(k)) => (Some(k), Some("builtin")),
+        (None, None) => (None, None),
+    };
+    Ok(Json(json!({ "key": key, "source": source })))
+}
+
 pub async fn people(State(app): State<AppState>, Query(q): Query<PeopleQuery>) -> Result<Json<Value>> {
     let words = q.q.trim().to_string();
     if words.chars().count() < 2 {

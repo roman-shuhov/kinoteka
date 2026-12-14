@@ -289,16 +289,23 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
     }
 }
 
-pub async fn item_thumb(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
-    let w = q.w.unwrap_or(480);
+/// The picture that stands for an item, at most `w` pixels wide: its own thumbnail, the photo, a frame of its
+/// video, or one of its children's; `None` when there is nothing to show.
+pub(crate) async fn thumb_of(app: &AppState, id: i64, w: u32) -> Result<Option<Rendered>> {
     let source = blocking(|| -> Result<ThumbSource> { Ok(thumb_source(&*app.db.get()?, id, 0)?) })?;
-    let r = match source {
+    Ok(Some(match source {
         ThumbSource::Image(p) => app.images.resized(std::path::Path::new(&p), w).await?,
         ThumbSource::Photo(f) => app.images.resized(std::path::Path::new(&f.path), w).await?,
-        ThumbSource::Frame(f) => frame_of(&app, &f, w).await?,
-        ThumbSource::None => return Ok(StatusCode::NOT_FOUND.into_response()),
-    };
-    Ok(send_rendered(r, req).await)
+        ThumbSource::Frame(f) => frame_of(app, &f, w).await?,
+        ThumbSource::None => return Ok(None),
+    }))
+}
+
+pub async fn item_thumb(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    match thumb_of(&app, id, q.w.unwrap_or(480)).await? {
+        Some(r) => Ok(send_rendered(r, req).await),
+        None => Ok(StatusCode::NOT_FOUND.into_response()),
+    }
 }
 
 /// A photo at the requested width; `w=0` is the full-resolution image in a

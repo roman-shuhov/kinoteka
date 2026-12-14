@@ -55,6 +55,8 @@ pub struct App {
     pub access: Access,
     /// Televisions, and what plays on them.
     pub cast: Arc<crate::cast::Cast>,
+    /// Televisions and players that find the library by DLNA.
+    pub dlna: crate::dlna::Dlna,
     /// Accounts, sessions and the access switches.
     pub auth: Auth,
     /// Phones and televisions paired at home.
@@ -96,6 +98,11 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
 #[derive(rust_embed::RustEmbed)]
 #[folder = "web/"]
 struct WebAssets;
+
+/// One of the web client's own files, such as its icons.
+pub(crate) fn asset(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    WebAssets::get(name).map(|f| f.data)
+}
 
 /// The web client never loads anything from another origin.
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
@@ -167,6 +174,11 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         // No route matched: the web client's files are public, unknown API paths are not.
         return if path == "/api" || path.starts_with("/api/") { Need::Admin } else { Need::Anyone };
     };
+    // A television that finds the library by DLNA has nobody signed in. These answer only on the home network,
+    // and only while the owner has DLNA switched on; they check that themselves.
+    if pattern.starts_with("/dlna/") {
+        return Need::Anyone;
+    }
     let Some(p) = pattern.strip_prefix("/api/v1") else { return Need::Admin };
     let read = matches!(*method, Method::GET | Method::HEAD);
     match p {
@@ -192,6 +204,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/calendar/films"
         | "/calendar/picture"
         | "/calendar/people"
+        | "/calendar/key"
         | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
@@ -412,7 +425,8 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
     let admin = role == Some(Role::Admin);
     req.extensions_mut().insert(Who { seen, user, session, role, device });
     let mut res = next.run(req).await;
-    if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin {
+    // A DLNA fault is an answer, sent with 500 as SOAP has it: it passes as it is.
+    if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin && !path.starts_with("/dlna/") {
         // What went wrong inside the server (paths, SQL) is for admins and the log.
         res = (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the server ran into a problem; its log has the details" })))
             .into_response();
@@ -510,6 +524,7 @@ pub fn router(state: AppState) -> Router {
         .route("/calendar/films", get(calendar::films))
         .route("/calendar/picture", get(calendar::picture))
         .route("/calendar/people", get(calendar::people))
+        .route("/calendar/key", get(calendar::key))
         .route("/collections/candidates", get(items::collection_candidates))
         .route("/collections/candidates/picture", get(items::candidate_picture))
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))
@@ -538,6 +553,7 @@ pub fn router(state: AppState) -> Router {
         .route("/cast/media/{key}/{file}", get(cast::media).options(cast::media))
         .route("/cast/away", post(cast::away_start))
         .route("/cast/away/{key}", post(cast::away_beat).delete(cast::away_end))
+        .route("/dlna", get(crate::dlna::status))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
         .route("/tmdb/image", get(fetch::proxy_image))
@@ -549,6 +565,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api/v1", api)
+        .merge(crate::dlna::routes())
         .fallback(static_handler)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)

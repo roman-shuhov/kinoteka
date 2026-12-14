@@ -84,6 +84,7 @@ pub async fn update(
 ) -> Result<Json<Value>> {
     blocking(|| -> Result<()> { devices::update(&*app.db.get()?, id, b.name.as_deref(), b.outside) })?;
     app.devices.forget();
+    app.dlna.forget();
     if let Some(outside) = b.outside {
         tracing::info!(
             "device {id} {} from {}",
@@ -98,6 +99,7 @@ pub async fn update(
 pub async fn remove(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<i64>) -> Result<Json<Value>> {
     blocking(|| -> Result<()> { devices::remove(&*app.db.get()?, id) })?;
     app.devices.forget();
+    app.dlna.forget();
     tracing::info!("device {id} unpaired from {}", who.seen.ip);
     Ok(Json(json!({ "ok": true })))
 }

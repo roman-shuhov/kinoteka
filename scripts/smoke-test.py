@@ -468,9 +468,14 @@ def main():
                     f"open({probe_file!r}, 'a').write(f\"{{status({{}})}} {{status({{'Authorization': 'Bearer ' + os.environ['KINOTEKA_TOKEN']}})}}\\n\")\n")
 
         log = open(os.path.join(tmp, "server.log"), "w")
+        # Televisions search for the library on an SSDP port of the test's own, not UPnP's 1900.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+            ssdp_port = s.getsockname()[1]
         # A television that has not fetched what it was handed is given up on after 3 s here, not 20.
         server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline"], stdout=log, stderr=subprocess.STDOUT,
-                                  env={**os.environ, "KINOTEKA_CAST_FETCH_WAIT": "3", "KINOTEKA_CAST_AWAY_SILENCE": "3"})
+                                  env={**os.environ, "KINOTEKA_CAST_FETCH_WAIT": "3", "KINOTEKA_CAST_AWAY_SILENCE": "3",
+                                       "KINOTEKA_SSDP_PORT": str(ssdp_port)})
         for _ in range(100):
             try:
                 if get("/ping").get("product") == "kinoteka":
@@ -766,6 +771,9 @@ def main():
         check("at home the server knows the app as that device, which only watches",
               who.get("device", {}).get("name") == "Smoke iPhone" and who.get("role") == "viewer", str(who)[:200])
         check("an app manages nothing", [call(m, q, headers=phone).get("http_error") for m, q in [("GET", "/settings"), ("GET", "/devices")]] == [403, 403])
+        tmdb_key = call("GET", "/calendar/key", headers=phone)
+        check("an app may ask for the server's TMDB key, for its own calendar; an offline server has none to give, and a browser is told no",
+              tmdb_key == {"key": None, "source": None} and call("GET", "/calendar/key").get("http_error") == 403, str(tmdb_key))
         check("an app is not given the photos",
               all(l["kind"] != "photos" for l in call("GET", "/libraries", headers=phone).get("libraries", []))
               and call("GET", "/items?kind=photo,video&library=3", headers=phone).get("total") == 0
@@ -813,6 +821,100 @@ def main():
         check("plugins keep full access through their own token", probes[-2:] == ["403", "200"], str(probes))
         call("PUT", "/access", {"home": "signin"}, headers=owner)
         check("sign-in mode: home connections must sign in too", get("/home").get("http_error") == 401)
+        print("Televisions that find the library by DLNA")
+        import html, re
+        samsung = "SEC_HHP_[TV] Samsung Q60 Series (55)/1.0 UPnP/1.0"
+
+        def dl(method, path, body=None, headers=None, limit=None):
+            h = {"User-Agent": samsung, **(headers or {})}
+            req = urllib.request.Request(base + path, data=body.encode() if body is not None else None, headers=h, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return r.status, r.headers, r.read(limit) if limit else r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers, e.read()
+
+        def soap(service, action, args=""):
+            envelope = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                        f'<u:{action} xmlns:u="urn:schemas-upnp-org:service:{service}:1">{args}</u:{action}></s:Body></s:Envelope>')
+            return dl("POST", f"/dlna/control/{service}", envelope,
+                      {"Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"urn:schemas-upnp-org:service:{service}:1#{action}"'})
+
+        def browse(obj, flag="BrowseDirectChildren", start=0, count=0):
+            st, _, body = soap("ContentDirectory", "Browse", f"<ObjectID>{obj}</ObjectID><BrowseFlag>{flag}</BrowseFlag><Filter>*</Filter>"
+                                                             f"<StartingIndex>{start}</StartingIndex><RequestedCount>{count}</RequestedCount><SortCriteria></SortCriteria>")
+            text = body.decode(errors="replace")
+            if st != 200:
+                return st, text, None
+            return st, html.unescape(re.search(r"<Result>(.*)</Result>", text, re.S).group(1)), int(re.search(r"<TotalMatches>(\d+)</TotalMatches>", text).group(1))
+
+        st_off = dl("GET", "/dlna/description.xml")[0]
+        dlna = call("GET", "/dlna", headers=owner)
+        check("DLNA is off until someone switches it on", st_off == 404 and dlna.get("enabled") is False and dlna.get("running") is False, str(dlna)[:200])
+        r = call("PUT", "/settings", {"dlna.enabled": True, "dlna.name": "Smoke library", "dlna.announce_to": "192.168.6.154, 192.168.6.154"}, headers=owner)
+        bad = call("PUT", "/settings", {"dlna.announce_to": "8.8.8.8"}, headers=owner)
+        settings = call("GET", "/settings", headers=owner)
+        dlna = call("GET", "/dlna", headers=owner)
+        silent = dl("GET", "/dlna/description.xml")[0]
+        check("switched on, the server announces itself, but stays silent while everyone at home must sign in; only home addresses are taken",
+              r.get("ok") is True and bad.get("http_error") == 400 and settings.get("dlna.enabled") is True
+              and settings.get("dlna.announce_to") == "192.168.6.154" and dlna.get("running") is True and dlna.get("sign_in_at_home") is True
+              and dlna.get("named") == ["192.168.6.154"] and silent == 404, str([settings.get("dlna.announce_to"), dlna, silent])[:300])
+        call("PUT", "/access", {"home": "watch"}, headers=owner)
+        search = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        search.settimeout(5)
+        search.sendto(b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n',
+                      ("127.0.0.1", ssdp_port))
+        try:
+            answer = search.recv(2048).decode(errors="replace")
+        except socket.timeout:
+            answer = ""
+        search.close()
+        check("a television's search is answered with where the library describes itself",
+              "ST: urn:schemas-upnp-org:device:MediaServer:1" in answer and f"LOCATION: http://127.0.0.1:{port}/dlna/description.xml" in answer, answer[:300])
+        st, _, desc = dl("GET", "/dlna/description.xml")
+        check("the description names the library and its services",
+              st == 200 and b"<friendlyName>Smoke library</friendlyName>" in desc and b"<controlURL>/dlna/control/ContentDirectory</controlURL>" in desc
+              and dl("GET", "/dlna/ContentDirectory.xml")[0] == 200 and dl("GET", "/dlna/icon/180.png")[1].get("Content-Type") == "image/png", desc[:300])
+        st, top, total = browse("0")
+        libs = {l["kind"]: l["id"] for l in call("GET", "/libraries", headers=owner)["libraries"]}
+        check("the top folder holds the libraries of videos, never the photos",
+              st == 200 and f'id="L{libs["movies"]}"' in top and f'id="L{libs["shows"]}"' in top and f'id="L{libs["homevideos"]}"' in top
+              and f'id="L{libs["photos"]}"' not in top and total == top.count("<container "), top[:400])
+        st, films, total = browse(f"L{libs['movies']}")
+        res = re.search(r'<item id="I(\d+)"[^>]*><dc:title>The Matrix</dc:title>.*?<res protocolInfo="http-get:\*:([^:]+):DLNA\.ORG_OP=01;[^"]*"[^>]*>([^<]+)</res>', films, re.S)
+        check("a library lists its films, each with the file as it is and the converted stream",
+              st == 200 and total == 5 and res and res.group(1) == str(movies["The Matrix"]["id"]) and f"/dlna/media/{mfile['id']}/film." in res.group(3)
+              and f"/dlna/media/{mfile['id']}/tv.ts" in films and "<upnp:albumArtURI" in films, films[:500])
+        st, me, _ = browse(f"I{movies['The Matrix']['id']}", "BrowseMetadata")
+        missing = soap("ContentDirectory", "Browse", "<ObjectID>I999999</ObjectID><BrowseFlag>BrowseMetadata</BrowseFlag>")
+        check("a film answers for itself; one that is not there is UPnP's 701",
+              st == 200 and f'parentID="L{libs["movies"]}"' in me and missing[0] == 500 and b"<errorCode>701</errorCode>" in missing[2], me[:200])
+        url = res.group(3) if res else ""
+        st, hd, head = dl("GET", url[len(base):], headers={"Range": "bytes=0-99"})
+        check("a television fetches the film as it is, with DLNA's headers and byte ranges",
+              st == 206 and len(head) == 100 and hd.get("transferMode.dlna.org") == "Streaming" and "DLNA.ORG_OP=01" in (hd.get("contentFeatures.dlna.org") or ""),
+              str([st, dict(hd)])[:300])
+        st, hd, ts = dl("GET", f"/dlna/media/{mfile['id']}/tv.ts", headers={"TimeSeekRange.dlna.org": "npt=1.0-"}, limit=188 * 4)
+        check("or converted, from where it asks, as MPEG-TS",
+              st == 200 and hd.get("Content-Type") == "video/mpeg" and (hd.get("TimeSeekRange.dlna.org") or "").startswith("npt=1.000-")
+              and len(ts) == 188 * 4 and ts[0] == 0x47 and ts[188] == 0x47, str([st, dict(hd), ts[:8]])[:300])
+        st, hd, poster = dl("GET", f"/dlna/art/{movies['The Matrix']['id']}/poster.jpg")
+        check("and its poster", st == 200 and hd.get("Content-Type", "").startswith("image/") and len(poster) > 500, str([st, dict(hd)])[:200])
+        tvs = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["platform"] == "dlna"]
+        check("the television is listed with what it played, under the name it gives itself",
+              len(tvs) == 1 and tvs[0]["name"] == "Samsung Q60 Series (55)" and tvs[0]["recent"]
+              and tvs[0]["recent"][0]["what"] == "dlna" and tvs[0]["recent"][0]["title"] == "The Matrix", str(tvs)[:300])
+        out_tv = call("PUT", f"/devices/{tvs[0]['id']}", {"outside": True}, headers=owner) if tvs else {}
+        check("it plays at home only", out_tv.get("http_error") == 400, str(out_tv)[:200])
+        st_photo = browse(f"L{libs['photos']}")[0]
+        st_away = dl("GET", "/dlna/description.xml", headers=outside)[0]
+        check("nothing for the photos, and nothing for outside", st_photo == 500 and st_away == 403, str([st_photo, st_away]))
+        call("PUT", "/settings", {"dlna.enabled": False}, headers=owner)
+        check("switched off, it is gone", dl("GET", "/dlna/description.xml")[0] == 404 and call("GET", "/dlna", headers=owner).get("running") is False)
+        call("PUT", "/access", {"home": "signin"}, headers=owner)
+
         print("Playing on a television")
         # The stand-in Chromecast speaks the Cast protocol over TLS, fetches what it is handed and reports that it plays.
         tv_log = os.path.join(tmp, "television.jsonl")

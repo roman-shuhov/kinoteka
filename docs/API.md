@@ -102,6 +102,7 @@ From outside, an app connects with HTTPS to one of `addresses` at `port`. The se
 | `GET /calendar/films?from=&to=` | The films of a stretch: `own` (the library's, in the order they came out), `films` (TMDB's forty best known: `tmdb`, `title`, `original_title`, `date`, `overview`, `rating`, `votes`, `poster`, and `item`, the library's film where it has it), `count` (TMDB's count of all of them), `tmdb_note`. `GET /calendar/picture?path=` sends one of their posters through the server, kept in the cache folder |
 | Calendar filters | Both calendar calls take `country` (a two-letter code: films by the day they came out in that country's cinemas; `any` or none: by the day each first came out anywhere), `actor` and `director` (TMDB's ids: their films alone) and `q` (words of a title). With a person or words, TMDB's numbers are exact, films go by the day each first came out, and `country` in the answer is `null`; the library's own are narrowed to the same people and words |
 | `GET /calendar/people?q=&role=actor\|director` | People to narrow the calendar to, for a name being typed (two letters or more): the library's own first (`films`, how many of its films are theirs), then TMDB's, the line of work asked first; each with `tmdb`, `name` and `image` |
+| `GET /calendar/key` | The server's TMDB key, for a paired app's own release calendar, used where the app cannot reach the server: `key` (`null` when the server has none, or runs offline) and `source` (`own`, saved in Settings, or `builtin`, that came with this copy). For paired apps only: a browser is refused |
 | `GET /search/suggest?field=&q=&kind=` | For the search box. Without `field`: `{fields: […]}`, the fields to offer. With one: `{field, values: [{value, count, term, image}]}`, the values the library's titles have that contain `q`, most titles first; `term` is what to put in the box (`director:"Hayao Miyazaki"`), `image` a person's picture |
 | `GET /fetch/progress` | `{running, phase, done, total}`: whether a run over the library is going right now (see [Fetching for the whole library](#fetching-for-the-whole-library)), for a line to show meanwhile. `phase` is `details` (titles being fetched) or `media` (trailers, extras and music coming down, counted in titles) |
 | `GET /people/{id}` | A person and the titles they appear in |
@@ -229,6 +230,18 @@ The server plays on Chromecasts and televisions with Google Cast by itself; an a
 | `DELETE /cast/away/{key}` | The app stopped the television: the place in the film is kept and the key taken back |
 
 The place in the film is kept by the server while a television plays it: there is no progress to report.
+
+### Televisions without the app (DLNA)
+
+With DLNA switched on, smart televisions, game consoles and players such as VLC or Kodi find the library on the home network as a UPnP media server and play from it, without the app. A television cannot sign in, so these answer only the home network, only while DLNA is on, and never while everyone at home must sign in.
+
+| Call | What it does |
+|---|---|
+| `GET /dlna` | For admins: whether DLNA is on (`enabled`), whether the server announces itself now (`running`), `error`, `sign_in_at_home` (`true`: televisions are answered by nobody until home connections may watch without signing in), `name`, `named` (the televisions told by address), `location` (the description's address) and `can_convert` |
+| Settings | `dlna.enabled` (off unless switched on), `dlna.name` (what televisions list the library as; empty: the server's name), `dlna.announce_to` (IPv4 addresses on the home network: televisions on another part of it, which do not hear SSDP, are told by address every half a minute) |
+| `/dlna/…` | UPnP's MediaServer:1, beside `/api/v1`: `description.xml`; the services' descriptions (`ContentDirectory.xml`, `ConnectionManager.xml`, `MediaReceiverRegistrar.xml`) and their `control/` and `event/` addresses; `media/{file}/film.{ext}`, the file as it is, with byte ranges; `media/{file}/tv.ts`, converted to H.264 and AAC in MPEG-TS from where `TimeSeekRange.dlna.org` asks; `art/{item}/poster.jpg`; `subs/{file}/{n}.srt`, subtitles beside a film, in UTF-8 |
+
+Televisions browse folders: `0` the top, `L{id}` a library of films, shows or home videos, `F{id}` a show, a season or a folder, `I{id}` something that plays, `C` the collections, `K{id}` one, `R` the newest sixty. Photos and hidden titles are never listed. A file most televisions cannot play as it is (DTS or TrueHD sound, 10-bit H.264, AV1, VP9) has the converted stream first. Each television that browses or plays is a device of platform `dlna` in `GET /devices`, named by what it says of itself; a film it starts is written in its log as `dlna`, and plugins hear `playback.started` with `television`. It cannot be let out: `PUT /devices/{id}` with `outside: true` is refused.
 
 ## Changing things
 

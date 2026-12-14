@@ -594,6 +594,69 @@ function televisionsSection(ctx, cast) {
 
 const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku' };
 
+/** Asks for a new name for a paired app or a television, and saves it. */
+async function renameDevice(ctx, d) {
+  const name = h('input', { type: 'text', value: d.name, maxlength: '60', required: true });
+  const value = await dialog(t('Rename device'), (close) => ({
+    body: h('form', { id: 'rename-device', onsubmit: (e) => { e.preventDefault(); close(name.value.trim()); } }, field(t('Name'), name)),
+    footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')),
+      h('button', { class: 'btn primary', type: 'submit', form: 'rename-device' }, t('Save'))],
+  }));
+  if (!value || value === d.name) return;
+  await run(null, async () => { await api.put(`/devices/${d.id}`, { name: value }); toast(t('Saved changes')); });
+  ctx.refresh();
+}
+
+/** Televisions, consoles and players that find the library by DLNA: the switch, the name they list it under, the
+ *  televisions on another part of the network told by address, and each television that came, with what it played. */
+function dlnaSection(ctx, status, settings, tvs) {
+  const on = !!settings['dlna.enabled'];
+  const name = h('input', { type: 'text', value: settings['dlna.name'] || '', placeholder: settings['server.name'] || 'Kinoteka', maxlength: '60', autocomplete: 'off' });
+  const named = h('input', { type: 'text', value: settings['dlna.announce_to'] || '', placeholder: '192.168.6.20', inputmode: 'decimal',
+    autocomplete: 'off', spellcheck: 'false' });
+  const save = (e) => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      await api.put('/settings', { 'dlna.name': name.value.trim(), 'dlna.announce_to': named.value.trim() });
+      toast(t('Saved changes'));
+      ctx.refresh();
+    });
+  };
+  const state = !status ? null
+    : status.sign_in_at_home ? h('p', { class: 'hint bad' }, t('Everyone at home must sign in (see Access), and a television cannot: it does not find the library until home connections may watch without signing in.'))
+    : status.error ? h('p', { class: 'hint bad' }, t`Televisions may not find the library: ${status.error}.`)
+    : status.running ? h('p', { class: 'hint' }, t`Televisions list it as “${status.name}”.`)
+    : null;
+  const row = (d) => {
+    const recent = (d.recent || []).map((r) => h('li', {}, h('span', { class: 'when' }, fmt.ago(r.at)), ' ', r.title));
+    return h('li', {},
+      h('div', { class: 'main' }, h('b', {}, d.name), h('span', {}, [d.address, t`last seen ${fmt.ago(d.last_seen)}`].filter(Boolean).join(' · ')),
+        recent.length ? h('details', { class: 'fine' }, h('summary', {}, tn(d.played, 'Watched {0} time', 'Watched {0} times')), h('ul', { class: 'watched' }, recent)) : null),
+      h('button', { class: 'btn small', type: 'button', onclick: () => renameDevice(ctx, d) }, t('Rename')),
+      h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+        if (!await confirmDialog(t`Forget ${d.name}?`, t('It is listed again, with an empty history, the next time it opens the library.'), t('Forget'), true)) return;
+        await run(null, async () => { await api.del(`/devices/${d.id}`); toast(t`Forgot ${d.name}`); });
+        ctx.refresh();
+      } }, t('Forget')));
+  };
+  return h('section', {}, h('h2', {}, t('Televisions without the app')),
+    h('p', { class: 'lede' }, t('Smart TVs, game consoles and players such as VLC or Kodi find the library on the home network by DLNA and play its films and shows, without the app and without signing in. Videos only: never the photos, and never a title someone hid.')),
+    h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'dlna.enabled': e.target.checked });
+      toast(e.target.checked ? t('Televisions find the library') : t('Televisions no longer find the library'));
+      ctx.refresh();
+    }) }), h('span', {}, t('Let televisions find the library'))),
+    on ? [state,
+      status && !status.can_convert ? h('p', { class: 'hint' }, t('Without ffmpeg, a film a television cannot play as it is is not converted for it.')) : null,
+      h('form', { class: 'dlna-form', onsubmit: save }, field(t('Name on televisions'), name), field(t('Also tell these televisions'), named),
+        h('button', { class: 'btn', type: 'submit' }, t('Save'))),
+      h('p', { class: 'hint' }, t('A television on another part of the network, such as a separate network for smart devices, does not hear the library announce itself: type its IP address above and the server tells it directly.')),
+      tvs.length
+        ? [h('h3', {}, t('Televisions and players')), h('ul', { class: 'list devices' }, tvs.map(row))]
+        : h('p', { class: 'hint' }, t('No television has come yet. On the television, open the list of sources or the media player and look for the name above.'))]
+      : null);
+}
+
 /** How a phone or a television app at home reaches the server: a QR code, the address, and the code an app takes;
  *  then every app paired with it, with what each watched. */
 function devicesSection(ctx, c, paired, outsideMode) {
@@ -612,17 +675,7 @@ function devicesSection(ctx, c, paired, outsideMode) {
           toast(e.target.checked ? t`${d.name} may watch away from home` : t`${d.name} watches at home only`);
           ctx.refresh();
         }) }), h('span', {}, t('Away from home'))),
-      h('button', { class: 'btn small', type: 'button', onclick: async () => {
-        const name = h('input', { type: 'text', value: d.name, maxlength: '60', required: true });
-        const value = await dialog(t('Rename device'), (close) => ({
-          body: h('form', { id: 'rename-device', onsubmit: (e) => { e.preventDefault(); close(name.value.trim()); } }, field(t('Name'), name)),
-          footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')),
-            h('button', { class: 'btn primary', type: 'submit', form: 'rename-device' }, t('Save'))],
-        }));
-        if (!value || value === d.name) return;
-        await run(null, async () => { await api.put(`/devices/${d.id}`, { name: value }); toast(t('Saved changes')); });
-        ctx.refresh();
-      } }, t('Rename')),
+      h('button', { class: 'btn small', type: 'button', onclick: () => renameDevice(ctx, d) }, t('Rename')),
       h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
         if (!await confirmDialog(t`Unpair ${d.name}?`, t('It stops working at once. Opening the app at home pairs it again.'), t('Unpair'), true)) return;
         await run(null, async () => { await api.del(`/devices/${d.id}`); toast(t`Unpaired ${d.name}`); });
@@ -754,9 +807,12 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
-    api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] }))]);
+    api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null)]);
+  // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
+  const apps = paired.devices.filter((d) => d.platform !== 'dlna');
+  const tvs = paired.devices.filter((d) => d.platform === 'dlna');
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
   return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
@@ -768,7 +824,8 @@ export async function settingsView(ctx) {
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
       televisionsSection(ctx, cast),
-      devicesSection(ctx, reach, paired.devices, access.outside),
+      dlnaSection(ctx, dlna, settings, tvs),
+      devicesSection(ctx, reach, apps, access.outside),
       deviceSection(),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),

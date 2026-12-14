@@ -226,6 +226,40 @@ impl TranscodeSpec {
     /// Full ffmpeg argument list for a run that starts at segment `start_seg`.
     pub fn ffmpeg_args(&self, start_seg: u32, out_dir: &Path, use_hw: bool) -> Vec<String> {
         let start = start_seg as f64 * self.seg_dur;
+        let mut a = self.encode_args(start, use_hw);
+        // A constant positive offset keeps timestamps identical across runs:
+        // without it the muxer shifts the first run to avoid negative DTS.
+        a.extend(
+            [
+                "-max_muxing_queue_size",
+                "4096",
+                "-output_ts_offset",
+                &format!("{:.6}", start + 10.0),
+                "-f",
+                "segment",
+                "-segment_time",
+                &format!("{:.6}", self.seg_dur),
+                "-segment_format",
+                "mpegts",
+                "-segment_start_number",
+                &start_seg.to_string(),
+                &out_dir.join("seg-%d.ts").to_string_lossy(),
+            ]
+            .map(String::from),
+        );
+        a
+    }
+
+    /// For a television that plays a stream as it comes (DLNA): one MPEG transport stream on standard output,
+    /// from `start` seconds into the film.
+    pub fn stream_args(&self, start: f64, use_hw: bool) -> Vec<String> {
+        let mut a = self.encode_args(start, use_hw);
+        a.extend(["-max_muxing_queue_size", "4096", "-f", "mpegts", "-muxdelay", "0", "pipe:1"].map(String::from));
+        a
+    }
+
+    /// The input, the picture and the sound of a run from `start` seconds in: everything but where it goes.
+    fn encode_args(&self, start: f64, use_hw: bool) -> Vec<String> {
         let hw = if use_hw { self.vaapi.as_deref() } else { None };
         let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"].iter().map(|s| s.to_string()).collect();
         let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
@@ -301,23 +335,6 @@ impl TranscodeSpec {
         if self.audio_ord.is_some() {
             push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]);
         }
-        // A constant positive offset keeps timestamps identical across runs:
-        // without it the muxer shifts the first run to avoid negative DTS.
-        push(&[
-            "-max_muxing_queue_size",
-            "4096",
-            "-output_ts_offset",
-            &format!("{:.6}", start + 10.0),
-            "-f",
-            "segment",
-            "-segment_time",
-            &format!("{:.6}", self.seg_dur),
-            "-segment_format",
-            "mpegts",
-            "-segment_start_number",
-            &start_seg.to_string(),
-            &out_dir.join("seg-%d.ts").to_string_lossy(),
-        ]);
         a
     }
 

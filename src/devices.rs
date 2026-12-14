@@ -65,6 +65,7 @@ fn clean_name(name: &str, platform: &str) -> String {
         "android" => "Android phone",
         "androidtv" => "Android TV",
         "roku" => "Roku",
+        "dlna" => "Television",
         _ => "Device",
     }
     .to_string()
@@ -242,6 +243,10 @@ pub fn update(c: &Connection, id: i64, name: Option<&str>, outside: Option<bool>
         c.execute("UPDATE devices SET name=?1 WHERE id=?2", params![clean_name(name, &platform), id])?;
     }
     if let Some(outside) = outside {
+        if outside && platform == "dlna" {
+            // It never signs in or pairs: what finds the library by DLNA plays at home only.
+            return Err(AppError::bad("a television without the app plays at home only"));
+        }
         c.execute("UPDATE devices SET outside=?1 WHERE id=?2", params![outside, id])?;
     }
     Ok(())

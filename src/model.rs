@@ -489,7 +489,7 @@ pub fn get_summary(conn: &Connection, id: i64) -> rusqlite::Result<Option<ItemSu
     Ok(select_items(conn, "WHERE i.id=?", &[id.into()])?.into_iter().next())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FileRow {
     pub id: i64,
     pub item_id: i64,

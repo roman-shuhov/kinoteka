@@ -968,4 +968,27 @@ export default {
   '{0} film comes out': forms('Выходит {0} фильм', 'Выходят {0} фильма', 'Выходят {0} фильмов'),
   '{0} film came out': forms('Вышел {0} фильм', 'Вышли {0} фильма', 'Вышли {0} фильмов'),
   'the {0} best known of {1}': 'самые известные {0} из {1}',
+  'Televisions without the app': 'Телевизоры без приложения',
+  'Smart TVs, game consoles and players such as VLC or Kodi find the library on the home network by DLNA and play its films and shows, without the app and without signing in. Videos only: never the photos, and never a title someone hid.':
+    'Смарт-телевизоры, игровые приставки и плееры вроде VLC или Kodi находят медиатеку в домашней сети по DLNA и показывают её фильмы и сериалы без приложения и без входа. Только видео: никогда не фото и никогда не то, что кто-то скрыл.',
+  'Let televisions find the library': 'Телевизоры видят медиатеку',
+  'Televisions find the library': 'Теперь телевизоры видят медиатеку',
+  'Televisions no longer find the library': 'Телевизоры больше не видят медиатеку',
+  'Everyone at home must sign in (see Access), and a television cannot: it does not find the library until home connections may watch without signing in.':
+    'Дома все должны входить в аккаунт (см. «Доступ»), а телевизор этого не умеет: он не увидит медиатеку, пока дома нельзя смотреть без входа.',
+  'Televisions may not find the library: {0}.': 'Телевизоры могут не найти медиатеку: {0}.',
+  'Televisions list it as “{0}”.': 'На телевизорах она называется «{0}».',
+  'last seen {0}': 'последний раз {0}',
+  'Without ffmpeg, a film a television cannot play as it is is not converted for it.': 'Без ffmpeg фильм, который телевизор не может показать как есть, для него не перекодируется.',
+  'Name on televisions': 'Название на телевизорах',
+  'Also tell these televisions': 'Сообщать и этим телевизорам',
+  'A television on another part of the network, such as a separate network for smart devices, does not hear the library announce itself: type its IP address above and the server tells it directly.':
+    'Телевизор в другой части сети, например в отдельной сети для умных устройств, не слышит, как медиатека о себе сообщает: впишите выше его IP-адрес, и сервер сообщит ему напрямую.',
+  'Televisions and players': 'Телевизоры и плееры',
+  'No television has come yet. On the television, open the list of sources or the media player and look for the name above.':
+    'Пока не заходил ни один телевизор. На телевизоре откройте список источников или медиаплеер и найдите название выше.',
+  'Forget {0}?': 'Забыть «{0}»?',
+  'It is listed again, with an empty history, the next time it opens the library.': 'Он снова появится в списке, с пустой историей, когда в следующий раз откроет медиатеку.',
+  Forget: 'Забыть',
+  'Forgot {0}': '«{0}» забыт',
 };
