@@ -62,8 +62,12 @@ pub async fn away_start(
     Json(req): Json<cast::AwayStart>,
 ) -> Result<Json<Value>> {
     let device = who.device.as_ref().ok_or_else(|| AppError::Forbidden("only the apps play on a television through themselves".into()))?;
-    if who.seen.home {
-        return Err(AppError::bad("at home the server plays on televisions itself: choose one from its list"));
+    // A television the server reaches itself is played on by the server, from wherever the phone is: the phone is
+    // told which one it is, and hands the film to the server. Any other goes through the phone, at home too (on a
+    // network the server does not see) or through a VPN.
+    let reached = blocking(|| app.cast.reached(&app.db, req.tv_id.as_deref(), req.tv_address.as_deref(), who.seen.home));
+    if let Some(tv) = reached {
+        return Err(AppError::Conflict("the server plays on this television itself".into(), json!({ "tv": tv.id, "name": tv.name })));
     }
     let file = req.file;
     if !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {

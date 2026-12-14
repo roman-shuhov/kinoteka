@@ -21,6 +21,8 @@ Away from home the app connects with HTTPS and trusts exactly the certificate it
 
 Away from home, the TV button on a film's page lists the televisions with Google Cast on the Wi-Fi your phone is on: a hotel room's, a friend's. The phone plays the film there itself. It fetches the film from home over its own encrypted connection and passes it on to the television, answering only that television and only for that film. Nothing more has to be set up for it than the steps above.
 
+The same happens with the phone on a VPN into home, and at home for a television on a network the server does not see. Which way a film goes is decided for each television, with no setting: one the server reaches, the server plays on; any other, the phone drives.
+
 - The phone stays with the television, as the film comes through it. On Android it keeps going with the screen off, with pause and stop in its notification. On an iPhone, Kinoteka stays open while the film plays, and its screen goes dark after half a minute. If the iPhone locks anyway, the television plays what it already has and then stops; open Kinoteka and the film goes on from there.
 - The film comes out of your home's upload, so a slow upload can make a large film stop to load.
 - Phone and television have to see each other on the Wi-Fi. Many hotel networks keep guests' devices apart, and then no television shows up.

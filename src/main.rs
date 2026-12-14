@@ -246,7 +246,8 @@ fn plain<T>(r: error::Result<T>) -> Result<T> {
         | error::AppError::Forbidden(m)
         | error::AppError::Unauthorized(m)
         | error::AppError::TooMany(m)
-        | error::AppError::Unavailable(m) => anyhow::anyhow!(m),
+        | error::AppError::Unavailable(m)
+        | error::AppError::Conflict(m, _) => anyhow::anyhow!(m),
     })
 }
 

@@ -304,6 +304,18 @@ impl Cast {
         out
     }
 
+    /// The television among those the server reaches that a phone found: by its Cast id, or, where the phone is on the
+    /// home network (or comes in through a VPN that counts as home), by its address. A phone away from home cannot be
+    /// in front of one of these, whatever its address there.
+    pub fn reached(self: &Arc<Self>, db: &crate::db::Db, id: Option<&str>, address: Option<&str>, home: bool) -> Option<Tv> {
+        let id = id.map(str::trim).filter(|id| !id.is_empty());
+        let ip = address.filter(|_| home).and_then(parse_address).map(|a| a.ip());
+        if id.is_none() && ip.is_none() {
+            return None;
+        }
+        self.tvs(db).into_iter().find(|tv| id.is_some_and(|id| tv.id == id) || ip.is_some_and(|ip| tv.addr.ip() == ip))
+    }
+
     /// Whether televisions can be found on their own: false where the network cannot be searched.
     pub fn searching(&self) -> Option<String> {
         match &*self.search.lock().unwrap() {
@@ -633,6 +645,12 @@ pub struct AwayStart {
     /// The television's name, as the phone found it.
     #[serde(default)]
     pub tv: String,
+    /// Its Cast id (the `id` it gives on the network), and the address the phone reaches it at: what tells whether
+    /// the server reaches it too.
+    #[serde(default)]
+    pub tv_id: Option<String>,
+    #[serde(default)]
+    pub tv_address: Option<String>,
 }
 
 /// Hands a phone away from home a film for the television it drives: the paths on this server to fetch it from

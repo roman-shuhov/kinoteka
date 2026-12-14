@@ -847,6 +847,11 @@ def main():
             check("stopped from here, the television closes its player, the address it had stops working, and plugins hear of it",
                   stopped.get("state") == "stopped" and ("media", "STOP") in [(e.get("ns"), e.get("type")) for e in tv_heard()] and gone == 404
                   and "playback.started The Matrix" in seen and "playback.stopped Big Buck Bunny" in seen, str([stopped, gone, seen[-6:]]))
+            # A phone that found this television itself, on the Wi-Fi or through a VPN, is told the server plays on it.
+            theirs = call("POST", "/cast/away", {"file": mfile["id"], "tv": "Smoke TV", "tv_id": "made-up-cast-id", "tv_address": "127.0.0.1"}, headers=phone)
+            told = json.loads(theirs.get("body") or "{}") if theirs.get("http_error") else {}
+            check("a phone that found a television the server reaches is told to hand the film to the server, and which one it is",
+                  theirs.get("http_error") == 409 and told.get("tv") == tv_id and told.get("name") == "Smoke TV", str(theirs)[:300])
             call("DELETE", f"/cast/tvs/{tv_id}", headers=owner)
             check("a television added by hand can be removed", not any(t["name"] == "Smoke TV" for t in call("GET", "/cast", headers=owner).get("tvs", [])))
 
@@ -892,8 +897,12 @@ def main():
 
         heard_before = len(plugin_heard())
         bunny_item = movies["Big Buck Bunny"]["id"]
-        home_try = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV"}, headers=phone)
-        check("at home the server plays on televisions itself, not through the phone", home_try.get("http_error") == 400, str(home_try)[:200])
+        # A television the server does not reach, seen from home (another network at home, or through a VPN), goes
+        # through the phone as well.
+        home_try = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV", "tv_id": "hotel-tv-0001", "tv_address": "10.9.8.7"}, headers=phone)
+        check("a television the server does not reach goes through the phone, from home or through a VPN too",
+              len(home_try.get("key", "")) == 32, str(home_try)[:200])
+        call("DELETE", f"/cast/away/{home_try.get('key', 'x')}", headers=phone)
         handed = over_tls("POST", "/cast/away", {"file": bunny["id"], "start": 12, "tv": "Hotel TV"}, headers=away)
         key = handed.get("key", "")
         check("away, an app is handed a film for the television near it",
@@ -1187,6 +1196,12 @@ def main():
         still = call("GET", f"/items/{gid}", headers=home)
         call("POST", f"/items/{gid}/fetch", {"tmdb_id": 1022789}, headers=home)
         d_en = call("GET", f"/items/{gid}", headers=home)
+        # What the fetch set going in the background (its set's pictures) is let finish first.
+        for _ in range(40):
+            seen_before = len(StandIn.seen)
+            time.sleep(0.5)
+            if len(StandIn.seen) == seen_before:
+                break
         StandIn.asked.clear()
         StandIn.seen.clear()
         call("PUT", "/settings", {"tmdb.language": "auto"}, headers=home)
@@ -1329,7 +1344,7 @@ def main():
               and f["run"]["unsure"] >= 2 and f["waiting"] == 0, str(left) + str(f["run"]))
         every_set = [c["name"] for c in call("GET", "/collections", headers=home)["collections"]]
         check("the series its folder makes stays one series, not a second one from TMDB",
-              [(c["id"], c["name"]) for c in after[part2["id"]]["collections"]] == [(series["id"], "Голодные игры")]
+              [(c["id"], c["name"]) for c in after[part2["id"]]["collections"] if c.get("kind") == "series"] == [(series["id"], "Голодные игры")]
               and every_set.count("Голодные игры") == 1 and "Голодные игры (Коллекция)" not in every_set, str(after[part2["id"]]["collections"]) + str(every_set))
         # A new film appears: the scan that finds it is followed by its details, with nobody pressing anything.
         place("series/Головоломка (2015).mkv")
