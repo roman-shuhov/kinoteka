@@ -16,6 +16,7 @@ use crate::search::{term, Field};
 use crate::util::now;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -94,26 +95,73 @@ pub fn rank(films: i64, rating_sum: f64, rated: i64, popularity: Option<f64>) ->
     (mean - 5.0).max(0.2) * fame * (films as f64).sqrt()
 }
 
-/// The directors or actors (`role`) who get a collection: two films or more in the library, the best ranked first.
-fn top_people(conn: &Connection, role: &str) -> rusqlite::Result<Vec<String>> {
+/// The directors or actors (`role`) who get a collection: two films or more in the library, the best ranked first, each
+/// with TMDB's id where a fetch told it. One person is one collection whatever their credits call them: films fetched
+/// in two languages credit "Hayao Miyazaki" and "Хаяо Миядзаки", and TMDB's id says they are one. The collection
+/// goes by the name most of their films give, in a tie the one in the server's script.
+fn top_people(conn: &Connection, role: &str, russian: bool) -> rusqlite::Result<Vec<(String, Option<i64>)>> {
     let billing = if role == "actor" { format!("AND cr.ord < {STARRING}") } else { String::new() };
     let mut stmt = conn.prepare(&format!(
-        "SELECT pe.name, COUNT(DISTINCT i.id), COALESCE(SUM(i.rating), 0), COUNT(i.rating), MAX(pe.popularity)
+        "SELECT pe.tmdb_id, pe.id, pe.name, i.id, i.rating, pe.popularity
          FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
-         WHERE cr.role=?1 {billing} AND i.kind='movie' AND i.hidden=0 AND {}
-         GROUP BY pe.id HAVING COUNT(DISTINCT i.id) >= ?2",
+         WHERE cr.role=?1 {billing} AND i.kind='movie' AND i.hidden=0 AND {}",
         model::not_a_copy("i")
     ))?;
-    let rows = stmt.query_map(params![role, PERSON_FILMS], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<f64>>(4)?))
+    #[derive(Default)]
+    struct Person {
+        /// Each name and the films that give it.
+        names: Vec<(String, HashSet<i64>)>,
+        films: HashMap<i64, Option<f64>>,
+        popularity: Option<f64>,
+    }
+    // By TMDB's id, or, for someone no fetch named, by the row's own: negative, so the two never meet.
+    let mut people: HashMap<i64, Person> = HashMap::new();
+    let rows = stmt.query_map([role], |r| {
+        Ok((
+            r.get::<_, Option<i64>>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, Option<f64>>(4)?,
+            r.get::<_, Option<f64>>(5)?,
+        ))
     })?;
-    let mut ranked: Vec<(f64, String)> = Vec::new();
     for row in rows {
-        let (name, films, sum, rated, popularity) = row?;
-        ranked.push((rank(films, sum, rated, popularity), name));
+        let (tmdb, row_id, name, film, rating, popularity) = row?;
+        let person = people.entry(tmdb.unwrap_or(-row_id)).or_default();
+        match person.names.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, films)) => {
+                films.insert(film);
+            }
+            None => person.names.push((name, HashSet::from([film]))),
+        }
+        person.films.insert(film, rating);
+        person.popularity = match (person.popularity, popularity) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let in_script = |name: &str| name.chars().any(|ch| matches!(ch, '\u{0400}'..='\u{04FF}')) == russian;
+    let mut ranked: Vec<(f64, String, Option<i64>)> = Vec::new();
+    for (key, person) in people {
+        let films = person.films.len() as i64;
+        if films < PERSON_FILMS {
+            continue;
+        }
+        let rated: Vec<f64> = person.films.values().filter_map(|r| *r).collect();
+        let score = rank(films, rated.iter().sum(), rated.len() as i64, person.popularity);
+        let Some(name) = person
+            .names
+            .iter()
+            .max_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| in_script(&a.0).cmp(&in_script(&b.0))).then_with(|| b.0.cmp(&a.0)))
+            .map(|(name, _)| name.clone())
+        else {
+            continue;
+        };
+        ranked.push((score, name, (key > 0).then_some(key)));
     }
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(ranked.into_iter().take(TOP_PEOPLE).map(|(_, name)| name).collect())
+    Ok(ranked.into_iter().take(TOP_PEOPLE).map(|(_, name, tmdb)| (name, tmdb)).collect())
 }
 
 /// The studios that made two or more of the library's films, as one of the two studios a film names first.
@@ -255,14 +303,15 @@ pub fn refresh(conn: &mut Connection, russian: bool) -> rusqlite::Result<()> {
         wanted.push(("studio", rule.q));
     }
 
-    let directors = top_people(&tx, "director")?;
-    for name in &directors {
+    let directors = top_people(&tx, "director", russian)?;
+    for (name, _) in &directors {
         let rule = Rule { q: term(Field::Director, name), kind: Some("movie".into()), except: Vec::new() };
         keep_auto(&tx, "director", name, &rule, true, &dismissed)?;
         wanted.push(("director", rule.q));
     }
-    // Someone who directs and stars keeps the collection of a director: collections go by name.
-    for name in top_people(&tx, "actor")?.iter().filter(|n| !directors.contains(n)) {
+    // Someone who directs and stars keeps the collection of a director.
+    let directs = |name: &str, tmdb: Option<i64>| directors.iter().any(|(n, t)| n == name || (tmdb.is_some() && *t == tmdb));
+    for (name, _) in top_people(&tx, "actor", russian)?.iter().filter(|(n, t)| !directs(n, *t)) {
         let rule = Rule { q: term(Field::Actor, name), kind: Some("movie".into()), except: Vec::new() };
         keep_auto(&tx, "actor", name, &rule, true, &dismissed)?;
         wanted.push(("actor", rule.q));
@@ -365,6 +414,33 @@ mod tests {
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn one_person_under_two_spellings_is_one_collection_with_all_their_films() {
+        let (_dir, db) = library();
+        let mut c = db.get().unwrap();
+        // Films fetched in two languages credit one director two ways; TMDB's id says it is one person.
+        film(&c, 1, "Spirited Away", 2001, "Studio Ghibli", "Hayao Miyazaki");
+        film(&c, 2, "Tonari no Totoro", 1988, "Tokuma Shoten", "Хаяо Миядзаки");
+        c.execute("UPDATE people SET tmdb_id=608", []).unwrap();
+        refresh(&mut c, false).unwrap();
+        assert_eq!(
+            collections(&c),
+            vec![("Hayao Miyazaki".into(), "director".into(), 2)],
+            "one collection, both films, the name in the server's script"
+        );
+        refresh(&mut c, true).unwrap();
+        assert_eq!(collections(&c), vec![("Хаяо Миядзаки".into(), "director".into(), 2)]);
+        // The name most of the films give wins over the script.
+        film(&c, 3, "Porco Rosso", 1992, "Nibariki", "Hayao Miyazaki");
+        c.execute("UPDATE people SET tmdb_id=608", []).unwrap();
+        refresh(&mut c, true).unwrap();
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 3)]);
+        // Two people of one name without TMDB's word stay apart, as before.
+        c.execute("UPDATE people SET tmdb_id=NULL", []).unwrap();
+        refresh(&mut c, false).unwrap();
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2)]);
     }
 
     #[test]

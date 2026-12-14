@@ -649,8 +649,9 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .card .art.avatar .who img { object-position: center 22%; }
 .card .art.avatar .who.logo { background: #ece7da; display: grid; place-items: center; padding: 12% 14%; }
 .card .art.avatar .who.logo img { object-fit: contain; }
-.card .art.avatar .initials { position: absolute; inset: 0; display: grid; place-items: center; font-size: clamp(1.6rem, 3.2vw, 2.6rem); font-weight: 500;
-  letter-spacing: .04em; color: var(--ink-2); }
+/* Someone without a picture yet: their whole name stands in for the face. */
+.card .art.avatar .name-plate { position: absolute; inset: 0; display: grid; place-items: center; padding: 10% 9%; text-align: center;
+  font-size: clamp(1.05rem, 1.55vw, 1.4rem); font-weight: 600; line-height: 1.15; color: var(--ink-2); overflow-wrap: anywhere; text-wrap: balance; }
 .card .art.avatar .plate-name { color: #24342d; font-weight: 600; font-size: 1.05rem; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
 .card .art.avatar .films { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; min-height: 0; }
 .card .art.avatar .films img.lacking { filter: grayscale(.7) brightness(.62); }
@@ -680,6 +681,8 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .add-someone ul .face { width: 2.6rem; height: 2.6rem; border-radius: 50%; object-fit: cover; flex: none; background: var(--raise); }
 .add-someone ul .logo-face { width: 2.6rem; height: 2.6rem; border-radius: 8px; background: #ece7da; padding: .3rem; object-fit: contain; flex: none; }
 .add-someone ul .blank { position: static; display: grid; place-items: center; padding: 0; font-size: .875rem; color: var(--ink-2); background: var(--raise); }
+.add-someone ul .face.blank { display: grid; place-items: center; }
+.add-someone ul .face.blank svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: var(--ink-3); stroke-width: 1.8; }
 .add-someone ul .logo-face.blank svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: #24342d; stroke-width: 1.8; }
 .add-someone ul .what { flex: 1; min-width: 0; }
 .add-someone ul .what b { display: block; font-weight: 500; }

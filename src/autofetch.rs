@@ -343,13 +343,15 @@ impl AutoFetch {
         }
         // The sets their films are in, for the pages of the series: those fetched before sets were too.
         crate::sets::catch_up(app);
+        // The studios, directors and actors with collections of their own, with their logos and faces: before the
+        // videos, which take long.
+        crate::subjects::catch_up(app, &self.stop);
         let kinds = crate::pull::media_setting(&app.db);
         if !kinds.is_empty() {
             self.media_pass(app, &kinds, scope.media)?;
         }
-        // The studios, directors and actors with collections of their own, for their pages: after the titles, so
-        // that their videos do not keep the titles' waiting.
-        crate::subjects::catch_up(app, &self.stop);
+        // Their videos after the titles' own, so that they do not keep the titles' waiting.
+        crate::subjects::catch_up_videos(app, &self.stop);
         Ok(())
     }
 

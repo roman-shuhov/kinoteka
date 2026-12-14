@@ -201,11 +201,6 @@ export function downloadsLine(c, ctx) {
   return h('p', { class: 'status busy downloads' }, h('span', { class: 'dot' }), t('Getting videos: {0} of {1}', done, jobs.length));
 }
 
-/** "Hayao Miyazaki" → "HM": a face to stand for someone without a picture. */
-function initials(name) {
-  return name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
-}
-
 /**
  * A studio's, director's or actor's card: who they are in its top two thirds, a strip of their films below it, the
  * library's own first and then their best-known ones it lacks, dimmed.
@@ -214,7 +209,7 @@ export function subjectCard(c) {
   const films = [...(c.covers || []).filter(Boolean).slice(0, 3).map((u) => [u, false]), ...(c.more || []).map((u) => [u, true])].slice(0, 3);
   const top = c.kind === 'studio'
     ? h('div', { class: 'who logo' }, c.logo ? h('img', { src: `${c.logo}?w=320`, alt: '', loading: 'lazy' }) : h('span', { class: 'plate-name' }, c.name))
-    : h('div', { class: 'who' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('span', { class: 'initials' }, initials(c.name)));
+    : h('div', { class: 'who' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('span', { class: 'name-plate' }, c.name));
   const strip = films.length ? h('div', { class: 'films' }, films.map(([u, lacking]) => h('img', {
     class: lacking ? 'lacking' : null, src: `${u}?w=160`, srcset: `${u}?w=160 160w, ${u}?w=240 240w`, sizes: '(max-width: 700px) 10vw, 5vw', alt: '', loading: 'lazy',
   }))) : null;
@@ -255,7 +250,7 @@ export function addSomeone(kind) {
 
     const face = (p, fromTmdb) => {
       if (kind === 'studio') return p.image ? h('img', { class: 'logo-face', src: p.image, alt: '', loading: 'lazy' }) : h('span', { class: 'logo-face blank' }, icon('studio'));
-      return p.image ? h('img', { class: 'face', src: fromTmdb ? p.image : `${p.image}?w=120`, alt: '', loading: 'lazy' }) : h('span', { class: 'face blank' }, initials(p.name));
+      return p.image ? h('img', { class: 'face', src: fromTmdb ? p.image : `${p.image}?w=120`, alt: '', loading: 'lazy' }) : h('span', { class: 'face blank' }, icon('user'));
     };
     const line = (p, fromTmdb) => {
       if (!fromTmdb) return tn(p.films, '{0} of your films', '{0} of your films');

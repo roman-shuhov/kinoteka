@@ -270,19 +270,36 @@ pub fn keep_works(mut works: Vec<Work>, owned: &HashSet<i64>) -> Vec<Work> {
     kept
 }
 
-/// The library's films that TMDB lists as a collection's studio's or person's (made, directed, played in), where they
-/// were fetched: those whose credits spell the name another way are theirs too.
+/// The library's films that are a collection's studio's or person's whatever name their credits give: a person's
+/// credited to them under TMDB's id for them (films fetched in two languages spell a name two ways), and, where they
+/// were fetched, those TMDB lists as theirs (made, directed, played in).
 pub fn owned_works(conn: &Connection, collection: i64) -> rusqlite::Result<Vec<i64>> {
     let Some(subject) = of_collection(conn, collection)? else { return Ok(Vec::new()) };
-    let Some(kept) = stored(conn, subject.kind, subject.tmdb, None)? else { return Ok(Vec::new()) };
-    let mut stmt = conn
-        .prepare_cached(&format!("SELECT i.id FROM items i WHERE i.kind='movie' AND i.tmdb_id=?1 AND {}", crate::model::not_a_copy("i")))?;
-    let mut out = Vec::new();
-    for w in &kept.works {
-        for id in stmt.query_map([w.tmdb], |r| r.get::<_, i64>(0))? {
+    let mut out: Vec<i64> = Vec::new();
+    if subject.kind == PERSON {
+        let role = if subject.role == "director" { "director" } else { "actor" };
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT DISTINCT i.id FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
+             WHERE pe.tmdb_id=?1 AND cr.role=?2 AND i.kind='movie' AND {}",
+            crate::model::not_a_copy("i")
+        ))?;
+        for id in stmt.query_map(params![subject.tmdb, role], |r| r.get::<_, i64>(0))? {
             out.push(id?);
         }
     }
+    if let Some(kept) = stored(conn, subject.kind, subject.tmdb, None)? {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT i.id FROM items i WHERE i.kind='movie' AND i.tmdb_id=?1 AND {}",
+            crate::model::not_a_copy("i")
+        ))?;
+        for w in &kept.works {
+            for id in stmt.query_map([w.tmdb], |r| r.get::<_, i64>(0))? {
+                out.push(id?);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
     Ok(out)
 }
 
@@ -1068,41 +1085,83 @@ pub fn language_for(app: &AppState, collection: i64) -> Result<String> {
     })
 }
 
-/// The studios', directors' and actors' collections there are, not fetched yet in the language of their films:
-/// fetched now, one after another, with the theme, trailers and videos fetches are told to get. Stops at the first
-/// TMDB does not answer for, and when the run it is part of is stopped.
+/// The studios', directors' and actors' collections there are (those someone made by hand, and those the library has
+/// two films or more of): first those whose studio or person no fetch has told about yet, so that a card still waiting
+/// for its logo or face gets it soonest.
+fn subject_collections(app: &AppState) -> Result<Vec<i64>> {
+    let c = app.db.get()?;
+    let mut stmt = c.prepare(
+        "SELECT c.id FROM collections c WHERE c.kind IN ('studio', 'director', 'actor')
+           AND (c.auto=0 OR (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) >= 2) ORDER BY c.auto, c.id",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+    let ids = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut known = HashSet::new();
+    for &id in &ids {
+        if let Some(s) = of_collection(&c, id)? {
+            if stored(&c, s.kind, s.tmdb, None)?.is_some() {
+                known.insert(id);
+            }
+        }
+    }
+    let (mut first, rest): (Vec<i64>, Vec<i64>) = ids.into_iter().partition(|id| !known.contains(id));
+    first.extend(rest);
+    Ok(first)
+}
+
+/// Fetches what TMDB tells about the studios and people of the collections there are, with their logos and portraits,
+/// where it was not fetched yet in the language of their films (or a month ago). One TMDB fails on is left for the
+/// next run; three failures in a row (TMDB unreachable, the key refused) end it, and so does stopping the run it is
+/// part of. Their videos are left to `catch_up_videos`, after the films' own.
 pub fn catch_up(app: &AppState, stop: &std::sync::atomic::AtomicBool) {
-    let wanted: Vec<i64> = match app.db.get().and_then(|c| {
-        // Those someone made by hand first, and whatever the library has of theirs: none of their films yet, maybe.
-        let mut stmt = c.prepare(
-            "SELECT c.id FROM collections c WHERE c.kind IN ('studio', 'director', 'actor')
-               AND (c.auto=0 OR (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) >= 2) ORDER BY c.auto, c.id",
-        )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-    }) {
-        Ok(rows) => rows,
+    let wanted = match subject_collections(app) {
+        Ok(ids) => ids,
         Err(e) => {
-            tracing::warn!("could not list the collections of studios and people to fetch: {e}");
+            tracing::warn!("could not list the collections of studios and people to fetch: {}", e.message());
             return;
         }
     };
-    let kinds = crate::pull::media_setting(&app.db);
+    let mut failed_in_a_row = 0;
     for id in wanted {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
+            break;
         }
         let lang = match language_for(app, id) {
             Ok(l) => l,
             Err(_) => continue,
         };
         match fetch(app, id, &lang, false) {
-            Ok(Some(_)) => {}
-            Ok(None) => continue,
+            Ok(_) => failed_in_a_row = 0,
             Err(e) => {
                 tracing::warn!("could not fetch the studio or person of collection {id}: {}", e.message());
-                return;
+                failed_in_a_row += 1;
+                if failed_in_a_row >= 3 {
+                    break;
+                }
             }
+        }
+    }
+    // The films TMDB now says are theirs join their collections, whatever their credits say.
+    app.smart.touch();
+}
+
+/// Looks for the videos of the studios' and people's collections that fetches are told to get (interviews,
+/// documentaries, the themes of their films): after the films' own, which take long.
+pub fn catch_up_videos(app: &AppState, stop: &std::sync::atomic::AtomicBool) {
+    let kinds = crate::pull::media_setting(&app.db);
+    if kinds.is_empty() {
+        return;
+    }
+    let wanted = match subject_collections(app) {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!("could not list the collections of studios and people to look for videos of: {}", e.message());
+            return;
+        }
+    };
+    for id in wanted {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
         }
         if let Err(e) = extras(app, id, &kinds, false) {
             tracing::warn!("could not look for the videos of collection {id}: {}", e.message());
