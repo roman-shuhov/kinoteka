@@ -97,7 +97,7 @@ fn text(v: &Value) -> Option<String> {
 }
 
 /// The value of a collection's search, `director:"Hayao Miyazaki"` → `Hayao Miyazaki`.
-fn field_value(q: &str) -> Option<String> {
+pub(crate) fn field_value(q: &str) -> Option<String> {
     let (_, value) = q.split_once(':')?;
     let value = value.trim().trim_matches('"').trim();
     (!value.is_empty()).then(|| value.to_string())
@@ -107,20 +107,35 @@ fn like_escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-/// What a collection is and the name or word its search goes by.
-fn collection_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<(String, String)>> {
-    let row: Option<(String, String, Option<String>)> = conn
-        .query_row("SELECT kind, name, rule FROM collections WHERE id=?1", [collection], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?;
-    Ok(row.map(|(kind, name, rule)| {
-        let value = rule.as_deref().and_then(Rule::parse).and_then(|r| field_value(&r.q)).unwrap_or(name);
-        (kind, value)
-    }))
+/// The name or word a collection's search goes by: a studio's or person's name.
+pub fn named(rule: Option<&str>, name: &str) -> String {
+    rule.and_then(Rule::parse).and_then(|r| field_value(&r.q)).unwrap_or_else(|| name.to_string())
 }
 
-/// The studio or person a collection is about, where TMDB's id for them is known.
+/// What a collection is, the name or word its search goes by, and TMDB's id of whom someone chose it for.
+fn collection_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<(String, String, Option<i64>)>> {
+    let row: Option<(String, String, Option<String>, Option<i64>)> = conn
+        .query_row("SELECT kind, name, rule, tmdb_id FROM collections WHERE id=?1", [collection], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    Ok(row.map(|(kind, name, rule, tmdb)| (kind, named(rule.as_deref(), &name), tmdb)))
+}
+
+/// The studio or person a collection is about, where TMDB's id for them is known: the one someone chose, else the
+/// one the fetches of its films name.
 pub fn of_collection(conn: &Connection, collection: i64) -> rusqlite::Result<Option<Subject>> {
-    let Some((kind, value)) = collection_of(conn, collection)? else { return Ok(None) };
+    let Some((kind, value, chosen)) = collection_of(conn, collection)? else { return Ok(None) };
+    if let Some(tmdb) = chosen {
+        let (what, role) = match kind.as_str() {
+            "studio" => (COMPANY, "studio"),
+            "director" => (PERSON, "director"),
+            "actor" => (PERSON, "actor"),
+            _ => return Ok(None),
+        };
+        let name = stored(conn, what, tmdb, None)?.and_then(|k| k.name).unwrap_or(value);
+        return Ok(Some(Subject { kind: what, tmdb, role, name }));
+    }
     match kind.as_str() {
         "studio" => conn
             .query_row(
@@ -151,7 +166,7 @@ fn resolve(app: &AppState, tmdb: &Tmdb, collection: i64) -> Result<Option<Subjec
     if let Some(found) = of_collection(&*app.db.get()?, collection)? {
         return Ok(Some(found));
     }
-    let Some((kind, value)) = collection_of(&*app.db.get()?, collection)? else { return Ok(None) };
+    let Some((kind, value, _)) = collection_of(&*app.db.get()?, collection)? else { return Ok(None) };
     match kind.as_str() {
         "studio" => {
             let films: Vec<(i64, i64)> = {
@@ -253,6 +268,30 @@ pub fn keep_works(mut works: Vec<Work>, owned: &HashSet<i64>) -> Vec<Work> {
     }
     kept.sort_by(|a, b| (a.date.is_none(), &a.date, &a.title).cmp(&(b.date.is_none(), &b.date, &b.title)));
     kept
+}
+
+/// The library's films that TMDB lists as a collection's studio's or person's (made, directed, played in), where they
+/// were fetched: those whose credits spell the name another way are theirs too.
+pub fn owned_works(conn: &Connection, collection: i64) -> rusqlite::Result<Vec<i64>> {
+    let Some(subject) = of_collection(conn, collection)? else { return Ok(Vec::new()) };
+    let Some(kept) = stored(conn, subject.kind, subject.tmdb, None)? else { return Ok(Vec::new()) };
+    let mut stmt = conn
+        .prepare_cached(&format!("SELECT i.id FROM items i WHERE i.kind='movie' AND i.tmdb_id=?1 AND {}", crate::model::not_a_copy("i")))?;
+    let mut out = Vec::new();
+    for w in &kept.works {
+        for id in stmt.query_map([w.tmdb], |r| r.get::<_, i64>(0))? {
+            out.push(id?);
+        }
+    }
+    Ok(out)
+}
+
+/// The posters of a collection's studio's or person's best-known films the library lacks, `room` of them at most: they
+/// fill the strip of its card where the library has fewer of its own. `owned`: TMDB's ids of the library's films.
+pub fn missing_posters(kept: &Stored, collection: i64, owned: &HashSet<i64>, room: usize) -> Vec<String> {
+    let mut works: Vec<&Work> = kept.works.iter().filter(|w| w.poster.is_some() && !owned.contains(&w.tmdb)).collect();
+    works.sort_by(|a, b| b.votes.cmp(&a.votes).then(a.tmdb.cmp(&b.tmdb)));
+    works.into_iter().take(room).map(|w| format!("/api/v1/collections/{collection}/art/part-{}", w.tmdb)).collect()
 }
 
 /// Subjects being fetched right now: two runs at once fetch one only once.
@@ -1034,9 +1073,10 @@ pub fn language_for(app: &AppState, collection: i64) -> Result<String> {
 /// TMDB does not answer for, and when the run it is part of is stopped.
 pub fn catch_up(app: &AppState, stop: &std::sync::atomic::AtomicBool) {
     let wanted: Vec<i64> = match app.db.get().and_then(|c| {
+        // Those someone made by hand first, and whatever the library has of theirs: none of their films yet, maybe.
         let mut stmt = c.prepare(
             "SELECT c.id FROM collections c WHERE c.kind IN ('studio', 'director', 'actor')
-               AND (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) >= 2 ORDER BY c.id",
+               AND (c.auto=0 OR (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id=c.id) >= 2) ORDER BY c.auto, c.id",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()

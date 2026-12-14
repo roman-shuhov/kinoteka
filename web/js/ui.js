@@ -44,6 +44,7 @@ const SVG = {
   hide: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>',
   at: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 8.4v4.8a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.5 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5"/></svg>',
 };
 
 export function icon(name) {
@@ -179,14 +180,14 @@ export function languageBoxes(it, max = 3) {
  * Poster card for movies, shows and seasons. With `opts.series`, the first
  * film of a series stands for all of them and opens the series. With
  * `opts.onFetch`, a film or show whose details were never fetched carries a
- * button that fetches them at one click.
+ * button that fetches them at one click. With `opts.score`, it shows how it is rated.
  */
 export function posterCard(it, opts = {}) {
   const series = opts.series && it.series ? it.series : null;
   const title = series ? series.name : it.title;
   const art = h('div', { class: 'art' },
     it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
-    series ? null : progressBar(it), series ? null : playedMark(it));
+    series ? null : progressBar(it), series ? null : playedMark(it), opts.score ? scoreBadge(opts.score) : null);
   const sub = opts.sub !== undefined ? opts.sub
     : series ? tn(series.count, '{0} film', '{0} films')
       : it.kind === 'season' ? tn(it.children, '{0} episode', '{0} episodes') : it.year || '';
@@ -198,6 +199,11 @@ export function posterCard(it, opts = {}) {
   return h('div', { class: 'card-wrap' }, card,
     h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
+}
+
+/** How a film is rated, on its poster: TMDB's score out of ten. */
+export function scoreBadge(score, votes) {
+  return h('span', { class: 'score', title: votes ? tn(votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') }, icon('star'), score.toFixed(1));
 }
 
 /** Landscape card for episodes, home videos, extras and albums. */

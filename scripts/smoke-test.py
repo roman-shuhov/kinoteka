@@ -175,6 +175,13 @@ PEOPLE = {
         "bio": {"en": "Kelsey Mann is an animator and director.", "ru": ""}, "also": [],
         "missing": [(1003, "Elio Shorts", "2020-01-01", 7.1, 300, None), (1004, "The Next One", "2099-06-01", 0, 0, None)]},
 }
+# Someone with no film in the library, for a collection made by hand: only films it lacks.
+PEOPLE[3] = {"name": "Ada Lindqvist", "department": "Acting", "birthday": "1964-09-02", "place": "Uppsala, Sweden", "popularity": 60.0,
+             "bio": {"en": "Ada Lindqvist is an actress.", "ru": "Ада Линдквист — актриса."}, "also": ["Ада Линдквист"], "own": False,
+             "missing": [(1006, "Northern Lights", "1999-03-31", 8.2, 26000, "Ingrid"), (1007, "Long Winter", "1994-06-09", 7.2, 6000, "Mona")]}
+# Someone the library has under the same name: TMDB's answer for them is not offered twice.
+PEOPLE[4] = {"name": "Keanu Reeves", "department": "Acting", "birthday": "1964-09-02", "place": "Beirut, Lebanon", "popularity": 50.0,
+             "bio": {"en": "", "ru": ""}, "also": [], "own": False, "missing": []}
 STUDIO = {"id": 7, "name": "Studio", "missing": [(1005, "Studio Classic", "1950-03-01", 8.0, 2500, None)]}
 VOTES = {949: 9000}
 MORE_VIDEOS.update({1001: [("baby1Traile", "Trailer", "Trailer")], 1003: [("elioTeaserA", "Teaser", "Teaser")],
@@ -219,7 +226,8 @@ def tmdb_answer(path, query):
     if parts[0] == "person" and len(parts) == 2 and parts[1].isdigit() and int(parts[1]) in PEOPLE:
         p = PEOPLE[int(parts[1])]
         acting = p["department"] == "Acting"
-        credits = films_of(p["missing"], lang, "Joy (voice)" if acting else None)
+        credits = films_of(p["missing"], lang, "Joy (voice)" if acting else None) if p.get("own", True) \
+            else [film_of(*m, lang=lang) for m in p["missing"]]
         return {"id": int(parts[1]), "name": p["name"], "biography": p["bio"][lang], "birthday": p["birthday"], "deathday": None,
                 "place_of_birth": p["place"], "known_for_department": p["department"], "also_known_as": p["also"], "homepage": None,
                 "popularity": p["popularity"], "profile_path": f"/person-{parts[1]}.jpg",
@@ -228,8 +236,14 @@ def tmdb_answer(path, query):
                                         {"file_path": f"/person-{parts[1]}-b.jpg", "vote_average": 5.6}]}}
     if parts[:2] == ["search", "person"]:
         text = one("query").lower()
-        return {"results": [{"id": i, "name": p["name"], "known_for_department": p["department"], "popularity": p["popularity"]}
+        return {"results": [{"id": i, "name": p["name"], "known_for_department": p["department"], "popularity": p["popularity"],
+                             "profile_path": f"/person-{i}.jpg", "known_for": [{"title": m[1]} for m in p["missing"][:2]]}
                             for i, p in PEOPLE.items() if text and text in p["name"].lower()]}
+    if parts[:2] == ["search", "company"]:
+        text = one("query").lower()
+        known = [{"id": STUDIO["id"], "name": STUDIO["name"], "logo_path": "/studio-logo.png", "origin_country": "US"},
+                 {"id": 8, "name": "Other Studio", "logo_path": None, "origin_country": "FR"}]
+        return {"results": [c for c in known if text and text in c["name"].lower()]}
     if parts[0] == "company" and len(parts) >= 2 and parts[1] == str(STUDIO["id"]):
         if len(parts) == 3 and parts[2] == "images":
             return {"id": STUDIO["id"], "logos": [{"file_path": "/studio-logo.png"}, {"file_path": "/studio-old.png"}, {"file_path": "/studio.svg"}]}
@@ -1763,6 +1777,47 @@ def main():
               and len(page.get("photos", [])) == 1 and logo[0] == 200 and logo[1]["Content-Type"].startswith("image/")
               and cards["Kelsey Mann"].get("poster", "").endswith("/art/image") and not cards["Studio"].get("poster"),
               str(r) + str({k: who.get(k) for k in ("name", "kind", "overview", "facts")}) + str(page.get("photos")) + str(cards.get("Studio")))
+
+        print("Collections someone makes of a studio, director or actor (second server)")
+        outsider = call("GET", "/collections/candidates?kind=actor")
+        hint = call("GET", "/collections/candidates?kind=actor", headers=home)
+        amy = next((p for p in hint.get("library", []) if p["name"] == "Amy Poehler"), {})
+        check("whom one could add: the library's actors with how many films of theirs it has, each saying whether they have a collection",
+              outsider.get("http_error") in (401, 403) and amy.get("films") == cards["Amy Poehler"]["count"] and amy.get("collection") == actor_id
+              and hint.get("tmdb") == [] and hint.get("tmdb_note") is None, str(outsider)[:100] + str(hint)[:400])
+        found = call("GET", "/collections/candidates?kind=actor&q=lindq", headers=home)
+        ada = next((p for p in found.get("tmdb", []) if p["name"] == "Ada Lindqvist"), {})
+        face = call("GET", ada["image"].replace("/api/v1", ""), headers=home, raw=True) if ada.get("image") else (0, {}, b"")
+        check("a name typed is asked of TMDB too: whoever it knows by it, what they are known for, and their face through the server",
+              ada.get("tmdb") == 3 and ada.get("collection") is None and ada.get("known_for") == ["Northern Lights", "Long Winter"]
+              and face[0] == 200 and face[1]["Content-Type"].startswith("image/") and found.get("library") == [],
+              str(found)[:400] + str(face[:2]))
+        known = call("GET", "/collections/candidates?kind=actor&q=keanu", headers=home)
+        check("…but whoever the library has comes once, from the library", [p["name"] for p in known.get("library", [])] == ["Keanu Reeves"]
+              and known.get("tmdb") == [], str(known)[:300])
+        made = call("POST", "/collections", {"kind": "actor", "name": "Ada Lindqvist", "tmdb": 3}, headers=home)
+        again = call("POST", "/collections", {"kind": "actor", "name": "Ada Lindqvist", "tmdb": 3}, headers=home)
+        card = {}
+        for _ in range(150):
+            card = subject_cards().get("Ada Lindqvist", {})
+            if card.get("poster") and len(card.get("more", [])) == 2:
+                break
+            time.sleep(0.2)
+        strip = [call("GET", u.replace("/api/v1", ""), headers=home, raw=True)[0] for u in card.get("more", [])]
+        check("one made for someone with no film in the library yet stays, with their portrait and the posters of their best-known films",
+              made.get("existing") is False and again == {"id": made.get("id"), "existing": True}
+              and (card.get("id"), card.get("count"), card.get("kind"), card.get("auto")) == (made.get("id"), 0, "actor", False)
+              and card.get("poster", "").endswith("/art/image") and card.get("more", [""])[0].endswith("/art/part-1006") and strip == [200, 200],
+              str(made) + str(again) + str(card))
+        look = call("POST", f"/collections/{made.get('id')}/fetch", {"videos": False}, headers=home)
+        check("Look again goes through the library and TMDB, and asks for no videos",
+              (look.get("ok"), look.get("found"), look.get("films"), look.get("added"), look.get("queued")) == (True, True, 0, 0, 0), str(look))
+        studios = call("GET", "/collections/candidates?kind=studio&q=stud", headers=home)
+        check("studios too: the library's, with the collection one has, and those TMDB knows besides",
+              [(c["name"], c["collection"]) for c in studios.get("library", [])][:1] == [("Studio", studio_id)]
+              and [c["name"] for c in studios.get("tmdb", [])] == ["Other Studio"], str(studios)[:400])
+        gone = call("DELETE", f"/collections/{made.get('id')}", headers=home)
+        check("deleted, it is gone from the collections", gone.get("ok") is True and "Ada Lindqvist" not in subject_cards(), str(gone))
 
         print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})

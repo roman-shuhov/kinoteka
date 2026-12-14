@@ -1,16 +1,17 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
-import { moreActions, editCollection, newCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
+import { moreActions, editCollection, newCollection, deleteCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 import { t, tn, tServer } from './i18n.js';
 import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS } from './browse.js';
 import { findTelevisions } from './castbar.js';
-import { ABOUT_SOMEONE, subjectFacts, overviewText, aboutSection, photosSection, videosSection, fetchSubjectButton, downloadsLine } from './subject.js';
+import { ABOUT_SOMEONE, subjectFacts, overviewText, aboutSection, photosSection, videosSection, fetchSubjectButton, downloadsLine,
+  subjectCard, addCard, addHeadButton, lookAgainButton } from './subject.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -289,6 +290,7 @@ async function moreFound(text, state, kinds, change) {
 }
 
 function collectionCard(c) {
+  if (ABOUT_SOMEONE.includes(c.kind)) return subjectCard(c);
   const covers = c.covers.filter(Boolean).slice(0, 4);
   const art = h('div', { class: 'art' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' })
     : covers.length
@@ -546,6 +548,17 @@ function moreButton(item, ctx) {
   return h('button', { class: 'btn', type: 'button', 'aria-label': t('More actions'), onclick: () => moreActions(item, ctx.refresh) }, icon('more'), t('More'));
 }
 
+/** Hides a title from every list, row and search, at one press and a question; a hidden one's banner shows it again. */
+function hideButton(item, ctx) {
+  if (!who.can_manage || item.hidden) return null;
+  return h('button', { class: 'btn quiet', type: 'button', title: t('Leave it out of every list, row and search'), onclick: async () => {
+    if (!await confirmDialog(t('Hide “{0}”?', item.title), t('It is left out of every list, row and search, on every device, until it is shown again. Its files stay where they are. Settings → Libraries lists what is hidden.'), t('Hide'))) return;
+    await run(null, () => api.post(`/items/${item.id}/hide`));
+    toast(t('“{0}” is hidden', item.title));
+    ctx.refresh();
+  } }, icon('hide'), t('Hide'));
+}
+
 export async function itemView(ctx, id) {
   let item;
   try {
@@ -610,7 +623,7 @@ function titlePage(ctx, item) {
           [t('Score'), item.rating ? item.rating.toFixed(1) : null], [t('Edition'), item.edition], [t('Audio'), languageBoxes(item, 6)]]),
         h('div', { class: 'btn-row' }, playButtons(item, ctx),
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, t('Trailer')) : null,
-          fetchNowButton(item, ctx), watchedButton(item, ctx), moreButton(item, ctx)),
+          fetchNowButton(item, ctx), watchedButton(item, ctx), moreButton(item, ctx), hideButton(item, ctx)),
         item.overview ? h('p', { class: 'overview' }, item.overview) : null,
         collectionLinks(item),
       ],
@@ -651,7 +664,7 @@ function showPage(ctx, show, wantedSeason) {
         show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
         facts([[t('Year'), show.year], [t('Seasons'), seasons.filter((s) => s.index > 0).length || null], [t('Rated'), show.content_rating],
           [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
-        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, fetchNowButton(show, ctx), watchedButton(show, ctx), moreButton(show, ctx)),
+        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, fetchNowButton(show, ctx), watchedButton(show, ctx), moreButton(show, ctx), hideButton(show, ctx)),
         show.overview ? h('p', { class: 'overview' }, show.overview) : null,
         collectionLinks(show),
       ],
@@ -704,9 +717,12 @@ export async function collectionsView(ctx) {
     ['custom', t('Yours'), 'stack']];
   for (const [kind, label, glyph] of groups) {
     const list = collections.filter((c) => (c.kind || 'series') === kind);
-    if (!list.length) continue;
-    page.append(h('section', { class: 'shelf' }, h('h2', {}, icon(glyph), label, h('span', { class: 'count' }, String(list.length))),
-      h('div', { class: 'grid' }, list.map(collectionCard))));
+    // Whoever may manage adds a studio, director or actor of their own choosing: the greyed card at the end does.
+    const adds = who.can_manage && ABOUT_SOMEONE.includes(kind);
+    if (!list.length && !adds) continue;
+    page.append(h('section', { class: 'shelf' },
+      h('h2', {}, icon(glyph), label, h('span', { class: 'count' }, String(list.length)), adds ? addHeadButton(kind, ctx.refresh) : null),
+      h('div', { class: 'grid' }, list.map(collectionCard), adds ? addCard(kind, ctx.refresh) : null)));
   }
   if (!collections.length) {
     page.append(h('p', { class: 'lede' }, who.can_manage
@@ -725,8 +741,7 @@ const KIND_LABEL = () => ({ series: t('Series of films'), studio: t('Studio'), d
 function missingCard(p) {
   // Noon of that day, so that no time zone moves it to the day before.
   const when = p.date ? fmt.date(Date.parse(`${p.date}T12:00:00`) / 1000) : null;
-  const rated = !p.upcoming && p.rating ? h('span', { class: 'score', title: p.votes ? tn(p.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') },
-    icon('star'), p.rating.toFixed(1)) : null;
+  const rated = !p.upcoming && p.rating ? scoreBadge(p.rating, p.votes) : null;
   return h('div', { class: `card ghost${p.upcoming ? ' upcoming' : ''}`, title: p.overview || p.title },
     h('div', { class: 'art' }, p.poster ? img(p.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('div', { class: 'blank' }, p.title),
       rated, h('span', { class: 'badge' }, p.upcoming ? (when ? t('Comes out {0}', when) : t('Still to come')) : t('Not in your library'))),
@@ -773,7 +788,11 @@ export async function collectionView(ctx, id) {
       const result = await editCollection(c);
       if (result === 'deleted') ctx.go('#/collections');
       else if (result) ctx.refresh();
-    } }, t('Edit')) : null,
+    } }, icon('pen'), t('Edit')) : null,
+    who.can_manage ? h('button', { class: 'btn quiet', type: 'button', onclick: async () => {
+      if (await deleteCollection(c)) ctx.go('#/collections');
+    } }, icon('trash'), t('Delete')) : null,
+    someone ? lookAgainButton(c, ctx) : null,
     who.can_manage && c.set ? h('button', { class: 'btn quiet', type: 'button', title: t('Fetch the whole series from TMDB again, with its theme'), onclick: (e) => run(e.currentTarget, async () => {
       const r = await api.post(`/collections/${c.id}/fetch`);
       toast(r.theme ? t('Fetched; its theme is coming down') : t('Fetched'));
@@ -809,10 +828,11 @@ export async function collectionView(ctx, id) {
     const extra = c.items.filter((i) => !owned.has(i.id));
     page.append(h('section', { class: 'section' }, h('h2', {}, FILMS_OF()[c.kind] || t('The whole series'),
       f.missing || f.upcoming ? h('span', { class: 'count' }, [f.missing ? tn(f.missing, '{0} missing', '{0} missing') : null, f.upcoming ? tn(f.upcoming, '{0} to come', '{0} to come') : null].filter(Boolean).join(', ')) : null),
-    h('div', { class: 'grid' }, c.parts.map((p) => (p.item ? posterCard(p.item, { onFetch }) : missingCard(p))), extra.map((it) => cardFor(it, { onFetch })))));
+    h('div', { class: 'grid' }, c.parts.map((p) => (p.item ? posterCard(p.item, { onFetch, score: p.rating || p.item.rating }) : missingCard(p))),
+      extra.map((it) => cardFor(it, { onFetch, score: it.rating })))));
   } else {
     page.append(h('section', { class: 'section' }, h('h2', {}, t('Titles')),
-      c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it, { onFetch }),
+      c.items.length ? h('div', { class: 'grid' }, c.items.map((it) => h('div', {}, cardFor(it, { onFetch, score: it.rating }),
         who.can_manage && c.kind === 'custom' ? h('button', { class: 'btn small quiet', type: 'button', style: { marginTop: '.3rem', paddingLeft: 0 }, onclick: (e) => run(e.currentTarget, async () => {
           await api.del(`/collections/${c.id}/items/${it.id}`);
           ctx.refresh();

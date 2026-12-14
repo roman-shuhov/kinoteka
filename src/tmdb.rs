@@ -169,6 +169,12 @@ impl Tmdb {
         Ok(res["results"].take().as_array().cloned().unwrap_or_default())
     }
 
+    /// Studios of a name, as TMDB lists them.
+    pub fn search_company(&self, name: &str) -> Result<Vec<Value>> {
+        let mut res = self.get("/search/company", &[("query", name)])?;
+        Ok(res["results"].take().as_array().cloned().unwrap_or_default())
+    }
+
     /// A studio: where it is, its story (in English: TMDB keeps no other), and its logo.
     pub fn company(&self, id: i64) -> Result<Value> {
         self.get(&format!("/company/{id}"), &[])

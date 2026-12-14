@@ -2,7 +2,7 @@
 // about them (trailers of their films the library lacks, interviews, documentaries), each played as it is.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, wideCard, toast, run, confirmDialog } from './ui.js';
+import { h, icon, fmt, img, wideCard, toast, run, confirmDialog, dialog } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { who } from './auth.js';
 import { stopMusic } from './music.js';
@@ -199,4 +199,146 @@ export function downloadsLine(c, ctx) {
   ctx.later(ctx.refresh, 4000);
   const done = jobs.filter((j) => j.state === 'done').length;
   return h('p', { class: 'status busy downloads' }, h('span', { class: 'dot' }), t('Getting videos: {0} of {1}', done, jobs.length));
+}
+
+/** "Hayao Miyazaki" → "HM": a face to stand for someone without a picture. */
+function initials(name) {
+  return name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+}
+
+/**
+ * A studio's, director's or actor's card: who they are in its top two thirds, a strip of their films below it, the
+ * library's own first and then their best-known ones it lacks, dimmed.
+ */
+export function subjectCard(c) {
+  const films = [...(c.covers || []).filter(Boolean).slice(0, 3).map((u) => [u, false]), ...(c.more || []).map((u) => [u, true])].slice(0, 3);
+  const top = c.kind === 'studio'
+    ? h('div', { class: 'who logo' }, c.logo ? h('img', { src: `${c.logo}?w=320`, alt: '', loading: 'lazy' }) : h('span', { class: 'plate-name' }, c.name))
+    : h('div', { class: 'who' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('span', { class: 'initials' }, initials(c.name)));
+  const strip = films.length ? h('div', { class: 'films' }, films.map(([u, lacking]) => h('img', {
+    class: lacking ? 'lacking' : null, src: `${u}?w=160`, srcset: `${u}?w=160 160w, ${u}?w=240 240w`, sizes: '(max-width: 700px) 10vw, 5vw', alt: '', loading: 'lazy',
+  }))) : null;
+  return h('a', { class: 'card', href: `#/collection/${c.id}`, title: c.name },
+    h('div', { class: `art avatar${strip ? '' : ' solo'}` }, top, strip),
+    h('div', { class: 'title' }, c.name),
+    h('div', { class: 'sub' }, c.count ? tn(c.count, '{0} title', '{0} titles') : t('None of their films yet')));
+}
+
+/** The words of adding someone of a kind. */
+const ADDING = () => ({
+  studio: { title: t('Add a studio'), find: t('A studio’s name') },
+  director: { title: t('Add a director'), find: t('A director’s name') },
+  actor: { title: t('Add an actor'), find: t('An actor’s or actress’s name') },
+});
+
+const DEPARTMENT = () => ({ Acting: t('Actor'), Directing: t('Director'), Writing: t('Writer'), Production: t('Producer'), Sound: t('Music'), Camera: t('Camera') });
+
+/**
+ * The window that adds a studio, director or actor to Collections: the library's own, those with the most films first,
+ * and, for a name typed, whoever TMDB knows by it, before the library has a film of theirs. Resolves to whether anyone
+ * was added.
+ */
+export function addSomeone(kind) {
+  const words = ADDING()[kind];
+  let changed = false;
+  return dialog(words.title, (close) => {
+    const input = h('input', { type: 'search', placeholder: words.find, 'aria-label': words.find, autocomplete: 'off', spellcheck: 'false' });
+    const mineHead = h('p', { class: 'group' }, t('In your library'));
+    const mine = h('ul', {});
+    const theirsHead = h('p', { class: 'group', hidden: true }, t('On TMDB'));
+    const note = h('p', { class: 'hint note', hidden: true });
+    const say = (text) => {
+      note.textContent = text || '';
+      note.hidden = !text;
+    };
+    const theirs = h('ul', {});
+
+    const face = (p, fromTmdb) => {
+      if (kind === 'studio') return p.image ? h('img', { class: 'logo-face', src: p.image, alt: '', loading: 'lazy' }) : h('span', { class: 'logo-face blank' }, icon('studio'));
+      return p.image ? h('img', { class: 'face', src: fromTmdb ? p.image : `${p.image}?w=120`, alt: '', loading: 'lazy' }) : h('span', { class: 'face blank' }, initials(p.name));
+    };
+    const line = (p, fromTmdb) => {
+      if (!fromTmdb) return tn(p.films, '{0} of your films', '{0} of your films');
+      const what = kind === 'studio' ? (p.country ? country(p.country) : null) : DEPARTMENT()[p.department] || p.department;
+      return [what, ...(p.known_for || [])].filter(Boolean).join(' · ');
+    };
+    const action = (p) => (p.collection
+      ? h('a', { class: `have${p.added ? ' added' : ''}`, href: `#/collection/${p.collection}`, onclick: () => close() },
+        p.added ? [icon('check'), t('Added')] : t('In Collections'))
+      : h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        const button = e.currentTarget;
+        const r = await api.post('/collections', { kind, name: p.name, tmdb: p.tmdb || undefined });
+        p.collection = r.id;
+        p.added = !r.existing;
+        changed = true;
+        button.replaceWith(action(p));
+      }) }, icon('plus'), t('Add')));
+    const fill = (list, people, fromTmdb, empty) => list.replaceChildren(...(people.length
+      ? people.map((p) => h('li', {}, face(p, fromTmdb), h('div', { class: 'what' }, h('b', {}, p.name), h('span', {}, line(p, fromTmdb))), action(p)))
+      : empty ? [h('li', { class: 'empty' }, empty)] : []));
+
+    let seq = 0;
+    let timer = 0;
+    async function load() {
+      const n = ++seq;
+      const q = input.value.trim();
+      try {
+        const lib = await api.get(`/collections/candidates${api.query({ kind, q, only: 'library' })}`);
+        if (n !== seq) return;
+        fill(mine, lib.library, false, q ? t('Nobody of that name in your library.') : t('Nobody in your library yet.'));
+        if ([...q].length < 2) {
+          theirsHead.hidden = true;
+          theirs.replaceChildren();
+          say(t('Type a name to look on TMDB too, for someone none of whose films you have yet.'));
+          return;
+        }
+        theirsHead.hidden = false;
+        theirs.replaceChildren();
+        say(t('Looking on TMDB…'));
+        const far = await api.get(`/collections/candidates${api.query({ kind, q, only: 'tmdb' })}`);
+        if (n !== seq) return;
+        fill(theirs, far.tmdb, true, null);
+        say(far.tmdb_note ? tServer(far.tmdb_note) : far.tmdb.length ? '' : t('TMDB knows nobody else of that name.'));
+      } catch (e) {
+        if (n === seq) say(e.message);
+      }
+    }
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, 250);
+    });
+    load();
+    setTimeout(() => input.focus(), 0);
+    return { body: h('div', { class: 'add-someone' }, input, mineHead, mine, theirsHead, note, theirs) };
+  }).then(() => changed);
+}
+
+/** The greyed card at the end of a group of studios, directors or actors that adds one. */
+export function addCard(kind, onAdded) {
+  return h('button', { class: 'card add', type: 'button', onclick: () => addSomeone(kind).then((changed) => changed && onAdded()) },
+    h('div', { class: 'art' }, icon('plus')), h('div', { class: 'title' }, ADDING()[kind].title), h('div', { class: 'sub' }, t('From your library or TMDB')));
+}
+
+/** On a phone the card would take a row of its own: the same, beside the group's name. */
+export function addHeadButton(kind, onAdded) {
+  return h('button', { class: 'add-head', type: 'button', 'aria-label': ADDING()[kind].title, onclick: () => addSomeone(kind).then((changed) => changed && onAdded()) },
+    icon('plus'), t('Add'));
+}
+
+/**
+ * Looks through the library for their films again (those added since join, whatever name their credits give) and asks
+ * TMDB what it knows of them now, without asking for videos.
+ */
+export function lookAgainButton(c, ctx) {
+  if (!who.can_manage) return null;
+  return h('button', {
+    class: 'btn quiet', type: 'button', title: t('Look through your library for their films again, and ask TMDB what is new about them'),
+    onclick: (e) => run(e.currentTarget, async () => {
+      const r = await api.post(`/collections/${c.id}/fetch`, { videos: false });
+      if (r.added) toast(tn(r.added, 'Found {0} more film of theirs', 'Found {0} more films of theirs'));
+      else toast(r.films ? tn(r.films, 'Nothing new: {0} film of theirs is here', 'Nothing new: {0} films of theirs are here') : t('None of their films are in your library yet'));
+      if (r.note) toast(tServer(r.note), 'error');
+      ctx.refresh();
+    }),
+  }, icon('search'), t('Look again'));
 }

@@ -501,6 +501,8 @@ pub fn router(state: AppState) -> Router {
         .route("/people/{id}", get(items::person))
         .route("/people/{id}/image", get(play::person_image))
         .route("/collections", get(items::collections).post(items::create_collection))
+        .route("/collections/candidates", get(items::collection_candidates))
+        .route("/collections/candidates/picture", get(items::candidate_picture))
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))
         .route("/collections/{id}/items", post(items::collection_add))
         .route("/collections/{id}/items/{item}", delete(items::collection_remove))

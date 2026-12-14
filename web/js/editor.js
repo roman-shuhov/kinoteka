@@ -315,6 +315,16 @@ export function newCollection(start = {}) {
   });
 }
 
+/** Asks, then deletes a collection; its titles stay. A studio's, director's or actor's is not made again. */
+export async function deleteCollection(c) {
+  const someone = ['studio', 'director', 'actor'].includes(c.kind);
+  if (!await confirmDialog(t('Delete this collection?'), someone ? t('“{0}” is removed and is not made again. The titles in it stay in your library.', c.name)
+    : t`“${c.name}” is removed. The titles in it stay in your library.`, t('Delete collection'), true)) return false;
+  await run(null, () => api.del(`/collections/${c.id}`));
+  toast(t('Deleted “{0}”', c.name));
+  return true;
+}
+
 export function editCollection(c) {
   return dialog(t('Edit collection'), (close) => {
     const name = h('input', { type: 'text', value: c.name, required: true });
@@ -335,12 +345,7 @@ export function editCollection(c) {
       body: h('div', {}, field(t('Name'), name), field(t('Description'), overview), ...(rule ? rule.nodes : [])),
       footer: [
         h('button', { class: 'btn danger left', type: 'button', onclick: async () => {
-          const auto = c.kind === 'studio' || c.kind === 'director';
-          if (await confirmDialog(t('Delete this collection?'), auto ? t('“{0}” is removed and is not made again. The titles in it stay in your library.', c.name)
-            : t`“${c.name}” is removed. The titles in it stay in your library.`, t('Delete collection'), true)) {
-            await run(null, () => api.del(`/collections/${c.id}`));
-            close('deleted');
-          }
+          if (await deleteCollection(c)) close('deleted');
         } }, t('Delete collection')),
         h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')), save],
     };

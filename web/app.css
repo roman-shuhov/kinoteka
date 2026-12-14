@@ -622,9 +622,59 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .hero-text .overview.long.clamped p + p { display: none; }
 .hero-text .more-text { padding-left: 0; margin-top: .2rem; color: var(--brass); }
 .hero-text .downloads { margin-top: .9rem; font-size: .9375rem; }
-.card.ghost .score { position: absolute; top: .4rem; right: .4rem; display: inline-flex; align-items: center; gap: .2rem; font-size: .75rem; font-weight: 600;
+/* How a film of a collection is rated, the library's own and those it lacks alike; a watched mark makes way. */
+.card .score { position: absolute; top: .4rem; right: .4rem; display: inline-flex; align-items: center; gap: .2rem; font-size: .75rem; font-weight: 600;
   padding: .12rem .4rem; border-radius: 5px; background: rgb(8 20 16 / .85); color: var(--ink); border: 1px solid var(--line); }
-.card.ghost .score svg { width: .8rem; height: .8rem; fill: var(--brass); stroke: none; }
+.card .score svg { width: .8rem; height: .8rem; fill: var(--brass); stroke: none; }
+.art:has(.score) .mark { right: auto; left: .4rem; }
+/* A studio's, director's or actor's card: who they are in the top two thirds, a strip of their films below, those
+   the library lacks dimmed. */
+.card .art.avatar { display: grid; grid-template-rows: 2fr 1fr; gap: 2px; background: var(--bg); }
+.card .art.avatar.solo { grid-template-rows: 1fr; }
+.card .art.avatar .who { position: relative; overflow: hidden; min-height: 0; background: var(--raise); }
+.card .art.avatar .who img { object-position: center 22%; }
+.card .art.avatar .who.logo { background: #ece7da; display: grid; place-items: center; padding: 12% 14%; }
+.card .art.avatar .who.logo img { object-fit: contain; }
+.card .art.avatar .initials { position: absolute; inset: 0; display: grid; place-items: center; font-size: clamp(1.6rem, 3.2vw, 2.6rem); font-weight: 500;
+  letter-spacing: .04em; color: var(--ink-2); }
+.card .art.avatar .plate-name { color: #24342d; font-weight: 600; font-size: 1.05rem; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
+.card .art.avatar .films { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; min-height: 0; }
+.card .art.avatar .films img.lacking { filter: grayscale(.7) brightness(.62); }
+/* The card that adds one: greyed, dashed, a plus. */
+.card.add { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.card.add .art { background: none; border: 1.5px dashed var(--line); display: grid; place-items: center; color: var(--ink-3); transition: border-color .15s, color .15s; }
+.card.add .art svg { width: 2.2rem; height: 2.2rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.card.add:hover .art, .card.add:focus-visible .art { border-color: var(--brass); color: var(--brass); }
+.card.add:focus-visible { outline: none; }
+.card.add .title { color: var(--ink-2); }
+.shelf > h2 .add-head { display: none; margin-left: auto; align-items: center; gap: .3rem; border: 1px dashed var(--line); border-radius: 8px;
+  padding: .25rem .65rem; background: none; color: var(--ink-2); font: inherit; font-size: .9375rem; cursor: pointer; }
+.shelf > h2 .add-head svg { width: 1rem; height: 1rem; stroke: currentColor; }
+@media (max-width: 700px) {
+  .card.add { display: none; }
+  .shelf > h2 .add-head { display: inline-flex; }
+}
+/* The window that adds one: the library's own, then whoever TMDB knows by the name typed. */
+.add-someone input[type=search] { width: 100%; }
+.add-someone .group { color: var(--ink-3); font-size: .8125rem; margin-top: 1rem; }
+.add-someone .note { margin-top: .4rem; }
+.add-someone ul { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .1rem; }
+.add-someone ul li { display: flex; align-items: center; gap: .75rem; padding: .45rem .4rem; border-radius: 10px; }
+.add-someone ul li:hover { background: var(--raise); }
+.add-someone ul li.empty { color: var(--ink-3); font-size: .9375rem; }
+.add-someone ul li.empty:hover { background: none; }
+.add-someone ul .face { width: 2.6rem; height: 2.6rem; border-radius: 50%; object-fit: cover; flex: none; background: var(--raise); }
+.add-someone ul .logo-face { width: 2.6rem; height: 2.6rem; border-radius: 8px; background: #ece7da; padding: .3rem; object-fit: contain; flex: none; }
+.add-someone ul .blank { position: static; display: grid; place-items: center; padding: 0; font-size: .875rem; color: var(--ink-2); background: var(--raise); }
+.add-someone ul .logo-face.blank svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: #24342d; stroke-width: 1.8; }
+.add-someone ul .what { flex: 1; min-width: 0; }
+.add-someone ul .what b { display: block; font-weight: 500; }
+.add-someone ul .what span { display: block; color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.add-someone ul .btn.small svg { width: .95rem; height: .95rem; }
+.add-someone ul .have { color: var(--ink-3); font-size: .875rem; white-space: nowrap; display: inline-flex; align-items: center; gap: .25rem; }
+.add-someone ul .have.added { color: var(--brass); }
+.add-someone ul .have svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2.4; }
+
 /* Logos are mostly dark on nothing: they stand on a light plate of their own. */
 .logo-plate { display: grid; place-items: center; background: #ece7da; border-radius: 8px; padding: .7rem 1rem; }
 .logo-plate img { max-width: 100%; max-height: 100%; object-fit: contain; }

@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -248,6 +248,12 @@ const SCHEMA_V10: &str = r#"
 CREATE INDEX items_unfetched_film ON items(sort_title, year) WHERE kind='movie' AND tmdb_id IS NULL;
 "#;
 
+/// Version 12: a studio's, director's or actor's collection someone made by hand for whoever TMDB knows, before the
+/// library has a film of theirs: TMDB's id of them, so their page is theirs and not a namesake's.
+const SCHEMA_V12: &str = r#"
+ALTER TABLE collections ADD COLUMN tmdb_id INTEGER;   -- TMDB's id of the studio or person someone chose for the collection
+"#;
+
 /// Version 11: studios, directors and actors as subjects of collections of their own: what TMDB tells about each (a
 /// studio's history, a person's life, every film of theirs), and their pictures, theme and videos, kept in the data
 /// folder. TMDB's ids of studios, and how well known a person is, come with every fetch of a title.
@@ -448,6 +454,9 @@ impl Db {
                 }
                 if version < 11 {
                     tx.execute_batch(SCHEMA_V11)?;
+                }
+                if version < 12 {
+                    tx.execute_batch(SCHEMA_V12)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

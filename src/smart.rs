@@ -192,18 +192,35 @@ fn keep_auto(conn: &Connection, kind: &str, name: &str, rule: &Rule, wanted: boo
     Ok(())
 }
 
-/// Puts into a collection that keeps to a search what the search finds now, in order of year.
+/// Puts into a collection that keeps to a search what the search finds now, in order of year. A studio's, director's
+/// or actor's also gets the library's films TMDB lists as theirs, whatever name their credits give.
 pub fn refresh_one(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     let rule: Option<String> = conn.query_row("SELECT rule FROM collections WHERE id=?1", [id], |r| r.get(0)).optional()?.flatten();
     conn.execute("DELETE FROM collection_items WHERE collection_id=?1 AND source='rule'", [id])?;
     let Some(rule) = rule.as_deref().and_then(Rule::parse) else { return Ok(()) };
-    let ids = model::matching_ids(conn, &rule.query())?;
+    let mut ids = model::matching_ids(conn, &rule.query())?;
+    let theirs: Vec<i64> = crate::subjects::owned_works(conn, id)?.into_iter().filter(|i| !ids.contains(i)).collect();
+    if !theirs.is_empty() {
+        ids.extend(theirs);
+        ids = in_year_order(conn, &ids)?;
+    }
     let mut add =
         conn.prepare_cached("INSERT OR IGNORE INTO collection_items(collection_id, item_id, source, ord) VALUES(?1, ?2, 'rule', ?3)")?;
     for (n, item) in ids.into_iter().filter(|i| !rule.except.contains(i)).enumerate() {
         add.execute(params![id, item, n as i64])?;
     }
     Ok(())
+}
+
+/// Titles in the order a collection that keeps to a search lists them: by year, those without one last.
+fn in_year_order(conn: &Connection, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
+    let list = serde_json::to_string(ids).unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT i.id FROM items i WHERE i.id IN (SELECT value FROM json_each(?1))
+         ORDER BY i.year IS NULL, i.year, i.sort_title, i.id",
+    )?;
+    let rows = stmt.query_map([list], |r| r.get(0))?;
+    rows.collect()
 }
 
 /// Makes the studios', directors' and actors' collections the library calls for, drops those it no longer does, and
@@ -393,6 +410,55 @@ mod tests {
         c.execute("DELETE FROM collections WHERE id=?1", [id]).unwrap();
         refresh(&mut c, false).unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2)]);
+    }
+
+    #[test]
+    fn a_collection_someone_made_stays_and_finds_their_films_by_tmdb_too() {
+        let (_dir, db) = library();
+        let mut c = db.get().unwrap();
+        film(&c, 1, "Heat", 1995, "Forward Pass", "Michael Mann");
+        // One for a director with one film in the library, one for an actor with none yet.
+        let rule = |q: &str| Rule { q: q.into(), kind: Some("movie".into()), except: Vec::new() }.to_json();
+        c.execute(
+            "INSERT INTO collections(name, auto, created_at, kind, rule) VALUES('Michael Mann', 0, 0, 'director', ?1)",
+            [rule(r#"director:"Michael Mann""#)],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO collections(name, auto, created_at, kind, rule, tmdb_id) VALUES('Keanu Reeves', 0, 0, 'actor', ?1, 6384)",
+            [rule(r#"actor:"Keanu Reeves""#)],
+        )
+        .unwrap();
+        refresh(&mut c, false).unwrap();
+        assert_eq!(collections(&c), vec![("Keanu Reeves".into(), "actor".into(), 0), ("Michael Mann".into(), "director".into(), 1)]);
+
+        // A film of his comes, its credits spelling his name in Russian: the name alone does not find it…
+        film(&c, 2, "Матрица", 1999, "Village Roadshow Pictures", "Лана Вачовски");
+        c.execute("UPDATE items SET tmdb_id=603 WHERE id=2", []).unwrap();
+        c.execute("INSERT INTO people(name) VALUES('Киану Ривз')", []).unwrap();
+        c.execute("INSERT INTO credits(item_id, person_id, role) SELECT 2, id, 'actor' FROM people WHERE name='Киану Ривз'", []).unwrap();
+        refresh(&mut c, false).unwrap();
+        assert_eq!(collections(&c)[0], ("Keanu Reeves".into(), "actor".into(), 0));
+        // …TMDB's list of his films does, once it is fetched.
+        c.execute(
+            "INSERT INTO subjects(kind, tmdb_id, lang, name, works, fetched_at) VALUES('person', 6384, 'en-US', 'Keanu Reeves', ?1, 0)",
+            [r#"[{"tmdb": 603, "title": "The Matrix", "votes": 9000}, {"tmdb": 245891, "title": "John Wick", "votes": 8000}]"#],
+        )
+        .unwrap();
+        refresh(&mut c, false).unwrap();
+        assert_eq!(collections(&c)[0], ("Keanu Reeves".into(), "actor".into(), 1));
+        film(&c, 3, "John Wick", 2014, "Thunder Road", "Chad Stahelski");
+        c.execute("UPDATE items SET tmdb_id=245891 WHERE id=3", []).unwrap();
+        refresh(&mut c, false).unwrap();
+        let order: Vec<i64> = {
+            let mut stmt = c
+                .prepare(
+                    "SELECT item_id FROM collection_items ci JOIN collections co ON co.id=ci.collection_id WHERE co.name='Keanu Reeves' ORDER BY ci.ord",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        assert_eq!(order, vec![2, 3], "in the order they came out");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub async fn list(State(app): State<AppState>, Extension(who): Extension<Who>, Query(mut q): Query<ItemQuery>) -> Result<Json<Value>> {
     q.media_only = who.device.is_some();
@@ -442,6 +442,12 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     let rows: Vec<Row> = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    // TMDB's ids of the library's films: the posters of a studio's or person's films it lacks fill their card's strip.
+    let owned: HashSet<i64> = {
+        let mut stmt = conn.prepare("SELECT tmdb_id FROM items WHERE kind='movie' AND tmdb_id IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
     let mut out = Vec::new();
     for (id, name, overview, auto, kind, rule, count) in rows {
         // Up to four posters for the cover mosaic.
@@ -455,29 +461,54 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             &[id.into()],
         )?;
         let (mut poster, backdrop, _) = own_art(conn, id, &kind)?;
-        // A director's or actor's portrait stands for their collection, a studio's logo beside its films.
+        // A director's or actor's portrait stands for their collection, a studio's logo for its; beneath it their films,
+        // those the library lacks after its own.
         let mut logo = None;
+        let mut more: Vec<String> = Vec::new();
         if about_someone(&kind) {
-            if let Some(subject) = crate::subjects::of_collection(conn, id)? {
-                let kept = crate::subjects::stored(conn, subject.kind, subject.tmdb, None)?;
-                let image = kept
-                    .and_then(|k| k.image)
-                    .filter(|p| std::path::Path::new(p).is_file())
-                    .map(|_| format!("/api/v1/collections/{id}/art/image"));
-                if subject.kind == crate::subjects::PERSON {
-                    poster = poster.or(image);
-                } else {
-                    logo = image;
+            let subject = crate::subjects::of_collection(conn, id)?;
+            let kept = match &subject {
+                Some(s) => crate::subjects::stored(conn, s.kind, s.tmdb, None)?,
+                None => None,
+            };
+            let image = kept
+                .as_ref()
+                .and_then(|k| k.image.as_deref())
+                .filter(|p| std::path::Path::new(p).is_file())
+                .map(|_| format!("/api/v1/collections/{id}/art/image"));
+            if kind == "studio" {
+                logo = image;
+            } else {
+                poster = poster.or(image);
+                if poster.is_none() {
+                    poster = face_of(conn, &crate::subjects::named(rule.as_deref(), &name))?;
                 }
+            }
+            if let Some(kept) = &kept {
+                more = crate::subjects::missing_posters(kept, id, &owned, 3usize.saturating_sub(covers.len()));
             }
         }
         out.push(json!({
             "id": id, "name": name, "overview": overview, "auto": auto != 0, "kind": kind, "rule": rule_json(rule.as_deref()),
             "count": count, "poster": poster, "backdrop": backdrop, "logo": logo,
             "covers": covers.iter().map(|i| i.images.poster.clone().or(i.images.thumb.clone())).collect::<Vec<_>>(),
+            "more": more,
         }));
     }
     Ok(out)
+}
+
+/// The face the library's credits came with for a person of this name: their card's picture before TMDB tells who
+/// they are.
+fn face_of(conn: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM people WHERE kt_fold(name)=kt_fold(?1) AND image IS NOT NULL ORDER BY popularity DESC, id LIMIT 1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .map(|id| format!("/api/v1/people/{id}/image")))
 }
 
 pub async fn collections(State(app): State<AppState>) -> Result<Json<Value>> {
@@ -497,6 +528,10 @@ pub struct CollectionBody {
     overview: Option<String>,
     /// A search the collection keeps to; an empty `q` makes it a plain collection again.
     rule: Option<RuleBody>,
+    /// When making one: `studio`, `director` or `actor` for everything of theirs, `custom` (or nothing) for one's own.
+    kind: Option<String>,
+    /// When making a studio's or person's: TMDB's id of whom someone chose from what TMDB found.
+    tmdb: Option<i64>,
 }
 
 fn rule_of(body: &RuleBody) -> Option<Rule> {
@@ -507,6 +542,19 @@ fn rule_of(body: &RuleBody) -> Option<Rule> {
 
 pub async fn create_collection(State(app): State<AppState>, Json(b): Json<CollectionBody>) -> Result<Json<Value>> {
     let name = b.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad("name is required"))?;
+    match b.kind.as_deref() {
+        Some(kind) if about_someone(kind) => {
+            let (id, made) = blocking(|| about_collection(&app, kind, &name, b.tmdb))?;
+            if made {
+                look_up_soon(&app, id);
+            }
+            return Ok(Json(json!({ "id": id, "existing": !made })));
+        }
+        None | Some("custom") => {}
+        Some(other) => {
+            return Err(AppError::bad(format!("\"{other}\" is not a kind of collection one makes: studio, director, actor or custom")))
+        }
+    }
     let rule = b.rule.as_ref().and_then(rule_of);
     let id = blocking(|| -> Result<i64> {
         let c = app.db.get()?;
@@ -528,6 +576,261 @@ pub async fn create_collection(State(app): State<AppState>, Json(b): Json<Collec
         Ok(id)
     })?;
     Ok(Json(json!({ "id": id })))
+}
+
+/// The studios' and people's collections there are, and every collection's name: who has one already, or could not
+/// have one under their name.
+struct Taken {
+    /// `(id, kind, name, what its search goes by, TMDB's id of whom someone chose)`, the words folded.
+    all: Vec<(i64, String, String, String, Option<i64>)>,
+}
+
+impl Taken {
+    fn load(conn: &Connection) -> rusqlite::Result<Taken> {
+        let mut stmt = conn.prepare("SELECT id, kind, name, rule, tmdb_id FROM collections")?;
+        let rows = stmt.query_map([], |r| {
+            let (name, rule): (String, Option<String>) = (r.get(2)?, r.get(3)?);
+            let value = crate::subjects::named(rule.as_deref(), &name);
+            Ok((r.get(0)?, r.get(1)?, search_key(&[Some(&name)]), search_key(&[Some(&value)]), r.get(4)?))
+        })?;
+        Ok(Taken { all: rows.collect::<rusqlite::Result<_>>()? })
+    }
+
+    /// The collection of a director or actor of this name or TMDB id, or any of the name.
+    fn person(&self, name: &str, tmdb: Option<i64>) -> Option<i64> {
+        let folded = search_key(&[Some(name)]);
+        self.all
+            .iter()
+            .find(|(_, kind, own, value, chosen)| {
+                *own == folded
+                    || (matches!(kind.as_str(), "director" | "actor") && (*value == folded || (tmdb.is_some() && *chosen == tmdb)))
+            })
+            .map(|c| c.0)
+    }
+
+    /// The collection of a studio of this name or TMDB id, one whose search finds it ("ghibli" finds Studio Ghibli),
+    /// or any of the name.
+    fn studio(&self, name: &str, tmdb: Option<i64>) -> Option<i64> {
+        let folded = search_key(&[Some(name)]);
+        self.all
+            .iter()
+            .find(|(_, kind, own, value, chosen)| {
+                *own == folded
+                    || (kind == "studio"
+                        && (*value == folded
+                            || (value.chars().count() >= 3 && folded.contains(value.as_str()))
+                            || (tmdb.is_some() && *chosen == tmdb)))
+            })
+            .map(|c| c.0)
+    }
+}
+
+/// Makes a studio's, director's or actor's collection someone asked for: every film of theirs the library has or gets,
+/// whether or not the server would have made it. `(id, made)`: the one there is already, where there is one.
+fn about_collection(app: &AppState, kind: &str, name: &str, tmdb: Option<i64>) -> Result<(i64, bool)> {
+    use crate::search::{term, Field};
+    let c = app.db.get()?;
+    let taken = Taken::load(&c)?;
+    let existing = if kind == "studio" { taken.studio(name, tmdb) } else { taken.person(name, tmdb) };
+    if let Some(id) = existing {
+        return Ok((id, false));
+    }
+    let field = match kind {
+        "studio" => Field::Studio,
+        "director" => Field::Director,
+        _ => Field::Actor,
+    };
+    let rule = Rule { q: term(field, name), kind: Some("movie".into()), except: Vec::new() };
+    c.execute(
+        "INSERT INTO collections(name, auto, created_at, kind, rule, tmdb_id) VALUES(?1, 0, ?2, ?3, ?4, ?5)",
+        params![name, now(), kind, rule.to_json(), tmdb],
+    )?;
+    let id = c.last_insert_rowid();
+    crate::smart::undismiss(&c, &rule.q)?;
+    crate::smart::refresh_one(&c, id)?;
+    Ok((id, true))
+}
+
+/// Asks TMDB about a studio or person someone just made a collection of, in the background: who they are, their
+/// films and pictures, then the videos the settings ask for. Nothing happens offline or without a TMDB key.
+fn look_up_soon(app: &AppState, id: i64) {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let Ok(lang) = crate::subjects::language_for(&app, id) else { return };
+        match crate::subjects::fetch(&app, id, &lang, false) {
+            Ok(Some(_)) => {
+                // TMDB now says which films are theirs: the library's own of those join, whatever their credits say.
+                if let Err(e) = app.db.get().map_err(AppError::from).and_then(|c| Ok(crate::smart::refresh_one(&c, id)?)) {
+                    tracing::warn!("could not look for the films of collection {id}: {}", e.message());
+                }
+                let kinds = crate::pull::media_setting(&app.db);
+                if let Err(e) = crate::subjects::extras(&app, id, &kinds, false) {
+                    tracing::warn!("could not look for the videos of collection {id}: {}", e.message());
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::info!("could not ask TMDB about collection {id}: {}", e.message()),
+        }
+    });
+}
+
+#[derive(Deserialize)]
+pub struct CandidateQuery {
+    /// `studio`, `director` or `actor`.
+    kind: String,
+    /// What has been typed of a name so far.
+    #[serde(default)]
+    q: String,
+    /// `library` or `tmdb`: one list alone, the library's coming at once and TMDB's when it answers.
+    only: Option<String>,
+}
+
+/// TMDB is asked about a name once this much of it is typed.
+const TMDB_AFTER: usize = 2;
+
+/// Studios, directors or actors someone could make a collection of: the library's own, those with the most films
+/// first, and, for a name typed, whoever TMDB knows by it, before the library has a film of theirs. Each says whether
+/// they have a collection already.
+pub async fn collection_candidates(State(app): State<AppState>, Query(q): Query<CandidateQuery>) -> Result<Json<Value>> {
+    let role = q.kind.trim().to_string();
+    if !about_someone(&role) {
+        return Err(AppError::bad("kind is studio, director or actor"));
+    }
+    let typed = q.q.trim().to_string();
+    let (library, taken) = blocking(|| -> Result<(Vec<Value>, Taken)> {
+        let c = app.db.get()?;
+        let taken = Taken::load(&c)?;
+        Ok((library_candidates(&c, &role, &typed, &taken)?, taken))
+    })?;
+    let (mut found, mut note) = (Vec::new(), None);
+    if typed.chars().count() >= TMDB_AFTER && q.only.as_deref() != Some("library") {
+        let (app2, role2, typed2) = (app.clone(), role.clone(), typed.clone());
+        match tokio::task::spawn_blocking(move || tmdb_candidates(&app2, &role2, &typed2)).await? {
+            Ok(list) => found = list,
+            Err(e) => note = Some(e.message()),
+        }
+    }
+    // Whoever the library has already comes once, from the library.
+    let known: Vec<(Option<i64>, String)> = library.iter().map(|v| (v["tmdb"].as_i64(), search_key(&[v["name"].as_str()]))).collect();
+    let tmdb: Vec<Value> = found
+        .into_iter()
+        .filter(|v| {
+            let (id, name) = (v["tmdb"].as_i64(), search_key(&[v["name"].as_str()]));
+            !known.iter().any(|(k, n)| (id.is_some() && *k == id) || *n == name)
+        })
+        .map(|mut v| {
+            let (name, id) = (v["name"].as_str().unwrap_or_default().to_string(), v["tmdb"].as_i64());
+            v["collection"] = json!(if role == "studio" { taken.studio(&name, id) } else { taken.person(&name, id) });
+            v
+        })
+        .collect();
+    let library = if q.only.as_deref() == Some("tmdb") { Vec::new() } else { library };
+    Ok(Json(json!({ "kind": role, "library": library, "tmdb": tmdb, "tmdb_note": note })))
+}
+
+/// How many the library's list gives at most.
+const MOST_CANDIDATES: i64 = 40;
+
+/// The library's studios, directors or actors, the most films first, those whose name has what was typed.
+fn library_candidates(conn: &Connection, role: &str, typed: &str, taken: &Taken) -> Result<Vec<Value>> {
+    let folded = search_key(&[Some(typed)]);
+    let like = format!("%{}%", folded.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let mut out = Vec::new();
+    if role == "studio" {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT co.name, MAX(co.tmdb_id), COUNT(DISTINCT i.id) AS films FROM companies co JOIN items i ON i.id=co.item_id
+             WHERE i.kind='movie' AND i.hidden=0 AND {} AND kt_fold(co.name) LIKE ?1 ESCAPE '\\'
+             GROUP BY co.name ORDER BY films DESC, co.name LIMIT ?2",
+            model::not_a_copy("i")
+        ))?;
+        let rows = stmt.query_map(params![like, MOST_CANDIDATES], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        for row in rows {
+            let (name, tmdb, films) = row?;
+            out.push(json!({ "name": name, "films": films, "tmdb": tmdb, "image": null, "collection": taken.studio(&name, tmdb) }));
+        }
+    } else {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT pe.id, pe.name, pe.image IS NOT NULL, pe.tmdb_id, COUNT(DISTINCT i.id) AS films
+             FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
+             WHERE cr.role=?1 AND i.kind='movie' AND i.hidden=0 AND {} AND kt_fold(pe.name) LIKE ?2 ESCAPE '\\'
+             GROUP BY pe.id ORDER BY films DESC, pe.popularity DESC, pe.name LIMIT ?3",
+            model::not_a_copy("i")
+        ))?;
+        let rows = stmt.query_map(params![role, like, MOST_CANDIDATES], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, i64>(4)?))
+        })?;
+        for row in rows {
+            let (id, name, face, tmdb, films) = row?;
+            out.push(json!({
+                "name": name, "films": films, "tmdb": tmdb,
+                "image": face.then(|| format!("/api/v1/people/{id}/image")),
+                "collection": taken.person(&name, tmdb),
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Whoever TMDB knows by a name: those in the line of work asked for first, the best known first among them.
+fn tmdb_candidates(app: &AppState, role: &str, typed: &str) -> Result<Vec<Value>> {
+    let lang = crate::lang::for_title(&crate::lang::stored(&app.db), "", typed).tag;
+    let tmdb = crate::tmdb::Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&lang);
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let picture = |v: &Value| {
+        v.as_str()
+            .filter(|p| !p.to_ascii_lowercase().ends_with(".svg"))
+            .map(|p| format!("/api/v1/collections/candidates/picture?path={}", crate::util::url_encode(p)))
+    };
+    const MOST: usize = 12;
+    if role == "studio" {
+        return Ok(tmdb
+            .search_company(typed)?
+            .iter()
+            .filter_map(|co| {
+                Some(json!({
+                    "tmdb": co["id"].as_i64()?, "name": text(&co["name"])?, "image": picture(&co["logo_path"]),
+                    "country": text(&co["origin_country"]),
+                }))
+            })
+            .take(MOST)
+            .collect());
+    }
+    let department = if role == "director" { "Directing" } else { "Acting" };
+    let mut people = tmdb.search_person(typed)?;
+    people.sort_by_key(|p| p["known_for_department"].as_str() != Some(department));
+    Ok(people
+        .iter()
+        .filter_map(|p| {
+            let known_for: Vec<String> = p["known_for"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| text(&w["title"]).or_else(|| text(&w["name"])))
+                .take(3)
+                .collect();
+            Some(json!({
+                "tmdb": p["id"].as_i64()?, "name": text(&p["name"])?, "image": picture(&p["profile_path"]),
+                "department": text(&p["known_for_department"]), "known_for": known_for,
+            }))
+        })
+        .take(MOST)
+        .collect())
+}
+
+#[derive(Deserialize)]
+pub struct CandidatePicture {
+    path: String,
+}
+
+/// A face or logo TMDB found for a name, while someone chooses whom to make a collection of: through the server, as
+/// every picture the web client shows.
+pub async fn candidate_picture(State(app): State<AppState>, Query(q): Query<CandidatePicture>) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let mime = if q.path.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" };
+    let bytes = tokio::task::spawn_blocking(move || crate::tmdb::Tmdb::from_settings(&app.cfg, &app.db)?.image(&q.path, "w185")).await??;
+    Ok(([(axum::http::header::CONTENT_TYPE, mime), (axum::http::header::CACHE_CONTROL, "private, max-age=604800")], bytes).into_response())
 }
 
 /// A collection with everything its page shows: its titles in order, the story and pictures of its set, its theme,
@@ -735,7 +1038,32 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
 /// Fetches a series' set from TMDB again, with its pictures and every film of it, and looks for its theme. For a
 /// studio or person: who they are and every film of theirs, their pictures, and their theme, trailers of the films
 /// the library lacks, and interviews and documentaries about them.
-pub async fn collection_fetch(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+/// How many of the library's titles a collection shows.
+fn titles_in(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM collection_items ci JOIN items i ON i.id=ci.item_id WHERE ci.collection_id=?1 AND i.hidden=0 AND {}",
+            model::not_a_copy("i")
+        ),
+        [id],
+        |r| r.get(0),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct FetchCollectionBody {
+    /// A studio's or person's: false asks who they are and which films are theirs, without their theme and videos.
+    videos: Option<bool>,
+}
+
+/// Fetches a collection's set, or its studio or person, from TMDB again. A studio's or person's first looks through
+/// the library again, offline too: films added since join it, under whatever name their credits give.
+pub async fn collection_fetch(
+    State(app): State<AppState>,
+    Path(id): Path<i64>,
+    body: Option<Json<FetchCollectionBody>>,
+) -> Result<Json<Value>> {
+    let videos = body.and_then(|b| b.0.videos).unwrap_or(true);
     let kind: String = blocking(|| -> Result<String> {
         app.db
             .get()?
@@ -744,11 +1072,22 @@ pub async fn collection_fetch(State(app): State<AppState>, Path(id): Path<i64>) 
             .ok_or_else(|| AppError::not_found("collection not found"))
     })?;
     if about_someone(&kind) {
+        let before = blocking(|| -> Result<i64> {
+            let c = app.db.get()?;
+            let before = titles_in(&c, id)?;
+            crate::smart::refresh_one(&c, id)?;
+            Ok(before)
+        })?;
         let app2 = app.clone();
-        let (found, queued, note) = tokio::task::spawn_blocking(move || -> Result<(bool, usize, Option<String>)> {
+        let asked = tokio::task::spawn_blocking(move || -> Result<(bool, usize, Option<String>)> {
             let lang = crate::subjects::language_for(&app2, id)?;
             if crate::subjects::fetch(&app2, id, &lang, true)?.is_none() {
                 return Ok((false, 0, None));
+            }
+            // What TMDB lists as theirs may have changed.
+            crate::smart::refresh_one(&*app2.db.get()?, id)?;
+            if !videos {
+                return Ok((true, 0, None));
             }
             let all = ["theme".to_string(), "trailer".to_string(), "extras".to_string()];
             match crate::subjects::extras(&app2, id, &all, true) {
@@ -756,11 +1095,20 @@ pub async fn collection_fetch(State(app): State<AppState>, Path(id): Path<i64>) 
                 Err(e) => Ok((true, 0, Some(e.message()))),
             }
         })
-        .await??;
-        if !found {
+        .await?;
+        let (found, queued, note) = match asked {
+            Ok(done) => done,
+            // Looking through the library is done; TMDB could not be asked (offline, no key, no network).
+            Err(e) if !videos => (false, 0, Some(e.message())),
+            Err(e) => return Err(e),
+        };
+        if !found && videos {
             return Err(AppError::bad("TMDB does not know who this is yet: fetch the details of one of the collection's films first"));
         }
-        return Ok(Json(json!({ "ok": true, "queued": queued, "note": note })));
+        let films = blocking(|| -> Result<i64> { Ok(titles_in(&*app.db.get()?, id)?) })?;
+        return Ok(Json(json!({
+            "ok": true, "queued": queued, "note": note, "found": found, "films": films, "added": (films - before).max(0),
+        })));
     }
     let (set, name, language) = blocking(|| -> Result<(Option<i64>, String, String)> {
         let c = app.db.get()?;
@@ -1152,4 +1500,38 @@ pub async fn suggest(State(app): State<AppState>, Extension(who): Extension<Who>
             .collect())
     })?;
     Ok(Json(json!({ "field": field.key(), "values": values })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_has_a_collection_already_is_told_by_name_search_or_tmdb() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        let add = |name: &str, kind: &str, q: &str, tmdb: Option<i64>| {
+            let rule = Rule { q: q.into(), kind: Some("movie".into()), except: Vec::new() }.to_json();
+            c.execute(
+                "INSERT INTO collections(name, auto, created_at, kind, rule, tmdb_id) VALUES(?1, 1, 0, ?2, ?3, ?4)",
+                params![name, kind, rule, tmdb],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        };
+        let ghibli = add("Studio Ghibli", "studio", "studio:ghibli", None);
+        let mann = add("Майкл Манн", "director", r#"director:"Michael Mann""#, None);
+        let keanu = add("Keanu Reeves", "actor", r#"actor:"Keanu Reeves""#, Some(6384));
+        c.execute("INSERT INTO collections(name, auto, created_at, kind) VALUES('Matrix', 0, 0, 'series')", []).unwrap();
+        let taken = Taken::load(&c).unwrap();
+
+        assert_eq!(taken.studio("Studio Ghibli, Inc.", None), Some(ghibli), "its search finds the name");
+        assert_eq!(taken.studio("Pixar", None), None);
+        assert_eq!(taken.person("michael mann", None), Some(mann), "by what its search goes by, whatever it is called");
+        assert_eq!(taken.person("Киану Ривз", Some(6384)), Some(keanu), "by whom someone chose on TMDB");
+        assert_eq!(taken.person("Keanu Reeves", None), Some(keanu));
+        assert_eq!(taken.person("Matrix", None), c.query_row("SELECT id FROM collections WHERE name='Matrix'", [], |r| r.get(0)).ok());
+        assert_eq!(taken.person("Al Pacino", Some(1158)), None);
+    }
 }
