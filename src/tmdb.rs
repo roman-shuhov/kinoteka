@@ -200,22 +200,35 @@ impl Tmdb {
         )
     }
 
-    /// Films that first came out between two days (`YYYY-MM-DD`, both included), the best known first: twenty to a
-    /// page, with how many there are in all.
-    pub fn releases(&self, from: &str, to: &str, page: u32) -> Result<Value> {
+    /// Films that came out between two days, the best known first: by the day each first came out anywhere, or, for
+    /// a country (its two-letter code), by the day it came out in that country's cinemas.
+    pub fn releases(&self, from: &str, to: &str, region: Option<&str>, page: u32) -> Result<Value> {
         let page = page.to_string();
-        self.get(
-            "/discover/movie",
-            &[
-                ("primary_release_date.gte", from),
-                ("primary_release_date.lte", to),
-                ("sort_by", "popularity.desc"),
-                ("include_adult", "false"),
-                ("include_video", "false"),
-                ("language", &self.lang),
-                ("page", &page),
-            ],
-        )
+        let mut query: Vec<(&str, &str)> = vec![
+            ("sort_by", "popularity.desc"),
+            ("include_adult", "false"),
+            ("include_video", "false"),
+            ("language", &self.lang),
+            ("page", &page),
+        ];
+        match region {
+            Some(region) => {
+                query.extend([("region", region), ("release_date.gte", from), ("release_date.lte", to), ("with_release_type", "2|3")])
+            }
+            None => query.extend([("primary_release_date.gte", from), ("primary_release_date.lte", to)]),
+        }
+        self.get("/discover/movie", &query)
+    }
+
+    /// The films a person played in (`cast`) and worked on (`crew`, each with the job), with the day each first came out.
+    pub fn person_films(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/person/{id}/movie_credits"), &[("language", &self.lang)])
+    }
+
+    /// Films whose title has these words, the best match first: twenty to a page.
+    pub fn search_movies(&self, words: &str, page: u32) -> Result<Value> {
+        let page = page.to_string();
+        self.get("/search/movie", &[("query", words), ("include_adult", "false"), ("language", &self.lang), ("page", &page)])
     }
 
     /// A film's own fields alone: what studios made it, with TMDB's ids for them.

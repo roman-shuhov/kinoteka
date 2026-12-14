@@ -191,6 +191,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/calendar/counts"
         | "/calendar/films"
         | "/calendar/picture"
+        | "/calendar/people"
         | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
@@ -508,6 +509,7 @@ pub fn router(state: AppState) -> Router {
         .route("/calendar/counts", get(calendar::counts))
         .route("/calendar/films", get(calendar::films))
         .route("/calendar/picture", get(calendar::picture))
+        .route("/calendar/people", get(calendar::people))
         .route("/collections/candidates", get(items::collection_candidates))
         .route("/collections/candidates/picture", get(items::candidate_picture))
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))

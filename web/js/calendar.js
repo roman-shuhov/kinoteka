@@ -4,11 +4,22 @@
 // best known after them, dimmed. Films still to come are in it too.
 
 import { api } from './api.js';
-import { h, icon, posterCard } from './ui.js';
+import { h, icon, posterCard, dialog } from './ui.js';
 import { t, tn, tServer, language } from './i18n.js';
 
 /** The first decade the ring of every decade starts with: films go back to the 1890s. */
 const FIRST_DECADE = 1890;
+
+/** The countries whose cinemas the calendar can go by: the United States first, the others by name. */
+const COUNTRIES = ['US', 'GB', 'CA', 'AU', 'IE', 'NZ', 'DE', 'AT', 'CH', 'FR', 'BE', 'NL', 'IT', 'ES', 'PT', 'SE', 'NO', 'DK', 'FI',
+  'PL', 'CZ', 'HU', 'RO', 'BG', 'GR', 'UA', 'BY', 'RU', 'KZ', 'GE', 'TR', 'IL', 'AE', 'IN', 'CN', 'HK', 'TW', 'JP', 'KR', 'TH', 'ID',
+  'PH', 'SG', 'MY', 'BR', 'MX', 'AR', 'CL', 'CO', 'ZA', 'EG', 'NG'];
+const DEFAULT_COUNTRY = 'US';
+/** Where the calendar was narrowed to last, in this browser. */
+const kept = {
+  get(key, fallback) { try { return localStorage.getItem(`calendar.${key}`) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`calendar.${key}`, value); } catch { /* storage unavailable */ } },
+};
 
 const pad = (n) => String(n).padStart(2, '0');
 const utc = (y, m, d) => new Date(Date.UTC(y, m, d));
@@ -162,7 +173,7 @@ function sector(cx, cy, r, R, a0, a1) {
 }
 
 /** The ring of a period's parts, each with how many films came out then; the picked one outlined. */
-function drawRing(list, counts, picked, pick, zoomInto) {
+function drawRing(list, counts, picked, pick, zoomInto, exact = false) {
   const C = 300, R = 292, r = 176;
   const n = list.length;
   const gap = n > 1 ? 1.4 : 0;
@@ -184,7 +195,8 @@ function drawRing(list, counts, picked, pick, zoomInto) {
     const [lx, ly] = [mx, top];
     const [nx, ny] = [mx, top + 27];
     const [ox, oy] = [mx, top + 52];
-    const what = [label(p), amount == null ? null : (c.tmdb != null ? tn(c.tmdb, 'about {0} film', 'about {0} films', number(c.tmdb)) : null),
+    const what = [label(p), amount == null ? null : (c.tmdb != null
+      ? (exact ? tn(c.tmdb, '{0} film', '{0} films', number(c.tmdb)) : tn(c.tmdb, 'about {0} film', 'about {0} films', number(c.tmdb))) : null),
       c && c.own ? tn(c.own, '{0} in your library', '{0} in your library') : null].filter(Boolean).join(', ');
     const seg = s('g', { class: `seg${same(p, picked) ? ' on' : ''}${ahead(p) ? ' future' : ''}`, tabindex: '0', role: 'button', 'aria-pressed': String(same(p, picked)), 'aria-label': what },
       s('path', { d: sector(C, C, r, R, a0, a1), fill }),
@@ -227,11 +239,102 @@ function fromQuery(query) {
   else if (level === 'week' && /^\d{4}-\d{2}-\d{2}$/.test(at || '')) p = { level, at: iso(mondayOf(parse(at))) };
   const list = parts(p);
   const wanted = query.get('pick');
-  return { period: p, picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list) };
+  const person = (role) => (/^\d+$/.test(query.get(role) || '') ? { id: Number(query.get(role)), name: query.get(`${role}_name`) || '' } : null);
+  const country = query.has('country') ? query.get('country') : kept.get('country', DEFAULT_COUNTRY);
+  return {
+    period: p,
+    picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list),
+    filters: { country: country === 'any' || COUNTRIES.includes(country) ? country : DEFAULT_COUNTRY, actor: person('actor'), director: person('director'), q: query.get('q') || '' },
+  };
 }
 
+/** What the filters ask of the server. */
+function filterQuery(f) {
+  return { country: f.country || 'any', actor: f.actor ? f.actor.id : '', director: f.director ? f.director.id : '', q: f.q.trim() };
+}
+
+/** Whether the calendar is someone's films, or a title's, rather than every film: those go by the day each first came out. */
+const listed = (f) => Boolean(f.actor || f.director || f.q.trim());
+
 function address(state) {
-  return `#/calendar${api.query({ level: state.period.level, at: state.period.at ?? '', pick: state.picked ? state.picked.at : '' })}`;
+  const f = state.filters;
+  return `#/calendar${api.query({
+    level: state.period.level, at: state.period.at ?? '', pick: state.picked ? state.picked.at : '',
+    country: f.country, actor: f.actor ? f.actor.id : '', actor_name: f.actor ? f.actor.name : '',
+    director: f.director ? f.director.id : '', director_name: f.director ? f.director.name : '', q: f.q,
+  })}`;
+}
+
+/** A country's name in the reader's language. */
+function countryName(code) {
+  try { return new Intl.DisplayNames([lang()], { type: 'region' }).of(code) || code; } catch { return code; }
+}
+
+/** The bar that narrows the calendar down: a country's cinemas, an actor, a director, words of a title. */
+function filterBar(state, change) {
+  const f = state.filters;
+  const names = COUNTRIES.map((c) => [c, countryName(c)]);
+  const sorted = [names[0], ...names.slice(1).sort((a, b) => a[1].localeCompare(b[1], lang()))];
+  const country = h('select', { 'aria-label': t('Released in'), onchange: (e) => { kept.set('country', e.target.value); change({ country: e.target.value }); } },
+    h('option', { value: 'any', selected: f.country === 'any' }, t('Anywhere, first release')),
+    sorted.map(([code, name]) => h('option', { value: code, selected: f.country === code }, name)));
+  const person = (role) => {
+    const who = f[role];
+    const word = role === 'actor' ? t('Actor') : t('Director');
+    if (who) {
+      return h('span', { class: 'chip' }, h('span', { class: 'chip-label' }, `${word}: `, h('strong', {}, who.name || `#${who.id}`)),
+        h('button', { type: 'button', class: 'chip-x', 'aria-label': t('Show every film again'), title: t('Show every film again'), onclick: () => change({ [role]: null }) }, icon('close')));
+    }
+    return h('button', { type: 'button', class: 'pill', onclick: async () => {
+      const picked = await pickPerson(role);
+      if (picked) change({ [role]: picked });
+    } }, icon('plus'), h('span', { class: 'pill-label' }, word));
+  };
+  let typing;
+  const words = h('input', { type: 'search', value: f.q, placeholder: t('Words of a title'), 'aria-label': t('Words of a title'), autocomplete: 'off', spellcheck: 'false',
+    oninput: (e) => { clearTimeout(typing); typing = setTimeout(() => change({ q: e.target.value }), 450); } });
+  const hint = listed(f) && f.country !== 'any'
+    ? h('p', { class: 'hint cal-filter-hint' }, t('With an actor, a director or words, films go by the day each first came out, wherever.'))
+    : null;
+  return h('div', { class: 'cal-filters' },
+    h('label', { class: 'cal-country' }, h('span', {}, t('Released in')), country),
+    person('actor'), person('director'), h('label', { class: 'cal-words' }, icon('search'), words), hint);
+}
+
+/** A window that finds an actor or a director by name: the library's first, TMDB's after them. */
+function pickPerson(role) {
+  const title = role === 'actor' ? t('Narrow to an actor') : t('Narrow to a director');
+  return dialog(title, (close) => {
+    const input = h('input', { type: 'search', placeholder: role === 'actor' ? t('An actor’s or actress’s name') : t('A director’s name'), autocomplete: 'off', spellcheck: 'false' });
+    const list = h('ul', {});
+    const note = h('p', { class: 'hint note', hidden: true });
+    let asked = 0;
+    let timer;
+    const look = async () => {
+      const q = input.value.trim();
+      const mine = ++asked;
+      if (q.length < 2) { list.replaceChildren(); note.hidden = true; return; }
+      let answer;
+      try {
+        answer = await api.get(`/calendar/people${api.query({ q, role })}`);
+      } catch (e) {
+        if (mine === asked) { note.textContent = e.message; note.hidden = false; }
+        return;
+      }
+      if (mine !== asked) return;
+      note.textContent = answer.tmdb_note ? t('TMDB could not be asked ({0}): only people of your library are offered.', tServer(answer.tmdb_note)) : '';
+      note.hidden = !answer.tmdb_note;
+      list.replaceChildren(...(answer.people.length ? answer.people.map((p) => h('li', {},
+        p.image ? h('img', { class: 'face', src: p.image.includes('?') ? `${p.image}&w=120` : `${p.image}?w=120`, alt: '', loading: 'lazy' }) : h('span', { class: 'face blank' }, icon('user')),
+        h('span', { class: 'who' }, h('strong', {}, p.name),
+          h('span', { class: 'hint' }, p.films ? tn(p.films, '{0} of your films', '{0} of your films') : t('On TMDB'))),
+        h('button', { type: 'button', class: 'btn', onclick: () => close({ id: p.tmdb, name: p.name }) }, t('Choose'))))
+        : [h('li', { class: 'empty' }, t('Nobody of that name.'))]));
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
+    setTimeout(() => input.focus(), 0);
+    return { body: h('div', { class: 'add-someone' }, input, note, list) };
+  });
 }
 
 export async function calendarView(ctx) {
@@ -239,11 +342,34 @@ export async function calendarView(ctx) {
   const note = h('p', { class: 'hint cal-note', hidden: true });
   const ringBox = h('div', { class: 'cal-ring' });
   const panel = h('div', { class: 'cal-panel', 'aria-live': 'polite' });
+  const filters = h('div', {});
   const page = h('div', { class: 'page calendar-page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar'))), note,
+    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar'))), filters, note,
     h('div', { class: 'calendar' }, ringBox, panel));
   let counts = [];
   let drawn = 0;
+
+  /** Narrows the calendar down, or widens it again: the ring is counted afresh. */
+  async function narrow(change) {
+    state.filters = { ...state.filters, ...change };
+    history.replaceState(null, '', address(state));
+    drawFilters(change.q !== undefined);
+    await draw();
+    showPart();
+  }
+
+  function drawFilters(keepTyping) {
+    if (keepTyping) {
+      // The words being typed keep their place: only the hint below changes.
+      const bar = filters.firstChild;
+      const hint = filterBar(state, narrow).querySelector('.cal-filter-hint');
+      bar?.querySelector('.cal-filter-hint')?.remove();
+      if (bar && hint) bar.append(hint);
+      return;
+    }
+    filters.replaceChildren(filterBar(state, narrow));
+  }
+  drawFilters(false);
 
   const say = (text) => {
     note.textContent = text || '';
@@ -270,7 +396,7 @@ export async function calendarView(ctx) {
     ring();
     try {
       const ranges = list.map((p) => { const { from, to } = span(p); return `${from}..${to}`; }).join(',');
-      const answer = await api.get(`/calendar/counts${api.query({ ranges })}`);
+      const answer = await api.get(`/calendar/counts${api.query({ ranges, ...filterQuery(state.filters) })}`);
       if (mine !== drawn) return;
       counts = answer.counts;
       say(answer.tmdb_note ? t('TMDB could not be asked ({0}): only your library’s films are counted.', tServer(answer.tmdb_note)) : '');
@@ -291,10 +417,12 @@ export async function calendarView(ctx) {
     const before = shift(p, -1);
     const after = shift(p, 1);
     const button = (glyph, text, onclick, disabled, cls = '') => h('button', { type: 'button', class: cls, 'aria-label': text, title: text, disabled, onclick }, glyph);
+    const exact = listed(state.filters);
     const center = h('div', { class: 'cal-center' },
       h('div', { class: `when${label(p).length > 12 ? ' long' : ''}` }, label(p)),
       h('div', { class: 'how-many' }, !whole.length ? t('Counting…')
-        : [tmdb != null ? tn(tmdb, 'about {0} film', 'about {0} films', number(tmdb)) : null, tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).join(' · ')),
+        : [tmdb != null ? (exact ? tn(tmdb, '{0} film', '{0} films', number(tmdb)) : tn(tmdb, 'about {0} film', 'about {0} films', number(tmdb))) : null,
+          tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).join(' · ')),
       // Back and forth around zooming out and in.
       h('div', { class: 'moves' },
         button(icon('back'), before ? t('Before: {0}', label(before)) : t('Back'), () => go(before, null), !before),
@@ -302,7 +430,7 @@ export async function calendarView(ctx) {
         button(h('span', { class: 'glyph' }, '+'), state.picked && state.picked.level !== 'day' ? t('Zoom in to {0}', label(state.picked)) : t('Zoom in'),
           () => zoomInto(state.picked), !state.picked || state.picked.level === 'day', 'zoom'),
         button(icon('next'), after ? t('After: {0}', label(after)) : t('Forward'), () => go(after, null), !after)));
-    const svg = drawRing(list, counts, state.picked, (x) => go(state.period, x), zoomInto);
+    const svg = drawRing(list, counts, state.picked, (x) => go(state.period, x), zoomInto, exact);
     ringBox.replaceChildren(svg, center);
   }
 
@@ -322,8 +450,10 @@ export async function calendarView(ctx) {
     const future = ahead(p);
     const head = h('div', { class: 'cal-head' },
       h('h2', {}, label(p)),
-      h('p', { class: 'lede' }, c ? [c.tmdb != null ? (future ? tn(c.tmdb, 'About {0} film comes out', 'About {0} films come out', number(c.tmdb))
-        : tn(c.tmdb, 'About {0} film came out', 'About {0} films came out', number(c.tmdb))) : null,
+      h('p', { class: 'lede' }, c ? [c.tmdb != null ? (listed(state.filters)
+        ? (future ? tn(c.tmdb, '{0} film comes out', '{0} films come out', number(c.tmdb)) : tn(c.tmdb, '{0} film came out', '{0} films came out', number(c.tmdb)))
+        : future ? tn(c.tmdb, 'About {0} film comes out', 'About {0} films come out', number(c.tmdb))
+          : tn(c.tmdb, 'About {0} film came out', 'About {0} films came out', number(c.tmdb))) : null,
       !c.own ? null : c.tmdb != null ? tn(c.own, '{0} of them is in your library', '{0} of them are in your library', c.own)
         : tn(c.own, '{0} in your library', '{0} in your library', c.own)].filter(Boolean).join('. ') : t('Counting…')));
     if (!lists(p)) {
@@ -335,7 +465,7 @@ export async function calendarView(ctx) {
     const { from, to } = span(p);
     let answer;
     try {
-      answer = await api.get(`/calendar/films${api.query({ from, to })}`);
+      answer = await api.get(`/calendar/films${api.query({ from, to, ...filterQuery(state.filters) })}`);
     } catch (e) {
       if (mine === shown) panel.replaceChildren(head, h('p', { class: 'hint' }, e.message));
       return;
@@ -351,7 +481,8 @@ export async function calendarView(ctx) {
     if (others.length) {
       out.push(h('section', { class: 'section flush' },
         h('h3', {}, future ? t('Coming out then') : t('Out then'), h('span', { class: 'count' }, answer.count && answer.count > others.length
-          ? t('the {0} best known of about {1}', others.length, number(answer.count)) : String(others.length))),
+          ? (listed(state.filters) ? t('the {0} best known of {1}', others.length, number(answer.count)) : t('the {0} best known of about {1}', others.length, number(answer.count)))
+          : String(others.length))),
         h('div', { class: 'grid' }, others.map((f) => filmCard(f)))));
     }
     if (!answer.own.length && !others.length) {

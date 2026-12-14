@@ -734,6 +734,24 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 /* The release calendar: a ring of a period's parts (a year's months, a decade's years, a month's weeks, a week's
    days), each as warm as the films that came out then, with the period in its middle and the ways to move around
    it; beside it, what the picked part holds. */
+/* What narrows the calendar down: a country's cinemas, an actor, a director, words of a title. */
+.cal-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .6rem; margin: -.3rem 0 1.2rem; }
+.cal-filters .cal-country { display: inline-flex; align-items: center; gap: .5rem; color: var(--ink-2); font-size: .9375rem; white-space: nowrap; }
+.cal-filters .cal-country select { min-height: 2.5rem; border-radius: 999px; padding-left: .9rem; }
+.cal-filters .chip { display: inline-flex; align-items: center; gap: .15rem; min-height: 2.5rem; padding: .2rem .3rem .2rem .9rem; border-radius: 999px;
+  background: var(--raise); border: 1px solid rgb(217 183 108 / .55); color: var(--ink-2); font-size: .9375rem; }
+.cal-filters .chip strong { color: var(--ink); font-weight: 600; }
+.cal-filters .chip-x { width: 1.9rem; height: 1.9rem; border-radius: 50%; border: 0; background: none; color: var(--ink-2); display: grid; place-items: center; cursor: pointer; }
+.cal-filters .chip-x:hover { background: var(--hi); color: var(--ink); }
+.cal-filters .chip-x svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.cal-filters .cal-words { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.5rem; padding: 0 .9rem; border-radius: 999px; background: var(--raise);
+  border: 1px solid var(--line); flex: 1 1 13rem; max-width: 22rem; color: var(--ink-3); }
+.cal-filters .cal-words:focus-within { border-color: var(--brass); }
+.cal-filters .cal-words svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; flex: none; }
+.cal-filters .cal-words input { border: 0; background: none; padding: .45rem 0; width: 100%; min-width: 0; color: var(--ink); font: inherit; outline: none; box-shadow: none; }
+.cal-filters .cal-filter-hint { flex-basis: 100%; margin: 0; }
+.add-someone ul .who { flex: 1; min-width: 0; display: grid; gap: .1rem; }
+.add-someone ul .who .hint { font-size: .8125rem; }
 .calendar { display: grid; grid-template-columns: minmax(18rem, 36rem) minmax(0, 1fr); gap: 1.5rem 2.5rem; align-items: start; }
 .cal-note { margin: -.4rem 0 1rem; }
 .cal-ring { position: relative; container-type: inline-size; width: 100%; max-width: 36rem; justify-self: center; }

@@ -223,6 +223,13 @@ def tmdb_answer(path, query):
                for (kind, i), t in CATALOG.items() if kind == "movie"]
         return own + [film_of(*m, lang=lang) for m in missing]
 
+    if parts[0] == "person" and len(parts) == 3 and parts[2] == "movie_credits" and parts[1].isdigit() and int(parts[1]) in PEOPLE:
+        # Someone's films alone, for the release calendar narrowed down to them.
+        p = PEOPLE[int(parts[1])]
+        acting = p["department"] == "Acting"
+        credits = films_of(p["missing"], lang, "Joy (voice)" if acting else None) if p.get("own", True) \
+            else [film_of(*m, lang=lang) for m in p["missing"]]
+        return {"id": int(parts[1]), "cast": credits if acting else [], "crew": [] if acting else credits}
     if parts[0] == "person" and len(parts) == 2 and parts[1].isdigit() and int(parts[1]) in PEOPLE:
         p = PEOPLE[int(parts[1])]
         acting = p["department"] == "Acting"
@@ -256,6 +263,12 @@ def tmdb_answer(path, query):
         films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
                  for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
         return {"page": 1, "total_pages": 1, "total_results": len(films) * 100 + 7, "results": films}
+    if parts[:2] == ["discover", "movie"] and one("release_date.gte") and one("region"):
+        # The calendar by the days films came out in one country's cinemas: TMDB knowing fifty times as many.
+        lo, hi = one("release_date.gte"), one("release_date.lte")
+        films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
+                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
+        return {"page": 1, "total_pages": 1, "total_results": len(films) * 50 + 3, "results": films}
     if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
         return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
     if parts[0] == "movie" and len(parts) == 3 and parts[2] == "videos" and parts[1].isdigit() and ("movie", int(parts[1])) not in CATALOG:
@@ -1853,6 +1866,42 @@ def main():
               and bool(named) and films_of_year.get("count") == len(in_year) * 100 + 7
               and poster[0] == 200 and poster[1]["Content-Type"].startswith("image/") and again[0] == 200,
               str(films_of_year)[:400] + str(poster[:2]))
+
+        # Narrowed down: by a country's cinemas, to an actor's or a director's films, to a title's words.
+        stretch = f"{year}-01-01..{year}-12-31"
+        before = len(StandIn.asked)
+        us = call("GET", f"/calendar/counts?ranges={stretch}&country=us", headers=home)
+        asked_us = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/movie")]
+        check("a country's calendar goes by the days films came out in its cinemas",
+              (us.get("counts") or [{}])[0].get("tmdb") == len(in_year) * 50 + 3 and us.get("country") == "US"
+              and any(q.get("region") == ["US"] and q.get("release_date.gte") == [f"{year}-01-01"] and q.get("with_release_type") == ["2|3"] for q in asked_us),
+              str(us)[:300] + str(asked_us)[:300])
+        amy = [(d, i) for d, i in dated] + [(m[2], m[0]) for m in PEOPLE[1]["missing"]]
+        first_year = min(d for d, _ in amy)[:4]
+        her = call("GET", f"/calendar/counts?ranges={first_year}-01-01..{first_year}-12-31,2008-01-01..2008-12-31,2099-01-01..2099-12-31&actor=1&country=US",
+                   headers=home)
+        expected = [sum(1 for d, _ in amy if d[:4] == y) for y in (first_year, "2008", "2099")]
+        her_films = call("GET", "/calendar/films?from=2008-01-01&to=2008-12-31&actor=1", headers=home)
+        own_her = call("GET", f"/calendar/counts?ranges=1900-01-01..2100-12-31&actor=1", headers=home)
+        nobody = call("GET", f"/calendar/counts?ranges=1900-01-01..2100-12-31&director=1", headers=home)
+        check("an actor's calendar is their films, TMDB's and the library's, by the day each first came out (a country does not apply)",
+              [c.get("tmdb") for c in her.get("counts", [])] == expected and her.get("country") is None
+              and [f.get("tmdb") for f in her_films.get("films", [])] == [1001] and her_films.get("count") == 1
+              and (own_her.get("counts") or [{}])[0].get("own", 0) >= 1 and (nobody.get("counts") or [{}])[0].get("tmdb") == 0,
+              str(her)[:300] + str(her_films)[:300] + str(nobody)[:200])
+        word = CATALOG[("movie", in_year[0][1])]["en"]["title"].split()[0]
+        titled = call("GET", f"/calendar/counts?ranges={stretch}&q={urllib.parse.quote(word)}", headers=home)
+        searched_words = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/movie")]
+        check("a title's words find their films across the years",
+              (titled.get("counts") or [{}])[0].get("tmdb", 0) >= 1 and any(q.get("query") == [word] for q in searched_words), str(titled)[:300])
+        actors = call("GET", "/calendar/people?q=amy&role=actor", headers=home)
+        directors = call("GET", "/calendar/people?q=kel&role=director", headers=home)
+        short = call("GET", "/calendar/people?q=a", headers=home)
+        firsts = [(p.get("tmdb"), p.get("films", 0) > 0) for p in actors.get("people", [])]
+        check("people to narrow it to: the library's first, TMDB's after them, nobody twice",
+              firsts[:1] == [(1, True)] and [t for t, _ in firsts].count(1) == 1
+              and [(p.get("tmdb"), p.get("films", 0) > 0) for p in directors.get("people", [])][:1] == [(2, True)]
+              and short.get("people") == [], str(actors)[:300] + str(directors)[:200])
 
         print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})
