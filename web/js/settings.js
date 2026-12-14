@@ -284,6 +284,9 @@ function reachSection(ctx, r, listening) {
       : router.lookup_error ? sentence(tServer(router.lookup_error))
         : router.source === 'router' ? t('Not needed while the router says.') : t('Looking it up…'))
     : t('Off: nothing on the internet is asked.');
+  // While the router is asked or the address looked up, the page looks again in a moment.
+  const waiting = (router.choice !== 'off' && !router.error && !router.public) || (router.lookup && !router.source && !router.lookup_error);
+  if (waiting) ctx.later(() => ctx.refresh(), 2500);
   const lookup = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!router.lookup,
     onchange: (e) => save({ 'outside.lookup': e.target.checked }) }), t('Look the address up on the internet when the router does not say'));
   const own = listening.replace(/^0\.0\.0\.0:|^\[::\]:/, '');
