@@ -2,8 +2,9 @@
 
 use super::{blocking, AppState};
 use crate::error::{AppError, Result};
+use crate::flow::counted;
 use crate::images::Rendered;
-use crate::media::decide::{decide, quality_options, Method, PlayRequest};
+use crate::media::decide::{decide, quality_options, quality_rates, source_told, Method, PlayRequest};
 use crate::media::subs;
 use crate::model::{self, FileRow};
 use axum::body::Body;
@@ -37,8 +38,12 @@ pub(crate) async fn serve_path(path: &std::path::Path, mime: Option<&str>, req: 
     }
 }
 
-/// The untouched file, for direct play and downloads.
+/// The untouched file, for direct play and downloads. With `?play=` and the id its playback was given, what goes
+/// out is counted for `GET /plays/{id}`.
 pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Request) -> Result<Response> {
+    let asked = std::time::Instant::now();
+    let play = req.uri().query().and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("play=")));
+    let play = play.and_then(|p| app.plays.get(p)).filter(|p| p.file == id && p.session.is_none());
     let file = load_file(&app, id)?;
     let path = std::path::Path::new(&file.path);
     // Browsers refuse QuickTime's own type even when they can play the content.
@@ -55,7 +60,14 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
         "aac" => Some("audio/aac"),
         _ => None,
     };
-    Ok(serve_path(path, mime, req, "private, no-cache").await)
+    let res = serve_path(path, mime, req, "private, no-cache").await;
+    Ok(match play {
+        Some(play) => {
+            play.flow.asked(asked.elapsed());
+            counted(res, &play.flow)
+        }
+        None => res,
+    })
 }
 
 pub async fn playback(
@@ -70,7 +82,7 @@ pub async fn playback(
         let (item, seen) = (file.item_id, &who.seen);
         let _ = blocking(|| -> Result<()> {
             let c = app.db.get()?;
-            if !crate::devices::started_lately(&c, device.id, item) {
+            if !crate::devices::started_lately(&c, device.id, item, "play", seen) {
                 crate::devices::log(&c, device.id, "play", Some(item), Some(file.id), seen)?;
             }
             Ok(())
@@ -86,6 +98,7 @@ pub async fn playback(
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
 
+    let qualities = probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default();
     let mut out = json!({
         "file_id": file.id,
         "item_id": file.item_id,
@@ -94,15 +107,20 @@ pub async fn playback(
         "audio_selected": decision.audio_ord,
         "subtitles": model::subtitle_list(&file),
         "chapters": probe.chapters,
-        "qualities": probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default(),
-        "source": probe.video.as_ref().map(|v| json!({ "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr })),
+        "quality_kbps": quality_rates(&qualities),
+        "qualities": qualities,
+        "source": source_told(&probe, file.size),
         "reasons": decision.reasons,
     });
     let o = out.as_object_mut().unwrap();
     match decision.method {
         Method::Direct => {
+            // The id in the address is what the file's bytes are counted under as they go out.
+            let play = crate::util::random_hex(8);
+            app.plays.begin(&play, file.id, file.item_id, None, file.size);
             o.insert("method".into(), json!("direct"));
-            o.insert("url".into(), json!(format!("/api/v1/files/{}/stream", file.id)));
+            o.insert("url".into(), json!(format!("/api/v1/files/{}/stream?play={play}", file.id)));
+            o.insert("play".into(), json!(play));
         }
         Method::Transcode(spec) => {
             if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
@@ -110,14 +128,13 @@ pub async fn playback(
                     "this file needs transcoding, but ffmpeg with H.264 encoding is not available on the server",
                 ));
             }
-            let info = json!({
-                "width": spec.width, "height": spec.height, "video_kbps": spec.video_kbps,
-                "hardware": spec.vaapi.is_some(), "tonemap": spec.tonemap, "segment_seconds": spec.seg_dur,
-            });
+            let info = spec.describe();
             let duration = spec.duration;
             let session = app.hls.create(file.item_id, file.id, *spec, req.start.unwrap_or(0.0)).await;
+            app.plays.begin(&session.id, file.id, file.item_id, Some(session.id.clone()), file.size);
             o.insert("method".into(), json!("hls"));
             o.insert("session".into(), json!(session.id));
+            o.insert("play".into(), json!(session.id));
             o.insert("url".into(), json!(format!("/api/v1/hls/{}/master.m3u8", session.id)));
             o.insert("transcode".into(), info);
             o.insert("duration".into(), json!(duration));
@@ -134,7 +151,28 @@ pub(crate) fn text_response(mime: &'static str, body: impl Into<Body>) -> Respon
 }
 
 pub async fn hls_file(State(app): State<AppState>, Path((sid, file)): Path<(String, String)>) -> Result<Response> {
-    hls_answer(&app, &sid, &file).await
+    let asked = std::time::Instant::now();
+    let res = hls_answer(&app, &sid, &file).await?;
+    // The segments are the film; the two playlists are a few words about it.
+    Ok(match app.plays.get(&sid).filter(|_| file.ends_with(".ts")) {
+        Some(play) => {
+            play.flow.asked(asked.elapsed());
+            counted(res, &play.flow)
+        }
+        None => res,
+    })
+}
+
+/// `GET /plays/{id}`: how a film a browser or an app plays itself is going out, under the id its playback was
+/// given. A player times this call for its own distance to the server.
+pub async fn play_flow(State(app): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let play = app.plays.get(&id).ok_or_else(|| AppError::not_found("this film is not being counted (any more)"))?;
+    Ok(Json(json!({
+        "file": play.file,
+        "item": play.item,
+        "method": if play.session.is_some() { "hls" } else { "direct" },
+        "flow": crate::flow::told(&play.flow, play.session.as_deref(), &app.hls, play.bytes),
+    })))
 }
 
 /// A playlist or a segment of a conversion.
@@ -157,6 +195,7 @@ pub(crate) async fn hls_answer(app: &AppState, sid: &str, file: &str) -> Result<
 }
 
 pub async fn hls_close(State(app): State<AppState>, Path(sid): Path<String>) -> Json<Value> {
+    app.plays.end(&sid);
     app.hls.close(&sid).await;
     Json(json!({ "ok": true }))
 }

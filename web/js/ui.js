@@ -109,6 +109,13 @@ export const fmt = {
     if (s < 86400) return t`${Math.round(s / 3600)} h ago`;
     return fmt.date(ts);
   },
+  /** Kilobits a second: 6200 -> "6.2 Mbps", 850 -> "850 kbps". */
+  rate(kbps) {
+    kbps = Math.max(0, Math.round(kbps || 0));
+    if (kbps < 1000) return t`${kbps} kbps`;
+    const m = kbps / 1000;
+    return t`${m >= 100 ? Math.round(m) : m.toFixed(1)} Mbps`;
+  },
   bytes(n) {
     if (!n) return '';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];

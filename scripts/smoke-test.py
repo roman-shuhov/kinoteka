@@ -576,6 +576,20 @@ def main():
         print("Playback")
         p = call("POST", f"/files/{bunny['id']}/playback", {"caps": WEB})
         check("compatible files play directly", p.get("method") == "direct", str(p)[:200])
+        # What goes out of a film is counted under the id its playback was given, for whoever wants to see it.
+        tagged = p.get("url", "")[len("/api/v1"):]
+        st, _, part = call("GET", tagged, headers={"Range": "bytes=0-999"}, raw=True)
+        call("GET", f"/files/{bunny['id']}/stream", headers={"Range": "bytes=0-99"}, raw=True)
+        counted = get(f"/plays/{p.get('play')}")
+        check("a file played as it is is counted as it goes out, under the id in its address",
+              p.get("url") == f"/api/v1/files/{bunny['id']}/stream?play={p.get('play')}" and st == 206 and len(part) == 1000
+              and counted.get("method") == "direct" and counted.get("file") == bunny["id"]
+              and counted.get("flow", {}).get("bytes") == 1000 and counted["flow"].get("requests") == 1 and counted["flow"].get("kbps", 0) > 0
+              and "wait_ms" in counted["flow"] and "ahead" not in counted["flow"]
+              and p.get("source", {}).get("height") == 720 and p["source"].get("kbps", 0) > 0, str([p.get("url"), st, counted])[:400])
+        check("and the whole film comes to the file's own size, which is no estimate",
+              counted.get("flow", {}).get("total") == bunny["size"] == p.get("source", {}).get("bytes") and counted["flow"].get("estimate") is False
+              and p.get("quality_kbps") == [4303, 2059, 1141], str([counted, bunny["size"], p.get("quality_kbps")])[:300])
         p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB, "audio": 1, "start": 40})
         check("incompatible files are converted", p.get("method") == "hls" and p["audio_selected"] == 1, str(p)[:200])
         sid = p["session"]
@@ -585,14 +599,26 @@ def main():
         t = time.time()
         st, hd, seg = call("GET", f"/hls/{sid}/seg-10.ts", raw=True)
         check("the encoder starts at the requested position", st == 200 and seg[:1] == b"G" and len(seg) > 10_000, f"{st} in {time.time() - t:.1f}s")
+        went_out = len(seg)
         st, hd, seg = call("GET", f"/hls/{sid}/seg-2.ts", raw=True)
         check("seeking backwards restarts the encoder", st == 200 and seg[:1] == b"G")
+        went_out += len(seg)
         st, hd, seg = call("GET", f"/hls/{sid}/seg-22.ts", raw=True)
         check("the last segment is served", st == 200 and seg[:1] == b"G")
+        went_out += len(seg)
         st, _, _ = call("GET", f"/hls/{sid}/seg-23.ts", raw=True)
         check("segments past the end do not exist", st == 404)
+        counted = get(f"/plays/{sid}")
+        check("a conversion is counted by its segments, with how far ahead of the player it is",
+              p.get("play") == sid and counted.get("method") == "hls" and counted.get("flow", {}).get("requests") == 3
+              and counted["flow"].get("bytes") == went_out and counted["flow"].get("ahead", -1) >= 0, str([counted, went_out])[:300])
+        # Ninety seconds at 360p: 1141 kilobits a second at most, and less for a picture this easy to encode.
+        most = 1141 * 125 * 90
+        check("with a reckoning of what the whole conversion comes to: its rate for the film's length at most, less as the segments made weigh less",
+              counted["flow"].get("estimate") is True and went_out < counted["flow"].get("total", 0) < most, str([counted["flow"], most]))
         call("DELETE", f"/hls/{sid}")
         check("sessions are closed", get("/sessions")["sessions"] == [])
+        check("and counted no longer", get(f"/plays/{sid}").get("http_error") == 404)
         heat = get(f"/items/{movies['Heat']['id']}")["files"][0]
         p = call("POST", f"/files/{heat['id']}/playback", {"caps": WEB})
         st, hd, seg = call("GET", f"/hls/{p['session']}/seg-0.ts", raw=True)
@@ -913,10 +939,13 @@ def main():
               and len(ts) == 188 * 4 and ts[0] == 0x47 and ts[188] == 0x47, str([st, dict(hd), ts[:8]])[:300])
         st, hd, poster = dl("GET", f"/dlna/art/{movies['The Matrix']['id']}/poster.jpg")
         check("and its poster", st == 200 and hd.get("Content-Type", "").startswith("image/") and len(poster) > 500, str([st, dict(hd)])[:200])
+        # A television asks for the start of a film more than once before it plays: that is still one film.
+        dl("GET", url[len(base):], headers={"Range": "bytes=0-99"})
         tvs = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["platform"] == "dlna"]
         check("the television is listed with what it played, under the name it gives itself",
               len(tvs) == 1 and tvs[0]["name"] == "Samsung Q60 Series (55)" and tvs[0]["recent"]
               and tvs[0]["recent"][0]["what"] == "dlna" and tvs[0]["recent"][0]["title"] == "The Matrix", str(tvs)[:300])
+        check("once, however many requests it made for the film", tvs and tvs[0]["played"] == 1, str(tvs)[:300])
         out_tv = call("PUT", f"/devices/{tvs[0]['id']}", {"outside": True}, headers=owner) if tvs else {}
         check("it plays at home only", out_tv.get("http_error") == 400, str(out_tv)[:200])
         st_photo = browse(f"L{libs['photos']}")[0]
@@ -995,6 +1024,21 @@ def main():
                   and playing.get("converted") is True and playing.get("by") == "guest"
                   and all(fetched.get(k, {}).get("status") == 200 and fetched[k].get("cors") == "*" for k in ("master", "index", "segment")),
                   str([started, playing, fetched])[:600])
+            # The remote is told how the film travels. The television answers a sign of life within the first seconds.
+            for _ in range(40):
+                playing = tv_now(at_home)
+                if (playing.get("flow") or {}).get("tv_ms"):
+                    break
+                time.sleep(0.25)
+            flow = playing.get("flow") or {}
+            check("the remote is told how the film travels: what the television fetched, how fast, how far ahead the conversion is and how far away the television",
+                  flow.get("bytes") == fetched.get("segment", {}).get("bytes") and flow.get("requests") == 1 and "kbps" in flow and "wait_ms" in flow
+                  and flow.get("ahead", -1) >= 0 and flow.get("tv_ms", 0) >= 1 and flow.get("estimate") is True
+                  and 0 < flow.get("total", 0) <= most * 1.25, str(flow))
+            check("and what picture goes out: the server's choice, converted, with the qualities that can be asked for",
+                  playing.get("quality") == "auto" and playing.get("qualities") == [360] and (playing.get("transcode") or {}).get("height") == 360
+                  and playing["transcode"].get("video_kbps") == 900 and playing.get("source", {}).get("codec") == "h264"
+                  and playing["source"].get("height") == 360, str(playing)[:500])
             call("POST", "/cast/control", {"tv": tv_id, "action": "pause"}, headers=at_home)
             paused = tv_until(at_home, "paused", 5)
             call("POST", "/cast/control", {"tv": tv_id, "action": "seek", "position": 40}, headers=at_home)
@@ -1006,6 +1050,22 @@ def main():
             check("a film the television plays as it is goes as it is, over the same connection",
                   direct.get("converted") is False and files and files[-1]["status"] == 206 and len([e for e in tv_heard() if e["event"] == "connected"]) == 2,
                   str([direct, files])[:400])
+            check("as it is, its bytes are counted the same, with no conversion to speak of",
+                  direct.get("transcode") is None and direct.get("quality") == "auto" and direct.get("qualities") == [720, 480, 360]
+                  and direct.get("flow", {}).get("bytes") == files[-1]["bytes"] == 65536 and "ahead" not in direct["flow"]
+                  and direct["flow"].get("total") == bunny["size"] and direct["flow"].get("estimate") is False, str(direct)[:400])
+            # A lower quality: the same film is handed over again, converted down, from where it was.
+            lower = call("POST", "/cast/play", {"tv": tv_id, "file": bunny["id"], "start": 20, "quality": "480"}, headers=at_home)
+            low = tv_until(at_home, "playing")
+            segments = [e for e in tv_heard() if e["event"] == "fetched" and e["kind"] == "segment"]
+            check("asked for a lower quality, the television is handed the film again, converted down to it, from the same place",
+                  lower.get("playing", {}).get("quality") == "480" and low.get("converted") is True and low.get("quality") == "480"
+                  and (low.get("transcode") or {}).get("height") == 480 and low["transcode"].get("width") == 854 and low["transcode"].get("video_kbps") == 1800
+                  and 20 <= low.get("position", 0) < 26 and segments and segments[-1]["url"].endswith("/seg-5.ts")
+                  and low.get("flow", {}).get("bytes") == segments[-1]["bytes"], str([lower, low, segments[-1:]])[:600])
+            too_much = call("POST", "/cast/play", {"tv": tv_id, "file": bunny["id"], "start": 20, "quality": "2160"}, headers=at_home)
+            check("a quality above the film's own is the film as it is, the server's own choice", too_much.get("playing", {}).get("converted") is False
+                  and too_much["playing"].get("quality") == "auto" and tv_until(at_home, "playing").get("transcode") is None, str(too_much)[:300])
             call("POST", "/cast/control", {"tv": tv_id, "action": "stop"}, headers=at_home)
             stopped = tv_until(at_home, "stopped", 8)
             time.sleep(1.5)
@@ -1076,6 +1136,10 @@ def main():
               len(key) == 32 and handed.get("url") == f"/api/v1/cast/media/{key}/film" and handed.get("title") == "Big Buck Bunny"
               and handed.get("start") == 12 and handed.get("converted") is False and handed.get("duration", 0) > 0
               and handed.get("poster") in (None, f"/api/v1/cast/media/{key}/poster.jpg"), str(handed)[:300])
+        check("with the picture that goes out and the qualities it could ask for instead",
+              handed.get("quality") == "auto" and handed.get("qualities") == [720, 480, 360] and handed.get("transcode") is None
+              and handed.get("source", {}).get("height") == 720 and handed.get("flow", {}).get("bytes") == 0
+              and handed["flow"].get("total") == bunny["size"], str(handed)[:400])
         st, body = fetch_tls(handed.get("url", "/x"), {**away, "Range": "bytes=0-99"})
         check("the app fetches it with its own token, to pass on", st == 206 and len(body) == 100, f"{st} {len(body)}")
         others = [fetch_tls(handed.get("url", "/x"), outside)[0], call("GET", handed.get("url", "/x").removeprefix("/api/v1"), raw=True)[0]]
@@ -1084,6 +1148,8 @@ def main():
         place = call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}
         check("the app's word on how the television plays keeps the place in the film",
               beat.get("ok") is True and abs(place.get("position", 0) - 21) < 0.5, str([beat, place])[:300])
+        check("and is answered with what the app has fetched of it, as the server counted",
+              beat.get("flow", {}).get("bytes") == 100 and beat["flow"].get("requests") == 1 and beat.get("quality") == "auto", str(beat)[:300])
         over_tls("POST", f"/cast/away/{key}", {"state": "paused", "position": 33}, headers=away)
         ended = over_tls("DELETE", f"/cast/away/{key}", headers=away)
         place = call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}
@@ -1094,11 +1160,25 @@ def main():
             time.sleep(0.1)
         news = plugin_heard()[heard_before:]
         mine = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"]
+        played_before = mine[0]["played"] if mine else -1
         check("stopped by the app, the place is kept, the key opens nothing, plugins hear of it and the owner sees it",
               ended.get("ok") is True and abs(place.get("position", 0) - 33) < 0.5 and st == 404
               and news == ["playback.started Big Buck Bunny", "playback.stopped Big Buck Bunny"]
               and mine and mine[0]["recent"][0].get("what") == "television" and mine[0]["recent"][0].get("outside") is True,
               str([ended, place, st, news, mine[:1]])[:500])
+        # Where the way home is narrow, the app asks for less: the film is converted down for it.
+        low = over_tls("POST", "/cast/away", {"file": bunny["id"], "start": 30, "quality": "360", "tv": "Hotel TV"}, headers=away)
+        st, seg = fetch_tls(low.get("url", "/x").rsplit("/", 1)[0] + "/seg-7.ts", away)
+        beat = over_tls("POST", f"/cast/away/{low.get('key', 'x')}", {"state": "buffering", "position": 30}, headers=away)
+        logged = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"]
+        check("away, an app can ask for a quality, and hears what it has fetched and how far ahead the conversion is",
+              low.get("converted") is True and low.get("url", "").endswith("/master.m3u8") and low.get("quality") == "360"
+              and (low.get("transcode") or {}).get("height") == 360 and st == 200 and seg[:1] == b"G"
+              and beat.get("flow", {}).get("bytes") == len(seg) and beat["flow"].get("ahead", -1) >= 0
+              and beat["flow"].get("estimate") is True and 0 < beat["flow"].get("total", 0) <= 1141 * 125 * 60 * 1.25, str([low, st, beat])[:500])
+        check("the same film asked for again in another quality is not written down twice", logged and logged[0]["played"] == played_before,
+              str([logged[0]["played"] if logged else None, played_before]))
+        over_tls("DELETE", f"/cast/away/{low.get('key', 'x')}", headers=away)
         silent = over_tls("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV"}, headers=away)
         time.sleep(4.5)
         st, _ = fetch_tls(silent.get("url", "/x"), away)

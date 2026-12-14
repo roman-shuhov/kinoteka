@@ -183,17 +183,20 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 2. The answer says which way to go:
 
    ```json
-   {"method": "direct", "url": "/api/v1/files/12/stream", "duration": 8160.0, "audio": […], "subtitles": […], "chapters": […],
-    "qualities": [1080, 720, 480, 360], "reasons": []}
+   {"method": "direct", "url": "/api/v1/files/12/stream?play=9c41…", "play": "9c41…", "duration": 8160.0, "audio": […], "subtitles": […], "chapters": […],
+    "qualities": [1080, 720, 480, 360], "quality_kbps": [8383, 4303, 2059, 1141],
+    "source": {"width": 1920, "height": 1080, "codec": "h264", "hdr": false, "kbps": 9400, "bytes": 9588000000}, "reasons": []}
    ```
 
    or
 
    ```json
-   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…",
+   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…", "play": "3f9c…",
     "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": false, "tonemap": true, "segment_seconds": 4.004},
     "reasons": ["container mkv is not supported by this device", "audio codec dts is not supported by this device"], …}
    ```
+
+   `qualities` are the heights `quality` may ask for, and `quality_kbps` what a conversion to each sends in a second at most, in the same order: picture and sound as they travel, with what packing them into a transport stream adds. It is what a player on a narrow line weighs them against. A quality comes to at most that rate for the film's length (`quality_kbps × 125 × duration` bytes), which a player can say before anything is asked for. `source` is the film's own picture, with the whole file's bit rate and its size in `bytes`. A quality above what the device says it shows (`max_height`) is the most it shows.
 
    - **direct**: `GET` the URL with range requests.
    - **hls**: hand the URL to the platform player (AVPlayer, ExoPlayer/Media3, hls.js). It is a normal VOD playlist of MPEG-TS segments with H.264 + AAC; seeking anywhere is fine. Changing audio track or quality means asking for a new playback and continuing at the same position.
@@ -211,6 +214,16 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 
 5. When an HLS session is over: `DELETE /api/v1/hls/{session}`. Forgotten sessions stop by themselves after two idle minutes.
 
+6. To show how the film travels, ask now and then (every two seconds is plenty) with the `play` id of the answer:
+
+   ```http
+   GET /api/v1/plays/3f9c…
+   {"file": 12, "item": 3, "method": "hls",
+    "flow": {"bytes": 431958272, "kbps": 6190, "requests": 108, "wait_ms": 3, "ahead": 92.1, "total": 5270000000, "estimate": true}}
+   ```
+
+   The server counts what it sends of the film as it leaves: `bytes` since this playback was asked for, `kbps` over the last ten seconds, the `requests` made for it (segments, or parts of the file) and `wait_ms`, how long the last of them took to begin. For a conversion, `ahead` is the seconds of it ready beyond what has been asked for: none left, with a long wait, means the server converts more slowly than the film plays. `total` is what the whole film comes to in this picture, from its first second to its last: the file's own size when it goes as it is, and for a conversion a reckoning (`estimate` is true), which starts at the most the quality's rate allows and is drawn toward what the segments made so far weigh, as an easy film weighs less. A file as it is is counted through the `?play=` in its address; the same address without it is served uncounted. How far away the server is, a player measures itself: the time this call took, there and back. `404` once the playback is let go (`DELETE /hls/{session}`), or six hours after anything last asked for it.
+
 `POST /items/{id}/played` and `DELETE /items/{id}/played` mark a title (or a whole show or season) watched or unwatched.
 
 ### On a television
@@ -219,17 +232,28 @@ The server plays on Chromecasts and televisions with Google Cast by itself; an a
 
 | Call | What it does |
 |---|---|
-| `GET /cast` | The televisions: `id`, `name`, `model`, `address`, `by_hand`, and `playing` (`null`, or what it plays from here: `item`, `file`, `title`, `state`, `position`, `duration`, `error`, `converted`, `audio`, `subtitle`, `by`). `state` is `starting`, `buffering`, `playing`, `paused`, `ended`, `stopped` or `failed`; `error` says why it stopped when that did not come from here. `search_failed` says why the server cannot look for televisions, when it cannot. The first call starts the search: ask again a moment later |
-| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0"}` plays a file on a television from `start`. A television that plays something from here already is handed the new film. Answers `{"tv": "…", "playing": {…}}`: the television's id, and what it plays as in `GET /cast` |
+| `GET /cast` | The televisions: `id`, `name`, `model`, `address`, `by_hand`, and `playing` (`null`, or what it plays from here: `item`, `file`, `title`, `state`, `position`, `duration`, `error`, `converted`, `audio`, `subtitle`, `by`, and how the film travels, below). `state` is `starting`, `buffering`, `playing`, `paused`, `ended`, `stopped` or `failed`; `error` says why it stopped when that did not come from here. `search_failed` says why the server cannot look for televisions, when it cannot. The first call starts the search: ask again a moment later |
+| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "quality": "720"}` plays a file on a television from `start`. `quality` is `auto` (as when left out) or a height: the film is converted down to it. A television that plays something from here already is handed the new film: the same film again from where it is, with another `quality`, `audio` or `subtitle`, is how those are changed. Answers `{"tv": "…", "playing": {…}}`: the television's id, and what it plays as in `GET /cast` |
 | `POST /cast/control` | `{"tv": "…", "action": "pause"}`: `play`, `pause`, `stop`, or `seek` with a `position` |
 | `POST /cast/tvs` | `{"address": "192.168.3.20", "name": "Bedroom"}` adds a television by its address (`:port` when it is not 8009), once it has answered as one |
 | `DELETE /cast/tvs/{id}` | Forgets a television added by hand |
 | `GET /cast/media/{key}/{file}` | What a television fetches: the playlist and segments of a conversion, or the file (`film`), and `poster.jpg`, `subtitles.vtt`. Needs no sign-in: the key is the television's, for one film, until it stops. Open to every origin, as Google's player on the television reads it from a page of its own. A key handed out by `POST /cast/away` opens nothing without the token of the app it was handed to |
-| `POST /cast/away` | An app plays on a television it found itself and drives it, as the server cannot reach that television (away from home, through a VPN into home, or on a network at home the server does not see): the app fetches the film here and passes it on. `{"file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "tv": "Hotel TV", "tv_id": "<its Cast id>", "tv_address": "10.0.5.20"}` answers `key`, `item`, `file`, `url` (what to hand the television, under `/api/v1/cast/media/{key}/`), `content_type`, `title`, `subtitle`, `poster`, `start`, `duration`, `converted` and `text` (`url`, `name`, `language`, or `null`). For paired apps only. Where the server reaches that television itself (the same Cast id, or, from home, the same address), it answers `409` with `tv` and `name`, the server's own television, for the app to play on through `POST /cast/play` instead |
-| `POST /cast/away/{key}` | `{"state": "playing", "position": 801.2, "duration": 7200}`: how the television plays, every few seconds and at each change. The place in the film is kept as for a television at home; `ended`, `stopped` or `failed` end it. Answers `404` once the film is let go: after `DELETE`, or ten minutes in which the app said nothing and fetched nothing |
+| `POST /cast/away` | An app plays on a television it found itself and drives it, as the server cannot reach that television (away from home, through a VPN into home, or on a network at home the server does not see): the app fetches the film here and passes it on. `{"file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "quality": "480", "tv": "Hotel TV", "tv_id": "<its Cast id>", "tv_address": "10.0.5.20"}` answers `key`, `item`, `file`, `url` (what to hand the television, under `/api/v1/cast/media/{key}/`), `content_type`, `title`, `subtitle`, `poster`, `start`, `duration`, `converted`, `text` (`url`, `name`, `language`, or `null`), and how the film travels, below. `quality` as for `POST /cast/play`: the app knows what the way home carries, and asks for what fits it. For paired apps only. Where the server reaches that television itself (the same Cast id, or, from home, the same address), it answers `409` with `tv` and `name`, the server's own television, for the app to play on through `POST /cast/play` instead |
+| `POST /cast/away/{key}` | `{"state": "playing", "position": 801.2, "duration": 7200}`: how the television plays, every few seconds and at each change. The place in the film is kept as for a television at home; `ended`, `stopped` or `failed` end it. Answers `ok` with how the film travels, below: what the app has fetched of it as the server counted, for its screen to show beside what it measures itself (the time this call took is how far away home is). Answers `404` once the film is let go: after `DELETE`, or ten minutes in which the app said nothing and fetched nothing |
 | `DELETE /cast/away/{key}` | The app stopped the television: the place in the film is kept and the key taken back |
 
 The place in the film is kept by the server while a television plays it: there is no progress to report.
+
+How the film travels is told the same way in `playing`, in the answer of `POST /cast/away` and in that of each `POST /cast/away/{key}`:
+
+```json
+{"converted": true, "quality": "auto", "qualities": [1080, 720, 480, 360], "quality_kbps": [8383, 4303, 2059, 1141],
+ "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": true, "tonemap": false, "segment_seconds": 4.004},
+ "source": {"width": 3840, "height": 2160, "codec": "hevc", "hdr": true, "kbps": 45200, "bytes": 46104000000},
+ "flow": {"bytes": 431958272, "kbps": 6190, "requests": 108, "wait_ms": 3, "ahead": 92.1, "total": 5270000000, "estimate": true, "tv_ms": 4}}
+```
+
+`quality` is what was asked for (`auto`, or a height), `qualities` what can be asked for (a television is sent 1080p at most) and `quality_kbps` what each sends in a second; `transcode` is the conversion (`null` when the file goes as it is) and `source` the film's own picture. `flow` counts what the television, or the app that passes the film on, has fetched with its key, as in `GET /plays/{id}`; `tv_ms` is the television's answer to the server's sign of life, there and back, and is not there for a television an app drives.
 
 ### Televisions without the app (DLNA)
 

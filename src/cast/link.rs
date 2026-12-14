@@ -14,6 +14,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -190,6 +191,8 @@ pub struct Link {
     cmds: mpsc::UnboundedSender<Cmd>,
     /// What the television last said, shared with the conversation that hears it.
     pub status: Arc<Mutex<Status>>,
+    /// How long the television takes to answer a sign of life, in milliseconds; 0 until it has answered one.
+    trip: Arc<AtomicU32>,
 }
 
 impl Link {
@@ -200,6 +203,12 @@ impl Link {
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// A sign of life to the television and its answer, there and back, in milliseconds: how far away it is. The
+    /// quickest of the last few, as one slow answer says the television was busy, not that it moved.
+    pub fn trip_ms(&self) -> Option<u32> {
+        Some(self.trip.load(Ordering::Relaxed)).filter(|ms| *ms > 0)
     }
 }
 
@@ -322,9 +331,13 @@ pub async fn connect(addr: SocketAddr) -> Result<(Link, IpAddr), String> {
     let reader = tokio::spawn(read_loop(rd, in_tx));
     let (cmds, cmd_rx) = mpsc::unbounded_channel();
     let status = Arc::new(Mutex::new(Status::new(0.0, 0.0)));
+    let trip = Arc::new(AtomicU32::new(0));
     let mut driver = Driver {
         wr,
         shared: status.clone(),
+        trip: trip.clone(),
+        pinged: None,
+        trips: Default::default(),
         request: 0,
         transport: None,
         app_session: None,
@@ -340,7 +353,7 @@ pub async fn connect(addr: SocketAddr) -> Result<(Link, IpAddr), String> {
         driver.finish(end).await;
         reader.abort();
     });
-    Ok((Link { cmds, status }, local))
+    Ok((Link { cmds, status, trip }, local))
 }
 
 async fn read_loop(mut rd: ReadHalf<Stream>, tx: mpsc::UnboundedSender<Message>) {
@@ -379,6 +392,11 @@ enum End {
 struct Driver {
     wr: WriteHalf<Stream>,
     shared: Arc<Mutex<Status>>,
+    trip: Arc<AtomicU32>,
+    /// When the sign of life still unanswered was sent.
+    pinged: Option<Instant>,
+    /// How long the last few took to be answered, in milliseconds.
+    trips: std::collections::VecDeque<u32>,
     request: u32,
     /// The player's own address on the television, once it runs.
     transport: Option<String>,
@@ -464,6 +482,8 @@ impl Driver {
         if self.loading.is_some_and(|since| since.elapsed() > LOAD_WAIT) {
             return Err(End::Failed("the television said nothing about the film it was handed".into()));
         }
+        // While it opens its player a television answers late: that says nothing of how far away it is.
+        self.pinged = self.transport.is_some().then(Instant::now);
         self.say(RECEIVER, NS_HEARTBEAT, json!({ "type": "PING" })).await
     }
 
@@ -552,6 +572,16 @@ impl Driver {
         let kind = v["type"].as_str().unwrap_or("");
         match (m.namespace.as_str(), kind) {
             (NS_HEARTBEAT, "PING") => self.say(&m.source, NS_HEARTBEAT, json!({ "type": "PONG" })).await,
+            (NS_HEARTBEAT, "PONG") => {
+                if let Some(sent) = self.pinged.take() {
+                    if self.trips.len() == 3 {
+                        self.trips.pop_front();
+                    }
+                    self.trips.push_back(sent.elapsed().as_millis().clamp(1, u32::MAX as u128) as u32);
+                    self.trip.store(self.trips.iter().copied().min().unwrap_or(0), Ordering::Relaxed);
+                }
+                Ok(())
+            }
             (NS_CONNECTION, "CLOSE") => {
                 // The player was closed on the television, or the television shuts the whole conversation.
                 Err(End::Stopped(Some("playing was stopped on the television".into())))

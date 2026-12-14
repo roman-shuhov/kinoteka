@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 /// The televisions, each with what it plays from here, if anything.
 pub async fn list(State(app): State<AppState>) -> Json<Value> {
-    let playing = app.cast.status();
+    let playing = app.cast.status(&app.hls);
     let tvs: Vec<Value> = app
         .cast
         .tvs(&app.db)
@@ -37,13 +37,22 @@ pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>
     }
     let answer = cast::play(&app, req, by).await?;
     if let Some(device) = &who.device {
-        let _ = blocking(|| -> Result<()> {
-            let c = app.db.get()?;
-            let item: Option<i64> = c.query_row("SELECT item_id FROM files WHERE id=?1", [file], |r| r.get(0)).ok();
-            crate::devices::log(&c, device.id, "television", item, Some(file), &who.seen)
-        });
+        note_television(&app, device.id, file, &who);
     }
     Ok(Json(answer))
+}
+
+/// Writes down that a device played a film on a television, for the owner's list. The same film handed over again
+/// within minutes from the same side, for other sound, subtitles or quality, is no new film.
+fn note_television(app: &AppState, device: i64, file: i64, who: &Who) {
+    let _ = blocking(|| -> Result<()> {
+        let c = app.db.get()?;
+        let item: Option<i64> = c.query_row("SELECT item_id FROM files WHERE id=?1", [file], |r| r.get(0)).ok();
+        if item.is_some_and(|item| crate::devices::started_lately(&c, device, item, "television", &who.seen)) {
+            return Ok(());
+        }
+        crate::devices::log(&c, device, "television", item, Some(file), &who.seen)
+    });
 }
 
 #[derive(Deserialize)]
@@ -74,11 +83,7 @@ pub async fn away_start(
         return Err(AppError::Forbidden("apps show films and videos; photos stay on the web client at home".into()));
     }
     let answer = cast::away_start(&app, device.id, req).await?;
-    let _ = blocking(|| -> Result<()> {
-        let c = app.db.get()?;
-        let item: Option<i64> = c.query_row("SELECT item_id FROM files WHERE id=?1", [file], |r| r.get(0)).ok();
-        crate::devices::log(&c, device.id, "television", item, Some(file), &who.seen)
-    });
+    note_television(&app, device.id, file, &who);
     Ok(Json(answer))
 }
 
@@ -100,7 +105,7 @@ pub async fn away_end(State(app): State<AppState>, Extension(who): Extension<Who
 }
 
 pub async fn control(State(app): State<AppState>, Json(c): Json<Control>) -> Result<Json<Value>> {
-    Ok(Json(app.cast.control(&c.tv, &c.action, c.position)?))
+    Ok(Json(app.cast.control(&app.hls, &c.tv, &c.action, c.position)?))
 }
 
 #[derive(Deserialize)]
@@ -133,6 +138,7 @@ pub async fn media(
     Path((key, name)): Path<(String, String)>,
     req: Request,
 ) -> Result<Response> {
+    let asked = std::time::Instant::now();
     let handed = app.cast.handed(&key).filter(|h| h.device.is_none() || h.device == who.device.as_ref().map(|d| d.id));
     if let Some(h) = &handed {
         // Whatever it asks for first, the television reaches this server.
@@ -147,6 +153,11 @@ pub async fn media(
     let handed = handed.ok_or_else(|| AppError::not_found("this address is no longer in use"))?;
     let file = || -> Result<crate::model::FileRow> {
         blocking(|| crate::model::get_file(&*app.db.get()?, handed.file)?.ok_or_else(|| AppError::not_found("file not found")))
+    };
+    // The film itself is counted as it goes out: its segments, or the parts of the file; not the few words around it.
+    let film = match &handed.session {
+        None => name == "film",
+        Some(_) => name.ends_with(".ts"),
     };
     let res = match (name.as_str(), &handed.session) {
         ("film", None) => {
@@ -165,6 +176,12 @@ pub async fn media(
         }
         (_, Some(sid)) => play::hls_answer(&app, sid, &name).await?,
         _ => return Err(AppError::not_found("no such file here")),
+    };
+    let res = if film {
+        handed.flow.asked(asked.elapsed());
+        crate::flow::counted(res, &handed.flow)
+    } else {
+        res
     };
     Ok(open_to_all(res))
 }
