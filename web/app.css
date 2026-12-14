@@ -650,9 +650,16 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .settings .reach .with-button { display: flex; gap: .5rem; align-items: stretch; }
 .settings .reach .with-button input { flex: 1 1 auto; min-width: 0; }
 .settings .reach .with-button .btn { flex: none; }
-.settings .reach .upnp { margin: 1.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--line); display: grid; gap: .55rem; justify-items: start; }
-.settings .reach .upnp h4 { font-size: 1rem; font-weight: 600; margin: 0; }
+.settings .reach .upnp { margin: 1.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.settings .reach .upnp-body { display: grid; gap: .55rem; justify-items: start; margin-top: .7rem; }
+.settings .reach .upnp summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: .5rem; }
+.settings .reach .upnp summary::-webkit-details-marker { display: none; }
+.settings .reach .upnp summary::after { content: ""; width: .5rem; height: .5rem; border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3);
+  transform: rotate(-45deg); margin-left: .3rem; transition: transform .15s; }
+.settings .reach .upnp[open] summary::after { transform: rotate(45deg); }
+.settings .reach .upnp summary .status b { font-weight: 600; color: var(--ink); }
 .settings .reach .upnp .hint { margin: 0; }
+.status.off .dot { background: var(--alarm); }
 .settings .reach .switch.sub { margin-left: 1.8rem; }
 .settings .reach .switch.off { opacity: .5; }
 .settings .reach form { margin-top: .9rem; }

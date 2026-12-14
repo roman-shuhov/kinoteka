@@ -1774,6 +1774,15 @@ def main():
         check("asked for, the router is asked, and says why when it does not answer", asking.get("choice") == "ask" and (asking.get("error") or asking.get("public")),
               str(asking))
         call("PUT", "/settings", {"outside.router": "off", "outside.address": ""}, headers=home)
+        upnp = {}
+        for _ in range(60):
+            upnp = reach().get("upnp", {})
+            if upnp.get("state") in ("on", "off", "unknown") and not upnp.get("checking"):
+                break
+            time.sleep(0.25)
+        check("whether the router has UPnP is looked at for the settings, without asking anything of the internet",
+              upnp.get("state") in ("on", "off", "unknown") and upnp.get("checked_at") and not any(p.startswith("/ip") for p in StandIn.seen[-20:] if p not in asked_ip),
+              str(upnp))
 
         print("Deleting a title from disk (second server)")
         doomed = os.path.join(tmp, "doomed")

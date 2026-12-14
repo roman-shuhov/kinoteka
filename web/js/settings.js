@@ -271,9 +271,13 @@ function accessSection(ctx, a, users, devices) {
       h('p', { class: 'hint', style: { marginTop: '.6rem' } }, t('These are start-up options (--home-nets, --trusted-proxies) and cannot be changed from the browser.'))));
 }
 
+/** Whether the owner opened or closed the UPnP part of the page by hand; null: as the router's answer has it. */
+let upnpOpen = null;
+
 /**
  * How apps reach home from outside: first the address they are given (typed, or looked up once at a press) and the
- * port; then, for a router with UPnP, asking the router for the address, and to forward the port too.
+ * port; then, for a router with UPnP, asking the router for the address, and to forward the port too. Whether the
+ * router seems to have UPnP is looked at for the page: where it seems not to, that part stays folded.
  */
 function reachSection(ctx, r, listening) {
   // Saved, then shown again at once: while the router is asked, the page looks again by itself.
@@ -319,14 +323,31 @@ function reachSection(ctx, r, listening) {
     r.addresses && r.addresses.length
       ? h('p', { class: 'status on' }, h('span', { class: 'dot' }), t`Apps are told: ${r.addresses.map((a) => `${a}:${r.port}`).join(', ')}.`)
       : h('p', { class: 'status busy' }, h('span', { class: 'dot' }), t('Apps are not told any address yet: type it, or press Look up.')),
-    h('div', { class: 'upnp' },
-      h('h4', {}, t('If your router has UPnP')),
+    upnpPart(ctx, r, asked, askBox, mapBox, said, router),
+    h('p', { class: 'hint' }, t('The connection is encrypted with the server’s own certificate; apps trust exactly that one. Its fingerprint begins'), ' ',
+      h('code', {}, r.certificate.slice(0, 16).replace(/(.{4})/g, '$1 ').trim()), '.'));
+}
+
+/** The router's UPnP: whether it seems to have it, and asking it for the address and to forward the port. */
+function upnpPart(ctx, r, asked, askBox, mapBox, said, router) {
+  const upnp = r.upnp || {};
+  const state = upnp.state || 'checking';
+  if (state === 'checking' || upnp.checking) ctx.later(() => ctx.refresh(), 2500);
+  const [dot, title] = {
+    on: ['on', t('Your router has UPnP')],
+    off: ['off', t('UPnP looks turned off on your router')],
+    unknown: ['', t('Could not tell whether your router has UPnP')],
+    checking: ['busy', t('Looking whether your router has UPnP…')],
+  }[state] || ['', t('Could not tell whether your router has UPnP')];
+  const details = h('details', { class: 'upnp', open: upnpOpen ?? (state === 'on' || asked) },
+    h('summary', { onclick: () => { upnpOpen = !details.open; } },
+      h('span', { class: `status ${dot}` }, h('span', { class: 'dot' }), h('b', {}, title))),
+    h('div', { class: 'upnp-body' },
       h('p', { class: 'hint' }, t('UPnP lets devices on your home network ask the router for things themselves, such as its address on the internet or an open port, so nothing has to be set up by hand.')),
       h('label', { class: 'switch' }, askBox, t('Ask the router for the address, and keep it up to date')),
       h('label', { class: `switch sub${asked ? '' : ' off'}` }, mapBox, t('Ask it to forward the port to this server as well')),
-      said ? h('p', { class: `hint ${router.error ? 'warn' : ''}` }, said) : null),
-    h('p', { class: 'hint' }, t('The connection is encrypted with the server’s own certificate; apps trust exactly that one. Its fingerprint begins'), ' ',
-      h('code', {}, r.certificate.slice(0, 16).replace(/(.{4})/g, '$1 ').trim()), '.'));
+      said ? h('p', { class: `hint ${router.error ? 'warn' : ''}` }, said) : null));
+  return details;
 }
 
 /** For whoever is signed in: their password and their devices. */

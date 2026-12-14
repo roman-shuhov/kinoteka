@@ -893,9 +893,12 @@ export default {
     'Адрес вашего дома в интернете или имя, которое следует за ним (динамический DNS). «Узнать» находит адрес один раз; провайдеры иногда меняют его, так что узнайте заново, если приложения перестанут достучаться до дома.',
   'The port your router forwards to this server ({0}).': 'Порт, который роутер перенаправляет на этот сервер ({0}).',
   'Apps are not told any address yet: type it, or press Look up.': 'Приложениям пока не сообщён адрес: введите его или нажмите «Узнать».',
-  'If your router has UPnP': 'Если на роутере есть UPnP',
   'UPnP lets devices on your home network ask the router for things themselves, such as its address on the internet or an open port, so nothing has to be set up by hand.':
     'UPnP позволяет устройствам домашней сети самим просить роутер о нужном — например, сообщить его адрес в интернете или открыть порт, — чтобы ничего не настраивать вручную.',
   'Ask the router for the address, and keep it up to date': 'Спрашивать адрес у роутера и следить, чтобы он был актуален',
   'Ask it to forward the port to this server as well': 'Просить его также перенаправить порт на этот сервер',
+  'Your router has UPnP': 'На роутере есть UPnP',
+  'UPnP looks turned off on your router': 'Похоже, UPnP на роутере выключен',
+  'Could not tell whether your router has UPnP': 'Не удалось понять, есть ли на роутере UPnP',
+  'Looking whether your router has UPnP…': 'Проверяем, есть ли на роутере UPnP…',
 };

@@ -43,7 +43,23 @@ pub struct Outside {
     found: Mutex<Found>,
     /// One look at a time.
     busy: tokio::sync::Mutex<()>,
+    /// Whether the router seems to have UPnP: looked at when the owner opens the settings, not more than every few
+    /// minutes.
+    upnp: Mutex<Upnp>,
 }
+
+/// What a look at the router found about UPnP.
+#[derive(Clone, Debug, Default)]
+struct Upnp {
+    /// `on`, `off`, or `unknown` (no gateway to ask); `None` before the first look.
+    state: Option<&'static str>,
+    checked_at: Option<i64>,
+    busy: bool,
+}
+
+/// How long one look at the router for UPnP stands.
+const UPNP_STALE: i64 = 5 * 60;
+const SSDP: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 1900);
 
 /// What the owner chose about the router.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +133,59 @@ impl Outside {
         if let Some(e) = &found.error {
             tracing::debug!("outside address: {e}");
         }
+        // What the router said is also what the settings show about its UPnP.
+        if choice != Router::Off && gateway.is_some() && !app.cfg.bind.ip().is_loopback() {
+            let state = if found.public.is_some() || found.error.as_deref().is_some_and(|e| e.contains("not reachable from outside")) {
+                "on"
+            } else {
+                "off"
+            };
+            let mut upnp = self.upnp.lock().unwrap();
+            upnp.state = Some(state);
+            upnp.checked_at = Some(now());
+        }
         *self.found.lock().unwrap() = found;
+    }
+
+    /// Whether the router seems to have UPnP, for the owner's settings: looked at again in the background when the
+    /// last look is a few minutes old. Only a question on the home network, never the internet.
+    pub fn upnp(&self, app: &AppState) -> Value {
+        let (out, start) = {
+            let mut u = self.upnp.lock().unwrap();
+            let stale = u.checked_at.is_none_or(|at| now() - at >= UPNP_STALE);
+            let start = stale && !u.busy;
+            if start {
+                u.busy = true;
+            }
+            (
+                json!({ "state": if u.busy && u.state.is_none() { Some("checking") } else { u.state }, "checking": u.busy, "checked_at": u.checked_at }),
+                start,
+            )
+        };
+        if start {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let gateway = app.access.local().gateways.iter().find_map(|g| match g {
+                    IpAddr::V4(v4) => Some(*v4),
+                    IpAddr::V6(_) => None,
+                });
+                let state = match gateway {
+                    None => "unknown",
+                    Some(gateway) => {
+                        if has_upnp(gateway, SocketAddr::from((gateway, NAT_PMP_PORT)), SocketAddr::from(SSDP)).await {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    }
+                };
+                let mut u = app.outside.upnp.lock().unwrap();
+                u.state = Some(state);
+                u.checked_at = Some(now());
+                u.busy = false;
+            });
+        }
+        out
     }
 
     /// What an app needs to reach the server from outside. `None` while outside access is off.
@@ -154,6 +222,7 @@ impl Outside {
             "error": found.error,
             "checked_at": found.checked_at,
         });
+        out["upnp"] = self.upnp(app);
         out
     }
 }
@@ -203,6 +272,50 @@ fn reachable(ip: Ipv4Addr) -> bool {
         || is_shared(ip)
         || ip.is_broadcast()
         || ip.is_multicast())
+}
+
+/// Whether the router answers as one with UPnP does: to a NAT-PMP question for its address, or to a search for an
+/// internet gateway (SSDP, sent to everyone on the network and to the router itself). Nothing is changed on it.
+async fn has_upnp(gateway: Ipv4Addr, nat_pmp: SocketAddr, ssdp: SocketAddr) -> bool {
+    if ask(nat_pmp, &[0, 0], 12).await.is_ok() {
+        return true;
+    }
+    gateway_answers_search(gateway, ssdp).await
+}
+
+/// Searches for an internet gateway with SSDP, the way UPnP devices find one, and waits a moment for the router's
+/// answer.
+async fn gateway_answers_search(gateway: Ipv4Addr, ssdp: SocketAddr) -> bool {
+    let Ok(socket) = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).await else { return false };
+    let _ = socket.set_multicast_ttl_v4(2);
+    let search = format!(
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: {}\r\n\r\n",
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:1"
+    );
+    let _ = socket.send_to(search.as_bytes(), ssdp).await;
+    if ssdp.ip() != IpAddr::V4(gateway) {
+        let _ = socket.send_to(search.as_bytes(), SocketAddr::from((gateway, ssdp.port()))).await;
+    }
+    let mut buf = [0u8; 2048];
+    let until = tokio::time::Instant::now() + Duration::from_millis(1800);
+    loop {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        match tokio::time::timeout(left, socket.recv_from(&mut buf)).await {
+            Ok(Ok((n, from))) if from.ip() == IpAddr::V4(gateway) && is_gateway_answer(&buf[..n]) => return true,
+            Ok(Ok(_)) => continue,
+            _ => return false,
+        }
+    }
+}
+
+/// Whether an SSDP answer comes from an internet gateway: what a router with UPnP sends back.
+fn is_gateway_answer(answer: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(answer).to_ascii_lowercase();
+    text.starts_with("http/1.1 200")
+        && (text.contains("internetgatewaydevice") || text.contains("wanipconnection") || text.contains("wanpppconnection"))
 }
 
 /// The router's public address.
@@ -332,6 +445,30 @@ mod tests {
         assert!(public_address(at).await.unwrap_err().contains("not reachable from outside"));
         let at = router([192, 168, 0, 10]);
         assert!(public_address(at).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn upnp_is_told_by_an_answer_to_either_question() {
+        let local = Ipv4Addr::LOCALHOST;
+        // A router answering NAT-PMP has UPnP; one answering nothing, or only the search with something else, has not.
+        assert!(has_upnp(local, router([203, 0, 113, 9]), "127.0.0.1:9".parse().unwrap()).await);
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let nothing = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(!gateway_answers_search(local, nothing.local_addr().unwrap()).await);
+        // A router answering the search for a gateway has it too.
+        let ssdp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = ssdp.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            if let Ok((_, from)) = ssdp.recv_from(&mut buf) {
+                let answer = "HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\nLOCATION: http://127.0.0.1:5000/rootDesc.xml\r\n\r\n";
+                ssdp.send_to(answer.as_bytes(), from).unwrap();
+            }
+        });
+        assert!(has_upnp(local, quiet.local_addr().unwrap(), at).await);
+        assert!(is_gateway_answer(b"HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:service:WANIPConnection:2\r\n\r\n"));
+        assert!(!is_gateway_answer(b"HTTP/1.1 200 OK\r\nST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n"));
+        assert!(!is_gateway_answer(b"NOTIFY * HTTP/1.1\r\nNT: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"));
     }
 
     #[tokio::test]
