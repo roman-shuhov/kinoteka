@@ -21,8 +21,13 @@ pub const IN_ITS_LANGUAGE: &str = in_its_language!();
 
 const BEST_IMAGE: &str = concat!("ORDER BY m.selected DESC, m.prio, ", in_its_language!(), ", m.ord, m.id LIMIT 1");
 
-/// Column list for item summaries; pair with [`ITEM_FROM`].
+/// Column list for item summaries; pair with [`ITEM_FROM`]. A series counts the films of each film's own library.
 pub fn item_cols() -> String {
+    item_cols_in(SeriesScope::Library)
+}
+
+/// Column list for item summaries, a series counting its films where `scope` says.
+pub fn item_cols_in(scope: SeriesScope) -> String {
     let img = |owner: &str, kind: &str, alias: &str| {
         format!("(SELECT m.id FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE}) AS {alias}")
     };
@@ -51,7 +56,7 @@ pub fn item_cols() -> String {
         img("i.id", "logo", "logo"),
         img("i.root_id", "poster", "root_poster"),
         img("i.root_id", "backdrop", "root_backdrop"),
-        series_films = series_films(),
+        series_films = series_films_in(scope),
     )
 }
 
@@ -117,19 +122,40 @@ pub fn copies_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<i64>> {
     rows.collect()
 }
 
-/// The films of the series `sc` that stand in the same library as film `i`, each film once.
-fn series_films() -> String {
-    format!(
-        "collection_items x JOIN items xi ON xi.id=x.item_id
-         WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND xi.hidden=0 AND {}",
-        not_a_copy_in_library("xi")
-    )
+/// Where the films of a series are counted: in the library of the film that stands for it (a library's own list), or
+/// in every library (a list across them, where a series may stand in two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeriesScope {
+    Library,
+    All,
+}
+
+/// The films of the series `sc` that stand in the same library as film `i` (or in any, as `scope` says), each film
+/// once.
+fn series_films_in(scope: SeriesScope) -> String {
+    match scope {
+        SeriesScope::Library => format!(
+            "collection_items x JOIN items xi ON xi.id=x.item_id
+             WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND xi.hidden=0 AND {}",
+            not_a_copy_in_library("xi")
+        ),
+        SeriesScope::All => format!(
+            "collection_items x JOIN items xi ON xi.id=x.item_id
+             WHERE x.collection_id=sc.id AND xi.kind='movie' AND xi.hidden=0 AND {}",
+            not_a_copy("xi")
+        ),
+    }
 }
 
 /// True for every film that is no part of a series, and for the first film
 /// of each series: a list filtered by this shows a series once.
 pub fn one_per_series() -> String {
-    let series_films = series_films();
+    one_per_series_in(SeriesScope::Library)
+}
+
+/// The same, the films of a series counted where `scope` says.
+pub fn one_per_series_in(scope: SeriesScope) -> String {
+    let series_films = series_films_in(scope);
     format!(
         "(sc.id IS NULL OR (SELECT COUNT(*) FROM {series_films}) < 2
           OR i.id=(SELECT xi.id FROM {series_films} ORDER BY x.ord, xi.year IS NULL, xi.year, xi.sort_title, xi.id LIMIT 1))"
@@ -140,7 +166,11 @@ pub fn one_per_series() -> String {
 /// film, when it was added. A series comes forward among the recently added
 /// when a new part of it arrives.
 pub fn newest_in_series() -> String {
-    format!("COALESCE((SELECT MAX(xi.added_at) FROM {}), i.added_at)", series_films())
+    newest_in_series_in(SeriesScope::Library)
+}
+
+pub fn newest_in_series_in(scope: SeriesScope) -> String {
+    format!("COALESCE((SELECT MAX(xi.added_at) FROM {}), i.added_at)", series_films_in(scope))
 }
 
 /// A series of films, as the card of its first film carries it.
@@ -392,7 +422,7 @@ fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
         || q.q.as_deref().is_some_and(|t| !t.trim().is_empty());
     let grouped = q.group.as_deref() == Some("series") && !narrowed;
     if grouped {
-        wh.push(one_per_series());
+        wh.push(one_per_series_in(series_scope(q)));
     }
     let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
     (where_sql, args, grouped)
@@ -412,12 +442,22 @@ pub fn matching_ids(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<Vec<i6
     rows.collect()
 }
 
+/// A library's list counts a series in that library; a list across the libraries counts it in all of them, so that a
+/// series with films in two shows once there.
+fn series_scope(q: &ItemQuery) -> SeriesScope {
+    if q.library.is_some() {
+        SeriesScope::Library
+    } else {
+        SeriesScope::All
+    }
+}
+
 pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPage> {
     let (where_sql, args, grouped) = item_filter(q);
     let desc = q.order.as_deref() == Some("desc");
     let dir = if desc { "DESC" } else { "ASC" };
     let order = match q.sort.as_deref().unwrap_or("title") {
-        "added" if grouped => format!("{} {dir}, i.id {dir}", newest_in_series()),
+        "added" if grouped => format!("{} {dir}, i.id {dir}", newest_in_series_in(series_scope(q))),
         "added" => format!("i.added_at {dir}, i.id {dir}"),
         "year" => format!("i.year IS NULL, i.year {dir}, i.sort_title"),
         "rating" => format!("i.rating IS NULL, i.rating {dir}, i.sort_title"),
@@ -431,7 +471,7 @@ pub fn query_items(conn: &Connection, q: &ItemQuery) -> rusqlite::Result<ItemPag
     let limit = q.limit.unwrap_or(60).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
     let total: i64 = conn.query_row(&format!("SELECT COUNT(*) {ITEM_FROM} {where_sql}"), params_from_iter(args.iter()), |r| r.get(0))?;
-    let sql = format!("SELECT {} {ITEM_FROM} {where_sql} ORDER BY {order} LIMIT {limit} OFFSET {offset}", item_cols());
+    let sql = format!("SELECT {} {ITEM_FROM} {where_sql} ORDER BY {order} LIMIT {limit} OFFSET {offset}", item_cols_in(series_scope(q)));
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt.query_map(params_from_iter(args.iter()), summary_from_row)?.collect::<rusqlite::Result<_>>()?;
     Ok(ItemPage { items, total, offset, limit, grouped })
@@ -731,6 +771,33 @@ mod tests {
     fn titles(c: &Connection, text: &str) -> Vec<String> {
         let q = ItemQuery { kind: Some("movie".into()), q: Some(text.into()), ..Default::default() };
         query_items(c, &q).unwrap().items.into_iter().map(|i| i.title).collect()
+    }
+
+    #[test]
+    fn a_series_with_films_in_two_libraries_is_one_card_on_a_list_across_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        c.execute(
+            "INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Фильмы', 'movies', 0), (2, 'Мультфильмы', 'movies', 0)",
+            [],
+        )
+        .unwrap();
+        let first = film(&c, "Головоломка", 2015, "");
+        let second = film(&c, "Головоломка 2", 2024, "");
+        let alone = film(&c, "Солярис", 1972, "");
+        c.execute("UPDATE items SET library_id=2 WHERE id=?1", [second]).unwrap();
+        c.execute("INSERT INTO collections(id, name, auto, created_at, kind) VALUES(1, 'Головоломка', 1, 0, 'series')", []).unwrap();
+        for (n, id) in [first, second].iter().enumerate() {
+            c.execute("INSERT INTO collection_items(collection_id, item_id, source, ord) VALUES(1, ?1, 'tmdb', ?2)", params![id, n as i64])
+                .unwrap();
+        }
+        let list = |library: Option<i64>| {
+            let q = ItemQuery { kind: Some("movie".into()), library, group: Some("series".into()), ..Default::default() };
+            query_items(&c, &q).unwrap().items.into_iter().map(|i| (i.title, i.series.map(|s| s.count))).collect::<Vec<_>>()
+        };
+        assert_eq!(list(None), vec![("Головоломка".to_string(), Some(2)), ("Солярис".to_string(), None)], "{alone}");
+        assert_eq!(list(Some(2)), vec![("Головоломка 2".to_string(), None)], "a library alone has one film of it");
     }
 
     #[test]

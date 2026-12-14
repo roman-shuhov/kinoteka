@@ -8,7 +8,7 @@ import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.
 import { contactSheet, shot, groupByDay } from './photos.js';
 import { moreActions, editCollection, newCollection, deleteCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 import { t, tn, tServer } from './i18n.js';
-import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS } from './browse.js';
+import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS, startPage } from './browse.js';
 import { findTelevisions } from './castbar.js';
 import { ABOUT_SOMEONE, subjectFacts, overviewText, aboutSection, photosSection, videosSection, fetchSubjectButton, downloadsLine,
   subjectCard, addCard, addHeadButton, lookAgainButton } from './subject.js';
@@ -194,6 +194,7 @@ export async function homeView(ctx) {
       h('a', { class: 'btn primary', href: '#/settings' }, t('Add a library')));
   }
   const kinds = [data.libraries.some((l) => l.kind === 'movies') && 'movie', data.libraries.some((l) => l.kind === 'shows') && 'show'].filter(Boolean);
+  const start = startPage(data.libraries);
   const page = h('div', { class: 'page home' });
   const banner = scanBanner(data.libraries);
   if (banner) {
@@ -210,7 +211,8 @@ export async function homeView(ctx) {
     return page;
   }
 
-  const wanted = q.get('kind') || prefs.get('kind', '');
+  // The start page is every film (or every show, where there are no films); a search may list the other kind.
+  const wanted = text ? q.get('kind') || start.kind : start.kind;
   const state = {
     kind: kinds.includes(wanted) ? wanted : kinds[0],
     sort: SORT_KEYS.includes(q.get('sort')) ? q.get('sort') : prefs.get('sort', 'title'),
@@ -233,7 +235,9 @@ export async function homeView(ctx) {
   const resume = worthResuming(data.resume);
   if (resume.length && !text) page.append(resumeStrip(resume, playCard));
   const genres = (await api.get(`/genres${api.query({ kind: state.kind })}`)).genres;
-  page.append(filterBar(state, change, { kinds, genres, onLucky: (button) => lucky(params, ctx.refresh, button) }));
+  const count = h('span', { class: 'count' });
+  if (!text) page.append(h('div', { class: 'page-head' }, h('h1', {}, start.label, count)));
+  page.append(filterBar(state, change, { kinds: text ? kinds : [], genres, onLucky: (button) => lucky(params, ctx.refresh, button) }));
 
   const head = h('span', {});
   const keep = who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', onclick: async () => {
@@ -245,16 +249,18 @@ export async function homeView(ctx) {
   const onFetch = fetchAtOneClick(ctx, fetchInfo);
   let offset = 0;
   const load = async () => {
-    const res = await api.get(`/items${api.query({ ...params, sort: state.sort, order: state.order, limit: 60, offset })}`);
+    // A series of films is one card, the way it is in a library; a search or a filter lists the films themselves.
+    const res = await api.get(`/items${api.query({ ...params, sort: state.sort, order: state.order, limit: 60, offset, group: state.kind === 'movie' ? 'series' : '' })}`);
     if (!offset) {
       head.textContent = t('Found: {0}', res.total);
+      count.textContent = String(res.total);
       if (!res.total) {
         grid.replaceWith(h('p', { class: 'lede' }, text ? t('Nothing matches “{0}”.', text)
           : state.genre || state.unwatched ? t('Nothing matches these filters.')
             : state.kind === 'movie' ? t('No films yet.') : t('No shows yet.')));
       }
     }
-    grid.append(...res.items.map((it) => posterCard(it, { onFetch })));
+    grid.append(...res.items.map((it) => posterCard(it, { series: res.grouped, onFetch })));
     offset += res.items.length;
     return offset < res.total;
   };
@@ -715,15 +721,35 @@ export async function collectionsView(ctx) {
       } }, icon('plus'), t('New collection')) : null));
   const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['actor', t('Actors'), 'user'],
     ['custom', t('Yours'), 'stack']];
+  // A group folds at its name, and stays folded in this browser: folded ones gather at the top, out of the way.
+  const folded = new Set(prefs.get('collections.folded', '').split(',').filter(Boolean));
+  const stack = h('div', { class: 'folded-stack' });
+  const shelves = [];
+  const place = () => {
+    stack.replaceChildren(...shelves.filter((s) => folded.has(s.dataset.kind)));
+    stack.hidden = !stack.children.length;
+    page.append(stack, ...shelves.filter((s) => !folded.has(s.dataset.kind)));
+  };
   for (const [kind, label, glyph] of groups) {
     const list = collections.filter((c) => (c.kind || 'series') === kind);
     // Whoever may manage adds a studio, director or actor of their own choosing: the greyed card at the end does.
     const adds = who.can_manage && ABOUT_SOMEONE.includes(kind);
     if (!list.length && !adds) continue;
-    page.append(h('section', { class: 'shelf' },
-      h('h2', {}, icon(glyph), label, h('span', { class: 'count' }, String(list.length)), adds ? addHeadButton(kind, ctx.refresh) : null),
-      h('div', { class: 'grid' }, list.map(collectionCard), adds ? addCard(kind, ctx.refresh) : null)));
+    const fold = h('button', { class: 'fold', type: 'button', 'aria-expanded': String(!folded.has(kind)), onclick: () => {
+      if (folded.has(kind)) folded.delete(kind);
+      else folded.add(kind);
+      prefs.set('collections.folded', [...folded].join(','));
+      fold.setAttribute('aria-expanded', String(!folded.has(kind)));
+      shelf.classList.toggle('folded', folded.has(kind));
+      place();
+      fold.focus();
+    } }, icon('chevron'), icon(glyph), label, h('span', { class: 'count' }, String(list.length)));
+    const shelf = h('section', { class: `shelf${folded.has(kind) ? ' folded' : ''}`, 'data-kind': kind },
+      h('h2', {}, fold, adds ? addHeadButton(kind, ctx.refresh) : null),
+      h('div', { class: 'grid' }, list.map(collectionCard), adds ? addCard(kind, ctx.refresh) : null));
+    shelves.push(shelf);
   }
+  place();
   if (!collections.length) {
     page.append(h('p', { class: 'lede' }, who.can_manage
       ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, an actor’s, or your own picks and searches. Series, studios, directors and actors appear by themselves once their films are fetched.')

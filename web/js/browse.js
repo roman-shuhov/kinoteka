@@ -8,6 +8,23 @@ import { stopMusic } from './music.js';
 import { t } from './i18n.js';
 
 export const SORT_KEYS = ['title', 'year', 'rating', 'added'];
+
+/**
+ * What the start page shows: every film when there are films, else every show, else each library as a row. `only`
+ * is the library it stands for when there is one library of that kind: that library needs no tab of its own.
+ */
+export function startPage(libraries) {
+  const of = (kind) => libraries.filter((l) => l.kind === kind);
+  const kind = of('movies').length ? 'movies' : of('shows').length ? 'shows' : null;
+  const several = kind && of(kind).length > 1;
+  return {
+    kind: kind === 'movies' ? 'movie' : kind === 'shows' ? 'show' : null,
+    // Beside the tabs of several libraries of films, the start page says it has them all.
+    label: kind === 'movies' ? (several ? t('All movies') : t('Movies')) : kind === 'shows' ? (several ? t('All shows') : t('Shows')) : t('Home'),
+    only: kind && !several ? of(kind)[0] : null,
+  };
+}
+
 /** Titles from A, everything else newest or best first. */
 export const defaultOrder = (sort) => (sort === 'title' ? 'asc' : 'desc');
 

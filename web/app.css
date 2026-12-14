@@ -579,6 +579,20 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .shelf > h2 svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: var(--brass); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .shelf > h2 .count { color: var(--ink-3); font-size: 1rem; font-weight: 400; }
 .shelf + .shelf { margin-top: 2.4rem; }
+/* A group folds at its name; folded ones gather at the top as a stack of their names. */
+.shelf > h2 .fold { display: inline-flex; align-items: center; gap: .55rem; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer;
+  border-radius: 8px; }
+.shelf > h2 .fold:focus-visible { outline: 3px solid var(--brass); outline-offset: 4px; }
+.shelf > h2 .fold > svg:first-child { width: 1.05rem; height: 1.05rem; stroke: var(--ink-3); transition: transform .15s; }
+.shelf.folded > h2 .fold > svg:first-child { transform: rotate(-90deg); }
+.shelf.folded > .grid, .shelf.folded > h2 .add-head { display: none; }
+.folded-stack { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 2rem; }
+.folded-stack .shelf { margin: 0; }
+.folded-stack .shelf > h2 { margin: 0; font-size: 1rem; }
+.folded-stack .shelf > h2 .fold { padding: .4rem .8rem .4rem .6rem; border: 1px solid var(--line); background: var(--raise); }
+.folded-stack .shelf > h2 .fold svg { width: 1rem; height: 1rem; }
+.folded-stack .shelf > h2 .count { font-size: .875rem; }
+@media (prefers-reduced-motion: reduce) { .shelf > h2 .fold > svg:first-child { transition: none; } }
 
 /* "Continue watching": one line, opened by a press. */
 .resume-strip { margin-bottom: 1.1rem; }

@@ -929,4 +929,6 @@ export default {
   'Deleted “{0}”': '«{0}» удалена',
   Delete: 'Удалить',
   'Leave it out of every list, row and search': 'Убрать из всех списков, подборок и поиска',
+  'All movies': 'Все фильмы',
+  'All shows': 'Все сериалы',
 };
