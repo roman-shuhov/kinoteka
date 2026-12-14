@@ -71,14 +71,14 @@ An app pairs once, on the home network, and from then on carries a token of its 
 
 | Call | What it does |
 |---|---|
-| `POST /devices` `{name, platform}` | Pairs this app. Only at home, and only for someone who may watch there. Answers `{token, device, server, outside}` once: keep the token (a `kd_…` string) and send it as `Authorization: Bearer` from then on. `platform` is `ios`, `ipados`, `tvos`, `android`, `androidtv`, `roku`… |
+| `POST /devices` `{name, platform}` | Pairs this app. Only at home, and only for someone who may watch there. Answers `{token, device, server, outside}` once: keep the token (a `kd_…` string) and send it as `Authorization: Bearer` from then on. `platform` is `ios`, `ipados`, `tvos`, `android`, `androidtv`, `roku`, `webos` (an LG television), `tizen` (a Samsung one), `tv` (any other television's browser)… |
 | `GET /devices/self` | For a paired app, each time it is home: `{device, server, outside}`, the same as at pairing without the token |
 | `GET /devices` | For admins: every paired app with `user` (the account it was paired under, or `null`), `outside`, `last_seen`, `address`, `outside_seen`, `played`, and its `recent` log; and `outside` with what the router said |
 | `PUT /devices/{id}` `{name, outside}` | Renames an app, or allows it (`outside: true`) to connect from outside |
 | `DELETE /devices/{id}` | Unpairs it; its token stops working at once |
 | `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play` or `television`), `item`, `file`, `title`, `address`, `outside` |
 
-The first app paired is allowed out by itself; every other waits for the owner. `outside`, as an app receives it:
+The first phone or tablet paired is allowed out by itself; a television, and every other app, waits for the owner. `outside`, as an app receives it:
 
 ```json
 {"enabled": true, "addresses": ["home.example.com", "203.0.113.9"], "port": 8321,

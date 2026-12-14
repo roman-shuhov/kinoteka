@@ -795,6 +795,12 @@ def main():
               and second["device"].get("name") == "Roku" and refused.get("http_error") == 403 and '"device":true' in refused.get("body", ""), str(refused)[:200])
         call("PUT", f"/devices/{second['device']['id']}", {"outside": True, "name": "Living room"}, headers=owner)
         check("once allowed, it watches from outside", "rows" in over_tls("GET", "/home", headers=roku))
+        lg = call("POST", "/devices", {"name": "", "platform": "webos"}).get("device", {})
+        samsung = call("POST", "/devices", {"name": "", "platform": "tizen"}).get("device", {})
+        check("a television that pairs is named for what it is and stays at home",
+              (lg.get("name"), lg.get("outside"), samsung.get("name"), samsung.get("outside")) == ("LG TV", False, "Samsung TV", False), f"{lg} {samsung}")
+        for tv in (lg, samsung):
+            call("DELETE", f"/devices/{tv.get('id')}", headers=owner)
         started = over_tls("POST", f"/files/{mfile['id']}/playback", {"caps": {"containers": ["mp4", "mkv"], "video": ["h264", "hevc"], "audio": ["aac"]}}, headers=roku)
         listed = call("GET", "/devices", headers=owner).get("devices", [])
         living = [d for d in listed if d["name"] == "Living room"]

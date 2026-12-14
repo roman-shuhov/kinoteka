@@ -592,7 +592,7 @@ function televisionsSection(ctx, cast) {
     h('form', { class: 'tv-add', onsubmit: add }, field(t('IP address'), address), field(t('Name (optional)'), name), h('button', { class: 'btn', type: 'submit' }, t('Add'))));
 }
 
-const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku' };
+const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku', webos: 'LG TV', tizen: 'Samsung TV', tv: 'Television' };
 
 /** Asks for a new name for a paired app or a television, and saves it. */
 async function renameDevice(ctx, d) {
@@ -667,7 +667,7 @@ function devicesSection(ctx, c, paired, outsideMode) {
       r.what === 'television' ? t`${r.title} on a television` : r.title, r.outside ? h('span', { class: 'away' }, ` · ${t('away')}`) : null));
     return h('li', { class: d.outside ? '' : 'pending' },
       h('div', { class: 'main' }, h('b', {}, d.name),
-        h('span', {}, [PLATFORMS[d.platform] || d.platform, owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
+        h('span', {}, [PLATFORMS[d.platform] ? t(PLATFORMS[d.platform]) : d.platform, owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
         recent.length ? h('details', { class: 'fine' }, h('summary', {}, tn(d.played, 'Watched {0} time', 'Watched {0} times')), h('ul', { class: 'watched' }, recent)) : null),
       h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.outside, 'aria-label': t`${d.name} may watch away from home`,
         onchange: (e) => run(null, async () => {
@@ -695,7 +695,7 @@ function devicesSection(ctx, c, paired, outsideMode) {
       ? [h('p', { class: 'hint' }, outsideMode === 'off'
           ? t('Apps pair by themselves the first time they open at home. Outside access is off, so they watch at home only.')
           : waiting ? tn(waiting, '{0} app waits for you to let it watch away from home.', '{0} apps wait for you to let them watch away from home.')
-          : t('Apps pair by themselves the first time they open at home. The first one may watch away from home at once; allow any other here.')),
+          : t('Apps pair by themselves the first time they open at home. The first phone or tablet may watch away from home at once; allow any other here.')),
         h('ul', { class: 'list devices' }, paired.map(row))]
       : h('p', { class: 'hint' }, t('No app has paired yet. An app pairs by itself the first time it opens on the home network.')));
 }

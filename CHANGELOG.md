@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Televisions say what they are.** A paired LG television is listed as an LG TV, a Samsung one as a Samsung TV and any other television's browser as a Television (`platform` `webos`, `tizen`, `tv`).
 - **Televisions without the app (DLNA).** Switched on in Settings, the server is a UPnP media server on the home network: smart TVs, consoles and players such as VLC or Kodi find it and play its films and shows, each library a folder, with the collections and the newest titles; never the photos or a hidden title. A film goes as it is with byte ranges; one most televisions cannot play is offered first converted to H.264 and AAC in MPEG-TS, jumping by time. A television on another part of the network is told by address. Every television is listed with what it played, and it never comes in from outside or while everyone at home must sign in.
 - **Paired apps may ask for the server's TMDB key** (`GET /calendar/key`), for their own release calendar where they cannot reach the server. A browser is never given it.
 - **Two supported ways to run it, each with an installer.** `sudo kinoteka install` sets the server up as a systemd service: a user of its own, the program in `/opt/kinoteka`, a hardened unit, a settings file in `/etc/kinoteka`, started now and at boot (`--dry-run` shows it all first; `kinoteka uninstall` removes it and keeps your data). `scripts/install.sh container` asks for your media folders, writes them into a Compose override, builds and starts the container. `scripts/install.sh` alone asks which of the two.
@@ -77,6 +78,7 @@
 
 ### Changed
 
+- **The first phone or tablet paired is the one allowed out by itself.** A television paired before it no longer uses that up: it stays at home unless the owner allows it out.
 - The Docker image no longer has a fixed user. It starts as root and drops to the owner of `/data` (or `KINOTEKA_RUN_AS`), so `mkdir data` and matching user ids are no longer needed. Start it with `--user` to choose the user yourself, as before.
 - The Compose file no longer lists placeholder media folders; add yours, or let `scripts/install.sh container` write them.
 - `--data` no longer defaults to `./data`. An existing `./data` folder is still found and used when the server is started in the same place.

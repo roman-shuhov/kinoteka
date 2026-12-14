@@ -65,10 +65,17 @@ fn clean_name(name: &str, platform: &str) -> String {
         "android" => "Android phone",
         "androidtv" => "Android TV",
         "roku" => "Roku",
-        "dlna" => "Television",
+        "webos" => "LG TV",
+        "tizen" => "Samsung TV",
+        "tv" | "dlna" => "Television",
         _ => "Device",
     }
     .to_string()
+}
+
+/// Whether a device of this platform is a television: something that stays where it was paired.
+fn stays_home(platform: &str) -> bool {
+    matches!(platform, "tvos" | "androidtv" | "roku" | "webos" | "tizen" | "tv" | "dlna")
 }
 
 impl Devices {
@@ -76,14 +83,16 @@ impl Devices {
         Devices { db, cache: Mutex::new(HashMap::new()) }
     }
 
-    /// Pairs a device seen at home. The first one ever allowed outside is allowed by itself.
+    /// Pairs a device seen at home. The first phone or tablet is allowed outside by itself: the owner's own, as a
+    /// rule, paired before there is anybody to ask. A television never leaves home, so it does not use that up.
     pub fn pair(&self, name: &str, platform: &str, user: Option<&UserRef>, seen: &Seen) -> Result<(Device, String)> {
         let token = format!("{PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<32>()?));
         let platform: String = platform.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(20).collect();
         let name = clean_name(name, &platform);
         let t = now();
         let c = self.db.get()?;
-        let first: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM devices WHERE outside=1)", [], |r| r.get(0))?;
+        let first: bool =
+            !stays_home(&platform) && c.query_row("SELECT NOT EXISTS(SELECT 1 FROM devices WHERE outside=1)", [], |r| r.get(0))?;
         c.execute(
             "INSERT INTO devices(name, platform, token_hash, user_id, outside, created_at, last_seen, address) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
             params![name, platform, token_hash(&token), user.map(|u| u.id), first, t, seen.ip.to_string()],
@@ -316,6 +325,27 @@ mod tests {
         assert!(devices.resolve(&token2, &seen("192.168.1.30", true)).is_none());
         assert!(devices.resolve("kd_not-a-token", &seen("192.168.1.30", true)).is_none());
         assert!(devices.resolve(&token[PREFIX.len()..], &seen("192.168.1.30", true)).is_none());
+    }
+
+    #[test]
+    fn a_television_paired_first_leaves_the_way_out_to_the_first_phone() {
+        let (_dir, db) = db();
+        let devices = Devices::new(db);
+        for (platform, name) in
+            [("webos", "LG TV"), ("tizen", "Samsung TV"), ("tv", "Television"), ("roku", "Roku"), ("androidtv", "Android TV")]
+        {
+            let (tv, _) = devices.pair("", platform, None, &seen("192.168.1.40", true)).unwrap();
+            assert!(!tv.outside, "{platform} stays at home");
+            assert_eq!(tv.name, name);
+        }
+        let (phone, _) = devices.pair("", "android", None, &seen("192.168.1.21", true)).unwrap();
+        assert!(phone.outside);
+        let (tablet, _) = devices.pair("", "ipados", None, &seen("192.168.1.22", true)).unwrap();
+        assert!(!tablet.outside);
+        // The owner may still let a television out by hand.
+        let c = devices.db.get().unwrap();
+        let id: i64 = c.query_row("SELECT id FROM devices WHERE platform='androidtv'", [], |r| r.get(0)).unwrap();
+        update(&c, id, None, Some(true)).unwrap();
     }
 
     #[test]
