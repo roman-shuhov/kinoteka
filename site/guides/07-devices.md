@@ -18,6 +18,8 @@ Where an app cannot see the server (on another network at home, say), type the f
 
 The TV button on a film's page plays it on a Chromecast or a television with Google Cast. The server plays on the television itself, so any phone can be the remote, and the film keeps playing when the phone sleeps. In Safari, AirPlay sends the film to an Apple TV.
 
+The remote says how the film travels: the picture that goes out and what the whole film comes to in it ("about" so much, for a film that is converted), how fast and how much so far, and how far away the television and the server are. **Quality** on it hands the television the film again, converted down, from where it was; pick a lower one when the film stops to load.
+
 **Televisions on another network.** If your televisions sit on a separate network for smart devices, the server will not see them by itself. Either turn on your router's mDNS reflector (UniFi calls it *Multicast DNS*), or add each television by its IP address under **Settings → Televisions**. Then let both directions through the firewall between the two networks:
 
 | From | To | Port |

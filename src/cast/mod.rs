@@ -25,7 +25,9 @@ pub mod wire;
 
 use crate::api::{blocking, AppState};
 use crate::error::{AppError, Result};
-use crate::media::decide::{decide, Caps, Method, PlayRequest};
+use crate::flow::Flow;
+use crate::media::decide::{asked_height, decide, quality_options, quality_rates, source_told, Caps, Method, PlayRequest};
+use crate::media::hls::HlsManager;
 use crate::model;
 use link::{Cmd, Link, Media, State, Status, TextTrack, HLS};
 use rusqlite::OptionalExtension;
@@ -95,6 +97,8 @@ pub struct Handed {
     pub mime: &'static str,
     /// Handed to a phone away from home, for the television it drives: only that phone's requests may use the key.
     pub device: Option<i64>,
+    /// What has been fetched of the film with this key.
+    pub flow: Arc<Flow>,
 }
 
 /// The film a television is playing, or was handed last.
@@ -114,6 +118,42 @@ struct Now {
     /// When it was handed to the television, and whether the television has asked this server for it since.
     handed: Instant,
     fetched: Arc<AtomicBool>,
+    /// The height asked for; `None` when the server chooses.
+    quality: Option<u32>,
+    /// The heights that can be asked for, for this film on a television.
+    qualities: Vec<u32>,
+    /// The conversion as a player is told of it; `None` when the file goes as it is.
+    transcode: Option<Value>,
+    /// The film's own picture.
+    source: Option<Value>,
+    /// The file's own size.
+    bytes: i64,
+    /// What the television, or the phone that passes the film on to it, has fetched.
+    flow: Arc<Flow>,
+}
+
+impl Now {
+    /// The picture that goes out and how it travels: the same words for a television the server plays on and for
+    /// one a phone drives.
+    fn told(&self, hls: &HlsManager) -> Value {
+        json!({
+            "converted": self.session.is_some(),
+            "quality": self.quality.map(|h| h.to_string()).unwrap_or_else(|| "auto".into()),
+            "qualities": self.qualities,
+            "quality_kbps": quality_rates(&self.qualities),
+            "transcode": self.transcode,
+            "source": self.source,
+            "flow": crate::flow::told(&self.flow, self.session.as_deref(), hls, self.bytes),
+        })
+    }
+}
+
+/// Adds every entry of `more` to `to`.
+fn with(mut to: Value, more: Value) -> Value {
+    if let (Some(to), Value::Object(more)) = (to.as_object_mut(), more) {
+        to.extend(more);
+    }
+    to
 }
 
 /// One connection to one television, and what it plays.
@@ -160,6 +200,9 @@ struct Away {
     heard: Instant,
 }
 
+/// The tallest picture a television is sent.
+const TV_HEIGHT: u32 = 1080;
+
 /// What a Chromecast plays as it is: everything else is converted for it.
 /// The oldest Chromecasts still in use play H.264 up to 1080p.
 fn tv_caps() -> Caps {
@@ -170,7 +213,7 @@ fn tv_caps() -> Caps {
         audio: list(&["aac", "mp3", "opus", "vorbis", "flac"]),
         hdr: false,
         ten_bit: false,
-        max_height: Some(1080),
+        max_height: Some(TV_HEIGHT),
     }
 }
 
@@ -365,13 +408,13 @@ impl Cast {
     }
 
     /// What plays on each television, for the list.
-    pub fn status(&self) -> HashMap<String, Value> {
+    pub fn status(&self, hls: &HlsManager) -> HashMap<String, Value> {
         let playing: Vec<Arc<Playing>> = self.playing.lock().unwrap().values().cloned().collect();
-        playing.iter().map(|p| (p.tv.id.clone(), p.describe())).collect()
+        playing.iter().map(|p| (p.tv.id.clone(), p.describe(hls))).collect()
     }
 
     /// Passes an order to the television: play, pause, seek (with a position) or stop.
-    pub fn control(&self, tv: &str, action: &str, position: Option<f64>) -> Result<Value> {
+    pub fn control(&self, hls: &HlsManager, tv: &str, action: &str, position: Option<f64>) -> Result<Value> {
         let p = self.playing.lock().unwrap().get(tv).cloned().ok_or_else(|| AppError::not_found("nothing plays on that television"))?;
         if p.link.status().state.over() {
             return Err(AppError::bad("the television has stopped playing"));
@@ -387,28 +430,35 @@ impl Cast {
             _ => return Err(AppError::bad("the action is one of play, pause, seek, stop")),
         };
         p.link.send(cmd);
-        Ok(p.describe())
+        Ok(p.describe(hls))
     }
 }
 
 impl Playing {
-    fn describe(&self) -> Value {
+    fn describe(&self, hls: &HlsManager) -> Value {
         let s = self.link.status();
         let now = self.now.lock().unwrap().clone();
-        json!({
-            "item": now.item,
-            "file": now.file,
-            "title": now.title,
-            "state": s.state,
-            "position": (s.position_now() * 10.0).round() / 10.0,
-            "duration": s.duration,
-            "error": s.error,
-            "converted": now.session.is_some(),
-            "audio": now.audio,
-            "subtitle": now.subtitle,
-            "by": self.by,
-            "since": self.since,
-        })
+        let mut told = now.told(hls);
+        if let Some(ms) = self.link.trip_ms() {
+            // The television's answer to the server's last sign of life, there and back.
+            told["flow"]["tv_ms"] = json!(ms);
+        }
+        with(
+            json!({
+                "item": now.item,
+                "file": now.file,
+                "title": now.title,
+                "state": s.state,
+                "position": (s.position_now() * 10.0).round() / 10.0,
+                "duration": s.duration,
+                "error": s.error,
+                "audio": now.audio,
+                "subtitle": now.subtitle,
+                "by": self.by,
+                "since": self.since,
+            }),
+            told,
+        )
     }
 }
 
@@ -423,6 +473,9 @@ pub struct PlayOn {
     pub audio: Option<u32>,
     #[serde(default)]
     pub subtitle: Option<String>,
+    /// `auto` (as when left out) or a height such as `720`: the film is converted down to it.
+    #[serde(default)]
+    pub quality: Option<String>,
 }
 
 /// The words a television shows with a film, and its poster.
@@ -503,14 +556,15 @@ impl Prepared {
     }
 }
 
-/// Checks a file can go to a television, converts it if it must, and hands out a key for it. `device` is the phone
-/// that drives the television away from home, if it is one of those.
+/// Checks a file can go to a television, converts it if it must (or to the quality asked for), and hands out a key
+/// for it. `device` is the phone that drives the television away from home, if it is one of those.
 async fn prepare(
     app: &AppState,
     file: i64,
     start: Option<f64>,
     audio: Option<u32>,
     subtitle: Option<String>,
+    quality: Option<&str>,
     device: Option<i64>,
 ) -> Result<Prepared> {
     let file = blocking(|| -> Result<model::FileRow> {
@@ -518,9 +572,13 @@ async fn prepare(
     })?;
     let probe =
         file.probe.clone().ok_or_else(|| AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"))?;
-    if probe.video.is_none() {
+    let Some(video) = &probe.video else {
         return Err(AppError::bad("only video can be played on a television"));
-    }
+    };
+    let qualities: Vec<u32> = quality_options(video.height).into_iter().filter(|h| *h <= TV_HEIGHT).collect();
+    // A quality is a way to ask for less than the film has: more than it has, or than a television is sent, is the
+    // server's own choice again.
+    let quality = asked_height(quality).map(|h| h.min(TV_HEIGHT)).filter(|h| *h < video.height || qualities.contains(h));
     if !Path::new(&file.path).is_file() {
         return Err(AppError::not_found("the media file is missing on disk"));
     }
@@ -532,24 +590,26 @@ async fn prepare(
 
     let tools = app.probed_tools().await;
     let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let ask = PlayRequest { caps: Some(tv_caps()), audio, quality: None, force_transcode: false, start: Some(start) };
+    let ask =
+        PlayRequest { caps: Some(tv_caps()), audio, quality: quality.map(|h| h.to_string()), force_transcode: false, start: Some(start) };
     let decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
-    let (session, mime, duration) = match decision.method {
-        Method::Direct => (None, mime_of(&file.path), probe.duration),
+    let (session, mime, duration, transcode) = match decision.method {
+        Method::Direct => (None, mime_of(&file.path), probe.duration, None),
         Method::Transcode(spec) => {
             if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
                 return Err(AppError::unavailable(
                     "this film needs converting for a television, but ffmpeg with H.264 encoding is not available on the server",
                 ));
             }
-            let duration = spec.duration;
+            let (duration, told) = (spec.duration, spec.describe());
             let s = app.hls.create(file.item_id, file.id, *spec, start).await;
-            (Some(s.id.clone()), HLS, duration)
+            (Some(s.id.clone()), HLS, duration, Some(told))
         }
     };
     let key = crate::util::random_hex(16);
     let subtitle_id = subtitle.as_ref().and_then(|s| s["id"].as_str()).map(str::to_string);
     let fetched = Arc::new(AtomicBool::new(false));
+    let flow = Flow::new();
     app.cast.handed.lock().unwrap().insert(
         key.clone(),
         Handed {
@@ -560,6 +620,7 @@ async fn prepare(
             poster: about.poster.clone(),
             mime,
             device,
+            flow: flow.clone(),
         },
     );
     let now = Now {
@@ -575,6 +636,12 @@ async fn prepare(
         saved: Instant::now(),
         handed: Instant::now(),
         fetched,
+        quality,
+        qualities,
+        transcode,
+        source: source_told(&probe, file.size),
+        bytes: file.size,
+        flow,
     };
     let text =
         subtitle.map(|s| (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string()));
@@ -590,7 +657,7 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         .into_iter()
         .find(|t| t.id == req.tv)
         .ok_or_else(|| AppError::not_found("that television is not on the network now"))?;
-    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, None).await?;
+    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), None).await?;
     let (start, duration) = (prepared.start, prepared.duration);
     let now = prepared.now.clone();
 
@@ -629,7 +696,7 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
     *playing.link.status.lock().unwrap() = Status::new(start, duration);
     let media = prepared.media(&base_url(app.cfg.bind, playing.local));
     playing.link.send(Cmd::Load(Box::new(media)));
-    Ok(json!({ "tv": tv.id, "playing": playing.describe() }))
+    Ok(json!({ "tv": tv.id, "playing": playing.describe(&app.hls) }))
 }
 
 /// What a phone away from home asks for, to play a film on a television near it.
@@ -642,6 +709,9 @@ pub struct AwayStart {
     pub audio: Option<u32>,
     #[serde(default)]
     pub subtitle: Option<String>,
+    /// `auto` (as when left out) or a height such as `720`: what the way home carries is for the phone to say.
+    #[serde(default)]
+    pub quality: Option<String>,
     /// The television's name, as the phone found it.
     #[serde(default)]
     pub tv: String,
@@ -659,22 +729,24 @@ pub async fn away_start(app: &AppState, device: i64, req: AwayStart) -> Result<V
     sweep_away(app);
     let name: String = req.tv.trim().chars().take(60).collect();
     let tv = if name.is_empty() { "Television".to_string() } else { name };
-    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, Some(device)).await?;
+    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), Some(device)).await?;
     let media = prepared.media("");
-    let answer = json!({
-        "key": prepared.now.key,
-        "item": prepared.now.item,
-        "file": prepared.now.file,
-        "url": media.url,
-        "content_type": media.content_type,
-        "title": media.title,
-        "subtitle": media.subtitle,
-        "poster": media.poster,
-        "start": media.start,
-        "duration": media.duration,
-        "converted": prepared.now.session.is_some(),
-        "text": media.text.map(|t| json!({ "url": t.url, "name": t.name, "language": t.language })),
-    });
+    let answer = with(
+        json!({
+            "key": prepared.now.key,
+            "item": prepared.now.item,
+            "file": prepared.now.file,
+            "url": media.url,
+            "content_type": media.content_type,
+            "title": media.title,
+            "subtitle": media.subtitle,
+            "poster": media.poster,
+            "start": media.start,
+            "duration": media.duration,
+            "text": media.text.map(|t| json!({ "url": t.url, "name": t.name, "language": t.language })),
+        }),
+        prepared.now.told(&app.hls),
+    );
     let away = Away { device, tv, now: prepared.now, position: prepared.start, duration: prepared.duration, heard: Instant::now() };
     app.cast.away.lock().unwrap().insert(away.now.key.clone(), away);
     Ok(answer)
@@ -724,12 +796,14 @@ pub fn away_beat(app: &AppState, device: i64, key: &str, beat: AwayBeat) -> Resu
     if begin {
         event(app, "playback.started", &now, position, duration, &tv);
     }
+    // What the phone has fetched so far, as counted here: its screen can show it beside what it measures itself.
+    let told = now.told(&app.hls);
     if over {
         finish_away(app, &now, position, duration, &tv, beat.state == State::Ended);
     } else if due {
         save(app, &now, position, duration, false);
     }
-    Ok(json!({ "ok": true }))
+    Ok(with(json!({ "ok": true }), told))
 }
 
 /// The phone stopped the television: the place written down, the key taken back.

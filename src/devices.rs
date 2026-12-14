@@ -185,11 +185,12 @@ pub fn log(c: &Connection, device: i64, what: &str, item: Option<i64>, file: Opt
     Ok(())
 }
 
-/// Whether the device started this title in the last few minutes: asking again for another sound track or quality.
-pub fn started_lately(c: &Connection, device: i64, item: i64) -> bool {
+/// Whether the device started this title this way (`play` on itself, `television`, `dlna`) from the same side,
+/// home or outside, in the last few minutes: it is asking again, for another sound track or quality.
+pub fn started_lately(c: &Connection, device: i64, item: i64, what: &str, seen: &Seen) -> bool {
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM device_log WHERE device_id=?1 AND item_id=?2 AND what='play' AND at > ?3)",
-        params![device, item, now() - 300],
+        "SELECT EXISTS(SELECT 1 FROM device_log WHERE device_id=?1 AND item_id=?2 AND what=?3 AND outside=?4 AND at > ?5)",
+        params![device, item, what, !seen.home, now() - 300],
         |r| r.get(0),
     )
     .unwrap_or(false)
@@ -363,5 +364,26 @@ mod tests {
         assert_eq!(listed[0]["recent"].as_array().map(Vec::len), Some(3));
         assert_eq!(listed[0]["recent"][0]["outside"], true);
         assert_eq!(listed[0]["played"], LOG_KEEP);
+    }
+
+    #[test]
+    fn asking_again_is_told_from_starting_anew() {
+        let (_dir, db) = db();
+        let devices = Devices::new(db.clone());
+        let (device, _) = devices.pair("Phone", "ios", None, &seen("192.168.1.20", true)).unwrap();
+        let c = db.get().unwrap();
+        let item = 7;
+        let (home, away) = (seen("192.168.1.20", true), seen("203.0.113.9", false));
+        assert!(!started_lately(&c, device.id, item, "television", &home));
+        log(&c, device.id, "television", Some(item), None, &home).unwrap();
+        // The same film on a television again, from the same side: another quality, not another evening.
+        assert!(started_lately(&c, device.id, item, "television", &home));
+        // On the phone itself, from outside, or another film: each is news.
+        assert!(!started_lately(&c, device.id, item, "play", &home));
+        assert!(!started_lately(&c, device.id, item, "television", &away));
+        assert!(!started_lately(&c, device.id, item + 1, "television", &home));
+        // Long enough ago, it is a new start.
+        c.execute("UPDATE device_log SET at = at - 301", []).unwrap();
+        assert!(!started_lately(&c, device.id, item, "television", &home));
     }
 }

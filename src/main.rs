@@ -17,6 +17,7 @@ mod devices;
 mod discover;
 mod dlna;
 mod error;
+mod flow;
 mod images;
 mod install;
 mod lang;
@@ -487,6 +488,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         tools_probed: std::sync::atomic::AtomicBool::new(false),
         access: access::Access::new(net_policy),
         cast: Arc::new(cast::Cast::default()),
+        plays: flow::Plays::default(),
         dlna: dlna::Dlna::default(),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         devices: devices::Devices::new(db.clone()),

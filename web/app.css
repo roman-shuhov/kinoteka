@@ -328,11 +328,25 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .player .menu button::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; flex: none; }
 .player .menu button .grow { flex: 1; min-width: 0; }
 .player .menu button small { color: var(--ink-3); font-size: .8rem; text-align: right; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .menu button small.roomy { max-width: 75%; font-variant-numeric: tabular-nums; }
 .player .menu .note { color: var(--ink-3); font-size: .875rem; padding: .4rem .7rem .6rem; }
 .player .p-mid .tv-card { display: grid; justify-items: center; gap: .55rem; text-align: center; padding: 1.4rem 1.6rem; border-radius: 16px; background: rgb(11 22 18 / .82); max-width: min(30rem, 90vw); }
 .player .p-mid .tv-card > svg { width: 3rem; height: 3rem; fill: none; stroke: var(--brass); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .player .p-mid .tv-card b { font-size: 1.25rem; font-weight: 500; }
 .player .p-mid .tv-card .tv-what { color: var(--ink-2); margin-bottom: .5rem; }
+.player .p-mid .tv-card small { color: var(--ink-2); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.player .p-mid .tv-card small[hidden] { display: none; }
+.player .p-mid .tv-card .tv-slow { color: var(--brass); }
+.player .p-mid .tv-card .tv-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .5rem; }
+.player .p-mid .tv-card .tv-acts [hidden] { display: none; }
+/* How the film travels, for whoever asked: a few numbers in a corner, clear of the middle of the picture and of
+   the subtitles, that take no presses. They move up into the corner when the controls fade. */
+.player .p-stats { position: absolute; right: max(1rem, env(safe-area-inset-right)); top: calc(3.9rem + env(safe-area-inset-top)); display: grid; gap: .05rem; justify-items: end;
+  text-align: right; max-width: min(22rem, 72vw); padding: .4rem .65rem; border-radius: 10px; background: rgb(0 0 0 / .55); color: rgb(255 255 255 / .92);
+  font-size: .78rem; line-height: 1.4; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgb(0 0 0 / .7); pointer-events: none; transition: top .25s; }
+.player .p-stats[hidden] { display: none; }
+.player .p-stats span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player.idle .p-stats { top: calc(.7rem + env(safe-area-inset-top)); }
 .castbar { position: fixed; left: 50%; translate: -50% 0; bottom: calc(.8rem + env(safe-area-inset-bottom)); z-index: 80; width: min(34rem, calc(100vw - 1.6rem));
   display: grid; gap: .4rem; }
 .castbar[hidden] { display: none; }
@@ -343,6 +357,7 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .castbar .what a { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 .castbar .what a:hover { text-decoration: underline; }
 .castbar .what span { color: var(--ink-2); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.castbar .what .travels { color: var(--ink-3); font-size: .8rem; font-variant-numeric: tabular-nums; }
 .castbar .icon-btn { color: var(--ink); }
 body.has-castbar main { padding-bottom: 6rem; }
 body.has-castbar #toasts { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }

@@ -89,6 +89,16 @@ pub struct Decision {
 }
 
 pub const QUALITIES: &[(u32, u32)] = &[(2160, 25000), (1440, 16000), (1080, 8000), (720, 4000), (480, 1800), (360, 900)];
+/// The sound of every conversion: stereo AAC.
+const AUDIO_KBPS: u32 = 160;
+
+/// What a conversion sends in a second at most, in kilobits, for a picture and sound at these rates together: their
+/// own, and what packing them into a transport stream adds. That is about a fiftieth of them and some sixty
+/// kilobits whatever they are (the stream's own tables, and the room left over in each frame's last packet), as
+/// measured on conversions held at their rate.
+fn packed(kbps: u32) -> u32 {
+    (kbps as f64 * 1.02).round() as u32 + 60
+}
 
 fn kbps_for(height: u32) -> u32 {
     QUALITIES.iter().rev().find(|(h, _)| *h >= height).map(|(_, k)| *k).unwrap_or(25000)
@@ -142,7 +152,8 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         return Decision { method: Method::Direct, reasons, audio_ord };
     };
 
-    let wanted_height: Option<u32> = req.quality.as_deref().and_then(|q| q.trim_end_matches('p').parse().ok());
+    // A quality above what the device shows is the most it shows: asking for more is no way round its limit.
+    let wanted_height: Option<u32> = asked_height(req.quality.as_deref()).map(|h| caps.max_height.map_or(h, |max| h.min(max)));
     if req.force_transcode {
         reasons.push("transcoding was requested".into());
     }
@@ -222,7 +233,46 @@ pub fn quality_options(src_height: u32) -> Vec<u32> {
     QUALITIES.iter().map(|(h, _)| *h).filter(|h| *h <= src_height.max(360)).collect()
 }
 
+/// What a conversion to each of these heights sends in a second at most, picture and sound as they travel, in
+/// kilobits: what a player on a narrow line weighs a quality against.
+pub fn quality_rates(heights: &[u32]) -> Vec<u32> {
+    heights.iter().map(|h| packed(kbps_for(*h) + AUDIO_KBPS)).collect()
+}
+
+/// A film's own picture, as a player is told of it: its size and codec, and the whole file's bit rate and bytes.
+pub fn source_told(probe: &Probe, bytes: i64) -> Option<serde_json::Value> {
+    probe.video.as_ref().map(|v| {
+        serde_json::json!({
+            "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr,
+            "kbps": (probe.bitrate / 1000).max(0), "bytes": bytes.max(0),
+        })
+    })
+}
+
+/// The height a quality asks for: `720` or `720p`. Nothing for `auto`, or for anything else.
+pub fn asked_height(quality: Option<&str>) -> Option<u32> {
+    quality.and_then(|q| q.trim().trim_end_matches('p').parse().ok()).filter(|h| *h > 0)
+}
+
 impl TranscodeSpec {
+    /// What the conversion sends in a second at most, picture and sound as they travel, in kilobits.
+    pub fn kbps(&self) -> u32 {
+        packed(self.video_kbps + if self.audio_ord.is_some() { AUDIO_KBPS } else { 0 })
+    }
+
+    /// The most the whole conversion comes to, in bytes: what it may send in a second, for the film's length.
+    pub fn most_bytes(&self) -> u64 {
+        (self.kbps() as f64 * 125.0 * self.duration.max(0.0)) as u64
+    }
+
+    /// The conversion as a player is told of it.
+    pub fn describe(&self) -> serde_json::Value {
+        serde_json::json!({
+            "width": self.width, "height": self.height, "video_kbps": self.video_kbps,
+            "hardware": self.vaapi.is_some(), "tonemap": self.tonemap, "segment_seconds": self.seg_dur,
+        })
+    }
+
     /// Full ffmpeg argument list for a run that starts at segment `start_seg`.
     pub fn ffmpeg_args(&self, start_seg: u32, out_dir: &Path, use_hw: bool) -> Vec<String> {
         let start = start_seg as f64 * self.seg_dur;
@@ -333,14 +383,14 @@ impl TranscodeSpec {
             ]);
         }
         if self.audio_ord.is_some() {
-            push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]);
+            push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", &format!("{AUDIO_KBPS}k")]);
         }
         a
     }
 
     pub fn master_playlist(&self) -> String {
         let fps = self.fps_num as f64 / self.fps_den as f64;
-        let audio_bps = if self.audio_ord.is_some() { 160_000 } else { 0 };
+        let audio_bps = if self.audio_ord.is_some() { AUDIO_KBPS as u64 * 1000 } else { 0 };
         let codecs = if self.audio_ord.is_some() {
             format!("{},mp4a.40.2", h264_codec_string(self.height, fps))
         } else {
@@ -458,6 +508,32 @@ mod tests {
         let req = PlayRequest { quality: Some("2160".into()), ..Default::default() };
         let d = decide(&probe("mp4", "h264", "aac", 1920, 1080, 30.0), Path::new("/x.mp4"), &req, &tools, true);
         assert!(matches!(d.method, Method::Direct));
+    }
+
+    #[test]
+    fn a_quality_above_what_the_device_shows_is_the_most_it_shows() {
+        let tools = Tools::default();
+        let tv = Caps { max_height: Some(1080), ..Caps::baseline() };
+        let ask = |quality: &str| PlayRequest { caps: Some(tv.clone()), quality: Some(quality.into()), ..Default::default() };
+        // 2160p asked of a 1080p screen: converted down, not sent as it is.
+        let d = decide(&probe("mp4", "h264", "aac", 3840, 2160, 24.0), Path::new("/x.mp4"), &ask("2160"), &tools, true);
+        assert_eq!((spec(&d).width, spec(&d).height, spec(&d).video_kbps), (1920, 1080, 8000));
+        let d = decide(&probe("mp4", "h264", "aac", 3840, 2160, 24.0), Path::new("/x.mp4"), &ask("720p"), &tools, true);
+        assert_eq!((spec(&d).height, spec(&d).video_kbps), (720, 4000));
+        // What fits the screen as it is still goes as it is.
+        let d = decide(&probe("mp4", "h264", "aac", 1920, 1080, 24.0), Path::new("/x.mp4"), &ask("2160"), &tools, true);
+        assert!(matches!(d.method, Method::Direct), "{:?}", d.reasons);
+        assert_eq!(quality_rates(&quality_options(1080)), vec![8383, 4303, 2059, 1141]);
+        assert_eq!(asked_height(Some("auto")), None);
+        assert_eq!((asked_height(Some(" 480p ")), asked_height(Some("0")), asked_height(None)), (Some(480), None, None));
+        let d = decide(&probe("mkv", "hevc", "aac", 1920, 1080, 24.0), Path::new("/x.mkv"), &ask("auto"), &tools, true);
+        let told = spec(&d).describe();
+        assert_eq!(
+            (told["height"].as_u64(), told["video_kbps"].as_u64(), told["hardware"].as_bool()),
+            (Some(1080), Some(8000), Some(false))
+        );
+        // Picture and sound at 8160 kilobits a second travel as 8383: a hundred seconds of that, at most.
+        assert_eq!((spec(&d).kbps(), spec(&d).most_bytes()), (8383, 104_787_500));
     }
 
     #[test]

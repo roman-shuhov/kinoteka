@@ -198,7 +198,7 @@ impl Dlna {
         let item = file.item_id;
         let fresh = blocking(|| -> bool {
             let Ok(c) = app.db.get() else { return false };
-            !crate::devices::started_lately(&c, device, item)
+            !crate::devices::started_lately(&c, device, item, "dlna", &who.seen)
                 && crate::devices::log(&c, device, "dlna", Some(item), Some(file.id), &who.seen).is_ok()
         });
         if !fresh {

@@ -55,6 +55,8 @@ pub struct App {
     pub access: Access,
     /// Televisions, and what plays on them.
     pub cast: Arc<crate::cast::Cast>,
+    /// What goes out of each film a browser or an app plays itself.
+    pub plays: crate::flow::Plays,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
     /// Accounts, sessions and the access switches.
@@ -236,6 +238,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
         | "/hls/{sid}/{file}"
+        | "/plays/{id}"
         | "/auth/sessions"
             if read =>
         {
@@ -568,6 +571,7 @@ pub fn router(state: AppState) -> Router {
         .route("/files/{id}/subtitles/{track}", get(play::subtitle))
         .route("/hls/{sid}/{file}", get(play::hls_file))
         .route("/hls/{sid}", delete(play::hls_close))
+        .route("/plays/{id}", get(play::play_flow))
         .route("/sessions", get(play::sessions))
         .route("/connect", get(system::connect))
         .route("/connect/qr.svg", get(system::connect_qr))
