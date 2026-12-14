@@ -138,7 +138,15 @@ function choiceRow(label, options, current, onPick) {
   for (const [value, text] of options) {
     group.append(h('button', {
       type: 'button', 'aria-pressed': String(value === current),
-      onclick: (e) => run(e.currentTarget, () => onPick(value)),
+      onclick: async (e) => {
+        // The choice shows at once; saving it follows, and where that fails the one before comes back.
+        const picked = e.currentTarget;
+        const before = [...group.children].find((b) => b.getAttribute('aria-pressed') === 'true');
+        for (const b of group.children) b.setAttribute('aria-pressed', String(b === picked));
+        let saved = false;
+        await run(picked, async () => { await onPick(value); saved = true; });
+        if (!saved) for (const b of group.children) b.setAttribute('aria-pressed', String(b === before));
+      },
     }, text));
   }
   return group;
@@ -265,7 +273,8 @@ function accessSection(ctx, a, users, devices) {
 
 /** How apps reach home from outside: the address they are given, the port, and what the router said. */
 function reachSection(ctx, r, listening) {
-  const save = (body) => run(null, async () => { await api.put('/settings', body); toast(t('Saved changes')); ctx.later(() => ctx.refresh(), 1500); });
+  // Saved, then shown again at once: while the router is asked or the address looked up, the page looks again by itself.
+  const save = (body) => run(null, async () => { await api.put('/settings', body); toast(t('Saved changes')); ctx.refresh(); });
   // What the router says is the default: shown in the field, and what is typed there goes first.
   const learnt = r.router && r.router.public;
   const address = h('input', { type: 'text', value: (r.addresses && r.addresses[0] && r.addresses[0] !== learnt) ? r.addresses[0] : '',
