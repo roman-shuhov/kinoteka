@@ -33,7 +33,7 @@ version of the web client is in the demo at the next build.
 
 ```sh
 cargo build                     # the server the recording is made with
-pip install pillow fonttools markdown playwright && playwright install chromium
+pip install pillow fonttools brotli markdown playwright && playwright install chromium
 python3 site/build.py           # site/dist; --again makes the demo library and its recording anew
 ```
 
