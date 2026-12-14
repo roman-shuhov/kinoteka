@@ -204,6 +204,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         }
         // A television has nobody signed in: the key in the address is what lets it in.
         "/cast/media/{key}/{file}" => Need::Anyone,
+        // Away from home an app drives a television near it itself.
+        "/cast/away" if *method == Method::POST => Need::Viewer,
+        "/cast/away/{key}" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/items/{id}/played" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/hls/{sid}" | "/auth/sessions/{id}" if *method == Method::DELETE => Need::Viewer,
         _ => Need::Admin,
@@ -519,6 +522,8 @@ pub fn router(state: AppState) -> Router {
         .route("/cast/tvs", post(cast::add))
         .route("/cast/tvs/{id}", delete(cast::remove))
         .route("/cast/media/{key}/{file}", get(cast::media).options(cast::media))
+        .route("/cast/away", post(cast::away_start))
+        .route("/cast/away/{key}", post(cast::away_beat).delete(cast::away_end))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
         .route("/tmdb/image", get(fetch::proxy_image))

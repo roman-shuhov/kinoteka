@@ -554,6 +554,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         });
     }
 
+    // Phones that drive a television away from home and then fall silent have their films taken back.
+    tokio::spawn(cast::sweep_away_forever(app.clone()));
+
     scanner.request_all();
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;
     tracing::info!("{APP_NAME} {VERSION} is listening on http://{}", cfg.bind);

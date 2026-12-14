@@ -9,6 +9,13 @@
 //! the film is converted for it when it cannot play the file as it is. While
 //! it plays, the server keeps the place in the film, as a browser would.
 //!
+//! Away from home the server cannot reach the television in front of the
+//! phone, so the phone drives that one itself: it is handed a key here as a
+//! television at home would be, fetches the film with it over its own pinned
+//! connection, and passes it on to the television from an address of its own
+//! on the Wi-Fi there. Such a key opens nothing without that phone's token,
+//! and is taken back once the phone stops, or falls silent.
+//!
 //! Nothing here talks to anything beyond the home network. (A Chromecast
 //! loads Google's player for the film from Google; that is the television's
 //! own doing.)
@@ -40,6 +47,19 @@ pub const CAST_PORT: u16 = 8009;
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// How long the end of a film on a television can still be asked about.
 const KEEP_ENDED: Duration = Duration::from_secs(120);
+/// The least time between two places written down for a television a phone drives: the phone says how it plays
+/// every few seconds, and at once when it pauses or jumps.
+const AWAY_SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// How long a phone that drives a television away from home may say nothing, and fetch nothing, before the film it
+/// was handed is taken back. `KINOTEKA_CAST_AWAY_SILENCE` (seconds) shortens it for tests.
+fn away_silence() -> Duration {
+    static SILENCE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SILENCE.get_or_init(|| {
+        let secs = std::env::var("KINOTEKA_CAST_AWAY_SILENCE").ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(600);
+        Duration::from_secs(secs.max(1))
+    })
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Tv {
@@ -73,6 +93,8 @@ pub struct Handed {
     pub subtitle: Option<String>,
     pub poster: Option<String>,
     pub mime: &'static str,
+    /// Handed to a phone away from home, for the television it drives: only that phone's requests may use the key.
+    pub device: Option<i64>,
 }
 
 /// The film a television is playing, or was handed last.
@@ -120,7 +142,22 @@ pub struct Cast {
     names: Mutex<HashMap<String, String>>,
     playing: Mutex<HashMap<String, Arc<Playing>>>,
     handed: Mutex<HashMap<String, Handed>>,
+    /// Films on televisions that phones drive away from home, by key.
+    away: Mutex<HashMap<String, Away>>,
     search: Mutex<Search>,
+}
+
+/// A film on a television a phone drives away from home. This server never reaches that television: it hears from
+/// the phone how it plays.
+struct Away {
+    device: i64,
+    /// The television's name, as the phone found it.
+    tv: String,
+    now: Now,
+    position: f64,
+    duration: f64,
+    /// When the phone last said anything, or fetched any of the film.
+    heard: Instant,
 }
 
 /// What a Chromecast plays as it is: everything else is converted for it.
@@ -301,7 +338,18 @@ impl Cast {
 
     /// What the key in an address lets a television fetch.
     pub fn handed(&self, key: &str) -> Option<Handed> {
+        let silent = self.away.lock().unwrap().get(key).is_some_and(|a| a.heard.elapsed() >= away_silence());
+        if silent {
+            return None;
+        }
         self.handed.lock().unwrap().get(key).cloned()
+    }
+
+    /// A phone away from home fetched some of the film it was handed: it is still there.
+    pub fn heard(&self, key: &str) {
+        if let Some(a) = self.away.lock().unwrap().get_mut(key) {
+            a.heard = Instant::now();
+        }
     }
 
     /// What plays on each television, for the list.
@@ -409,17 +457,52 @@ fn about(app: &AppState, item: i64) -> Result<About> {
     Ok(About { title, line, poster })
 }
 
-/// Starts a film on a television. A television that already plays something
-/// from here is handed the new film on the same connection.
-pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Value> {
-    let tv = app
-        .cast
-        .tvs(&app.db)
-        .into_iter()
-        .find(|t| t.id == req.tv)
-        .ok_or_else(|| AppError::not_found("that television is not on the network now"))?;
+/// A film made ready for a television: checked, converted when the television cannot play it as it is, and handed
+/// a key the television fetches it with.
+struct Prepared {
+    now: Now,
+    mime: &'static str,
+    start: f64,
+    duration: f64,
+    about: About,
+    /// The subtitles chosen: their name and language.
+    text: Option<(String, String)>,
+}
+
+impl Prepared {
+    /// What the television is asked to play, with every address under `base`: this server as the television sees
+    /// it, or nothing for the paths alone.
+    fn media(&self, base: &str) -> Media {
+        let path = format!("{base}/api/v1/cast/media/{}", self.now.key);
+        Media {
+            url: if self.now.session.is_some() { format!("{path}/master.m3u8") } else { format!("{path}/film") },
+            content_type: self.mime,
+            title: self.about.title.clone(),
+            subtitle: self.about.line.clone(),
+            poster: self.about.poster.as_ref().map(|_| format!("{path}/poster.jpg")),
+            start: self.start,
+            duration: self.duration,
+            text: self.text.as_ref().map(|(name, language)| TextTrack {
+                url: format!("{path}/subtitles.vtt"),
+                name: name.clone(),
+                language: language.clone(),
+            }),
+        }
+    }
+}
+
+/// Checks a file can go to a television, converts it if it must, and hands out a key for it. `device` is the phone
+/// that drives the television away from home, if it is one of those.
+async fn prepare(
+    app: &AppState,
+    file: i64,
+    start: Option<f64>,
+    audio: Option<u32>,
+    subtitle: Option<String>,
+    device: Option<i64>,
+) -> Result<Prepared> {
     let file = blocking(|| -> Result<model::FileRow> {
-        model::get_file(&*app.db.get()?, req.file)?.ok_or_else(|| AppError::not_found("file not found"))
+        model::get_file(&*app.db.get()?, file)?.ok_or_else(|| AppError::not_found("file not found"))
     })?;
     let probe =
         file.probe.clone().ok_or_else(|| AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"))?;
@@ -429,16 +512,15 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
     if !Path::new(&file.path).is_file() {
         return Err(AppError::not_found("the media file is missing on disk"));
     }
-    let start = req.start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+    let start = start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
     let subtitles = model::subtitle_list(&file);
-    let subtitle = req
-        .subtitle
-        .and_then(|id| subtitles.iter().find(|s| s["id"].as_str() == Some(id.as_str()) && s["supported"].as_bool() == Some(true)).cloned());
+    let subtitle =
+        subtitle.and_then(|id| subtitles.iter().find(|s| s["id"].as_str() == Some(id.as_str()) && s["supported"].as_bool() == Some(true)).cloned());
     let about = blocking(|| about(app, file.item_id))?;
 
     let tools = app.probed_tools().await;
     let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let ask = PlayRequest { caps: Some(tv_caps()), audio: req.audio, quality: None, force_transcode: false, start: Some(start) };
+    let ask = PlayRequest { caps: Some(tv_caps()), audio, quality: None, force_transcode: false, start: Some(start) };
     let decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
     let (session, mime, duration) = match decision.method {
         Method::Direct => (None, mime_of(&file.path), probe.duration),
@@ -465,6 +547,7 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
             subtitle: subtitle_id.clone(),
             poster: about.poster.clone(),
             mime,
+            device,
         },
     );
     let now = Now {
@@ -472,8 +555,8 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         file: file.id,
         extra: file.role != "main",
         title: about.title.clone(),
-        key: key.clone(),
-        session: session.clone(),
+        key,
+        session,
         audio: decision.audio_ord,
         subtitle: subtitle_id,
         started: false,
@@ -481,6 +564,24 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         handed: Instant::now(),
         fetched,
     };
+    let text = subtitle.map(|s| {
+        (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string())
+    });
+    Ok(Prepared { now, mime, start, duration, about, text })
+}
+
+/// Starts a film on a television. A television that already plays something
+/// from here is handed the new film on the same connection.
+pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Value> {
+    let tv = app
+        .cast
+        .tvs(&app.db)
+        .into_iter()
+        .find(|t| t.id == req.tv)
+        .ok_or_else(|| AppError::not_found("that television is not on the network now"))?;
+    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, None).await?;
+    let (start, duration) = (prepared.start, prepared.duration);
+    let now = prepared.now.clone();
 
     // On the connection there is, or on a new one.
     let live = app.cast.playing.lock().unwrap().get(&tv.id).cloned().filter(|p| !p.link.status().state.over());
@@ -515,23 +616,149 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
     };
     // What the person asked for shows at once, before the television says a word.
     *playing.link.status.lock().unwrap() = Status::new(start, duration);
-    let path = format!("{}/api/v1/cast/media/{key}", base_url(app.cfg.bind, playing.local));
-    let media = Media {
-        url: if session.is_some() { format!("{path}/master.m3u8") } else { format!("{path}/film") },
-        content_type: mime,
-        title: about.title,
-        subtitle: about.line,
-        poster: about.poster.map(|_| format!("{path}/poster.jpg")),
-        start,
-        duration,
-        text: subtitle.map(|s| TextTrack {
-            url: format!("{path}/subtitles.vtt"),
-            name: s["label"].as_str().unwrap_or("Subtitles").to_string(),
-            language: s["language"].as_str().unwrap_or("und").to_string(),
-        }),
-    };
+    let media = prepared.media(&base_url(app.cfg.bind, playing.local));
     playing.link.send(Cmd::Load(Box::new(media)));
     Ok(json!({ "tv": tv.id, "playing": playing.describe() }))
+}
+
+/// What a phone away from home asks for, to play a film on a television near it.
+#[derive(Deserialize)]
+pub struct AwayStart {
+    pub file: i64,
+    #[serde(default)]
+    pub start: Option<f64>,
+    #[serde(default)]
+    pub audio: Option<u32>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    /// The television's name, as the phone found it.
+    #[serde(default)]
+    pub tv: String,
+}
+
+/// Hands a phone away from home a film for the television it drives: the paths on this server to fetch it from
+/// (with that phone's token only), and what the television shows with it.
+pub async fn away_start(app: &AppState, device: i64, req: AwayStart) -> Result<Value> {
+    sweep_away(app);
+    let name: String = req.tv.trim().chars().take(60).collect();
+    let tv = if name.is_empty() { "Television".to_string() } else { name };
+    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, Some(device)).await?;
+    let media = prepared.media("");
+    let answer = json!({
+        "key": prepared.now.key,
+        "item": prepared.now.item,
+        "file": prepared.now.file,
+        "url": media.url,
+        "content_type": media.content_type,
+        "title": media.title,
+        "subtitle": media.subtitle,
+        "poster": media.poster,
+        "start": media.start,
+        "duration": media.duration,
+        "converted": prepared.now.session.is_some(),
+        "text": media.text.map(|t| json!({ "url": t.url, "name": t.name, "language": t.language })),
+    });
+    let away =
+        Away { device, tv, now: prepared.now, position: prepared.start, duration: prepared.duration, heard: Instant::now() };
+    app.cast.away.lock().unwrap().insert(away.now.key.clone(), away);
+    Ok(answer)
+}
+
+/// What a phone away from home says about the television it drives.
+#[derive(Deserialize)]
+pub struct AwayBeat {
+    pub state: State,
+    #[serde(default)]
+    pub position: Option<f64>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+}
+
+/// The phone's word on how the television plays. The place in the film is written down as for a television at
+/// home, and once the film is over, its key is taken back.
+pub fn away_beat(app: &AppState, device: i64, key: &str, beat: AwayBeat) -> Result<Value> {
+    let (now, position, duration, tv, begin, due, over) = {
+        let mut map = app.cast.away.lock().unwrap();
+        let a = map
+            .get_mut(key)
+            .filter(|a| a.device == device && a.heard.elapsed() < away_silence())
+            .ok_or_else(|| AppError::not_found("this film is no longer handed to the television; start it again"))?;
+        a.heard = Instant::now();
+        if let Some(p) = beat.position.filter(|p| p.is_finite() && *p >= 0.0) {
+            a.position = p;
+        }
+        if let Some(d) = beat.duration.filter(|d| d.is_finite() && *d > 0.0) {
+            a.duration = d;
+        }
+        let begin = !a.now.started && matches!(beat.state, State::Playing | State::Paused | State::Ended);
+        if begin {
+            a.now.started = true;
+        }
+        let over = beat.state.over();
+        let due = a.now.started && !over && (begin || a.now.saved.elapsed() >= AWAY_SAVE_EVERY);
+        if due {
+            a.now.saved = Instant::now();
+        }
+        let out = (a.now.clone(), a.position, a.duration, a.tv.clone(), begin, due, over);
+        if over {
+            map.remove(key);
+        }
+        out
+    };
+    if begin {
+        event(app, "playback.started", &now, position, duration, &tv);
+    }
+    if over {
+        finish_away(app, &now, position, duration, &tv, beat.state == State::Ended);
+    } else if due {
+        save(app, &now, position, duration, false);
+    }
+    Ok(json!({ "ok": true }))
+}
+
+/// The phone stopped the television: the place written down, the key taken back.
+pub fn away_end(app: &AppState, device: i64, key: &str) -> Value {
+    let ended = {
+        let mut map = app.cast.away.lock().unwrap();
+        match map.get(key) {
+            Some(a) if a.device == device => map.remove(key),
+            _ => None,
+        }
+    };
+    if let Some(a) = ended {
+        finish_away(app, &a.now, a.position, a.duration, &a.tv, false);
+    }
+    json!({ "ok": true })
+}
+
+fn finish_away(app: &AppState, now: &Now, position: f64, duration: f64, tv: &str, ended: bool) {
+    save(app, now, position, duration, ended);
+    if now.started {
+        event(app, "playback.stopped", now, position, duration, tv);
+    }
+    forget(app, now);
+}
+
+/// Takes back the films of phones that fell silent: closed, out of reach, or gone.
+fn sweep_away(app: &AppState) {
+    let silent: Vec<Away> = {
+        let mut map = app.cast.away.lock().unwrap();
+        let keys: Vec<String> = map.iter().filter(|(_, a)| a.heard.elapsed() >= away_silence()).map(|(k, _)| k.clone()).collect();
+        keys.iter().filter_map(|k| map.remove(k)).collect()
+    };
+    for a in silent {
+        tracing::info!("the phone (device {}) playing on {} away from home fell silent: its film is taken back", a.device, a.tv);
+        finish_away(app, &a.now, a.position, a.duration, &a.tv, false);
+    }
+}
+
+/// Looks for silent phones now and then, for as long as the server runs.
+pub async fn sweep_away_forever(app: AppState) {
+    let every = away_silence().min(Duration::from_secs(60)) / 2;
+    loop {
+        tokio::time::sleep(every.max(Duration::from_millis(500))).await;
+        sweep_away(&app);
+    }
 }
 
 /// Takes back the address a television was handed, and ends the conversion made for it.

@@ -351,7 +351,7 @@ def main():
         log = open(os.path.join(tmp, "server.log"), "w")
         # A television that has not fetched what it was handed is given up on after 3 s here, not 20.
         server = subprocess.Popen([binary, "--data", data, "--bind", f"127.0.0.1:{port}", "--offline"], stdout=log, stderr=subprocess.STDOUT,
-                                  env={**os.environ, "KINOTEKA_CAST_FETCH_WAIT": "3"})
+                                  env={**os.environ, "KINOTEKA_CAST_FETCH_WAIT": "3", "KINOTEKA_CAST_AWAY_SILENCE": "3"})
         for _ in range(100):
             try:
                 if get("/ping").get("product") == "kinoteka":
@@ -789,6 +789,59 @@ def main():
         finally:
             fake_tv.terminate()
             fake_tv.wait(timeout=10)
+
+        print("Playing on a television away from home")
+        # Away from home the server cannot reach the television in front of the phone: the app drives it, and fetches
+        # the film here over its pinned connection to pass it on from the phone.
+        def fetch_tls(path, headers=None):
+            req = urllib.request.Request(f"https://127.0.0.1:{port}" + path, headers=headers or {})
+            try:
+                with urllib.request.urlopen(req, timeout=60, context=unverified) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+
+        def plugin_heard():
+            return open(events_file).read().splitlines() if os.path.exists(events_file) else []
+
+        heard_before = len(plugin_heard())
+        bunny_item = movies["Big Buck Bunny"]["id"]
+        home_try = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV"}, headers=phone)
+        check("at home the server plays on televisions itself, not through the phone", home_try.get("http_error") == 400, str(home_try)[:200])
+        handed = over_tls("POST", "/cast/away", {"file": bunny["id"], "start": 12, "tv": "Hotel TV"}, headers=away)
+        key = handed.get("key", "")
+        check("away, an app is handed a film for the television near it",
+              len(key) == 32 and handed.get("url") == f"/api/v1/cast/media/{key}/film" and handed.get("title") == "Big Buck Bunny"
+              and handed.get("start") == 12 and handed.get("converted") is False and handed.get("duration", 0) > 0
+              and handed.get("poster") in (None, f"/api/v1/cast/media/{key}/poster.jpg"), str(handed)[:300])
+        st, body = fetch_tls(handed.get("url", "/x"), {**away, "Range": "bytes=0-99"})
+        check("the app fetches it with its own token, to pass on", st == 206 and len(body) == 100, f"{st} {len(body)}")
+        others = [fetch_tls(handed.get("url", "/x"), outside)[0], call("GET", handed.get("url", "/x").removeprefix("/api/v1"), raw=True)[0]]
+        check("the key opens nothing without that app's token, from outside or at home", others == [404, 404], str(others))
+        beat = over_tls("POST", f"/cast/away/{key}", {"state": "playing", "position": 21, "duration": 60}, headers=away)
+        place = call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}
+        check("the app's word on how the television plays keeps the place in the film",
+              beat.get("ok") is True and abs(place.get("position", 0) - 21) < 0.5, str([beat, place])[:300])
+        over_tls("POST", f"/cast/away/{key}", {"state": "paused", "position": 33}, headers=away)
+        ended = over_tls("DELETE", f"/cast/away/{key}", headers=away)
+        place = call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}
+        st, _ = fetch_tls(handed.get("url", "/x"), away)
+        for _ in range(50):
+            if len(plugin_heard()) >= heard_before + 2:
+                break
+            time.sleep(0.1)
+        news = plugin_heard()[heard_before:]
+        mine = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"]
+        check("stopped by the app, the place is kept, the key opens nothing, plugins hear of it and the owner sees it",
+              ended.get("ok") is True and abs(place.get("position", 0) - 33) < 0.5 and st == 404
+              and news == ["playback.started Big Buck Bunny", "playback.stopped Big Buck Bunny"]
+              and mine and mine[0]["recent"][0].get("what") == "television" and mine[0]["recent"][0].get("outside") is True,
+              str([ended, place, st, news, mine[:1]])[:500])
+        silent = over_tls("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV"}, headers=away)
+        time.sleep(4.5)
+        st, _ = fetch_tls(silent.get("url", "/x"), away)
+        gone = over_tls("POST", f"/cast/away/{silent.get('key', 'x')}", {"state": "playing", "position": 1}, headers=away)
+        check("an app that falls silent loses the film it was handed", st == 404 and gone.get("http_error") == 404, str([st, gone])[:200])
 
         r = call("POST", "/auth/password", {"current": "watching films only", "new": "a brand new passphrase"}, headers=guest)
         second = call("POST", "/auth/login", {"name": "guest", "password": "a brand new passphrase"}, headers=outside, raw=True)

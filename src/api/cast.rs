@@ -54,6 +54,43 @@ pub struct Control {
     position: Option<f64>,
 }
 
+/// A phone away from home plays a film on a television near it, which it drives itself: the server cannot reach that
+/// television, so the phone fetches the film here and hands it on.
+pub async fn away_start(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<cast::AwayStart>) -> Result<Json<Value>> {
+    let device = who.device.as_ref().ok_or_else(|| AppError::Forbidden("only the apps play on a television through themselves".into()))?;
+    if who.seen.home {
+        return Err(AppError::bad("at home the server plays on televisions itself: choose one from its list"));
+    }
+    let file = req.file;
+    if !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {
+        return Err(AppError::Forbidden("apps show films and videos; photos stay on the web client at home".into()));
+    }
+    let answer = cast::away_start(&app, device.id, req).await?;
+    let _ = blocking(|| -> Result<()> {
+        let c = app.db.get()?;
+        let item: Option<i64> = c.query_row("SELECT item_id FROM files WHERE id=?1", [file], |r| r.get(0)).ok();
+        crate::devices::log(&c, device.id, "television", item, Some(file), &who.seen)
+    });
+    Ok(Json(answer))
+}
+
+/// How the television a phone drives away from home plays, every few seconds and at each change.
+pub async fn away_beat(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Path(key): Path<String>,
+    Json(beat): Json<cast::AwayBeat>,
+) -> Result<Json<Value>> {
+    let device = who.device.as_ref().ok_or_else(|| AppError::not_found("no such film"))?;
+    Ok(Json(blocking(|| cast::away_beat(&app, device.id, &key, beat))?))
+}
+
+/// The phone stopped the television it drove away from home.
+pub async fn away_end(State(app): State<AppState>, Extension(who): Extension<Who>, Path(key): Path<String>) -> Result<Json<Value>> {
+    let device = who.device.as_ref().ok_or_else(|| AppError::not_found("no such film"))?;
+    Ok(Json(blocking(|| cast::away_end(&app, device.id, &key))))
+}
+
 pub async fn control(State(app): State<AppState>, Json(c): Json<Control>) -> Result<Json<Value>> {
     Ok(Json(app.cast.control(&c.tv, &c.action, c.position)?))
 }
@@ -79,11 +116,22 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<String>) -> Resu
 /// stream, or the file as it is, and the film's poster and subtitles.
 /// Google's player on the television reads them from a page of its own, so
 /// they are open to every page.
-pub async fn media(State(app): State<AppState>, Path((key, name)): Path<(String, String)>, req: Request) -> Result<Response> {
-    let handed = app.cast.handed(&key);
+///
+/// A key handed to a phone away from home opens nothing without that phone's token: the phone's relay fetches the
+/// film with it, and the television near the phone never comes here.
+pub async fn media(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Path((key, name)): Path<(String, String)>,
+    req: Request,
+) -> Result<Response> {
+    let handed = app.cast.handed(&key).filter(|h| h.device.is_none() || h.device == who.device.as_ref().map(|d| d.id));
     if let Some(h) = &handed {
         // Whatever it asks for first, the television reaches this server.
         h.fetched.store(true, std::sync::atomic::Ordering::Relaxed);
+        if h.device.is_some() {
+            app.cast.heard(&key);
+        }
     }
     if req.method() == Method::OPTIONS {
         return Ok(open_to_all(StatusCode::NO_CONTENT.into_response()));

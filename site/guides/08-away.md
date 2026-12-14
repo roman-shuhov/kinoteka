@@ -1,5 +1,5 @@
 title: Watch away from home
-summary: Let paired phones watch from anywhere, encrypted by the server itself, and decide which ones may.
+summary: Let paired phones watch from anywhere, and on the television where they are, encrypted by the server itself.
 ---
 Out of the box only the home network gets in. Every connection is sorted by the address it comes from: the private ranges (`192.168.x.x`, `10.x.x.x` and the rest) are home, everything else is outside. Two switches under **Settings → Access** decide what each side may do.
 
@@ -16,6 +16,14 @@ Out of the box only the home network gets in. Every connection is sorted by the 
 4. Allow each app under **Settings → Phones and other devices**. The first app paired may go out at once; every other one waits for one tap from you.
 
 Away from home the app connects with HTTPS and trusts exactly the certificate it saw at home. No certificate authority is involved and nothing on the internet is asked. The same list shows each app, where it was last seen from, and what it watched; unpairing one cuts it off at once.
+
+## On a television where you are
+
+Away from home, the TV button on a film's page lists the televisions with Google Cast on the Wi-Fi your phone is on: a hotel room's, a friend's. The phone plays the film there itself. It fetches the film from home over its own encrypted connection and passes it on to the television, answering only that television and only for that film. Nothing more has to be set up for it than the steps above.
+
+- The phone stays with the television, as the film comes through it. On Android it keeps going with the screen off, with pause and stop in its notification. On an iPhone, Kinoteka stays open while the film plays, and its screen goes dark after half a minute. If the iPhone locks anyway, the television plays what it already has and then stops; open Kinoteka and the film goes on from there.
+- The film comes out of your home's upload, so a slow upload can make a large film stop to load.
+- Phone and television have to see each other on the Wi-Fi. Many hotel networks keep guests' devices apart, and then no television shows up.
 
 ## A browser from outside
 
