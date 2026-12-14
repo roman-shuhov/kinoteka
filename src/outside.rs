@@ -5,10 +5,13 @@
 //! address the home router reports for itself. The router is asked with NAT-PMP, which UniFi, OpenWrt, pfSense and
 //! most routers with UPnP turned on answer on the network's gateway: a question on the home network, nothing on the
 //! internet. When the owner chooses, the router is also asked to forward the port, and asked again every half hour.
+//! Only where the owner allows it, and the router does not say, the address is looked up on the internet instead
+//! (Cloudflare, then ipify): the one question this module ever sends out.
 //!
 //! Settings: `outside.address` (typed, may be empty), `outside.port` (the port as seen from outside; empty: the
 //! server's own), `outside.router` (`ask`: learn the public address, the default; `map`: also forward the port;
-//! `off`: leave the router alone).
+//! `off`: leave the router alone), `outside.lookup` (look the address up on the internet when the router does not
+//! say; off unless switched on).
 
 use crate::api::AppState;
 use crate::db::Db;
@@ -28,9 +31,14 @@ pub const REFRESH: Duration = Duration::from_secs(30 * 60);
 #[derive(Clone, Debug, Default)]
 struct Found {
     public: Option<Ipv4Addr>,
+    /// Where the public address came from: `router`, or `internet` when it was looked up there.
+    source: Option<&'static str>,
     /// The port the router forwards to this server, when it was asked to.
     mapped: Option<u16>,
+    /// What went wrong asking the router.
     error: Option<String>,
+    /// What went wrong looking the address up on the internet.
+    lookup_error: Option<String>,
     checked_at: Option<i64>,
 }
 
@@ -47,6 +55,11 @@ pub enum Router {
     Off,
     Ask,
     Map,
+}
+
+/// Whether the owner allows the address to be looked up on the internet when the router does not say.
+pub fn lookup_allowed(db: &Db) -> bool {
+    db.setting_bool("outside.lookup", false)
 }
 
 pub fn router_setting(db: &Db) -> Router {
@@ -89,17 +102,26 @@ impl Outside {
             IpAddr::V6(_) => None,
         });
         let mut found = Found { checked_at: Some(now()), ..Found::default() };
+        // What the router reports as its own address when that is not one the internet can reach.
+        let mut router_said: Option<Ipv4Addr> = None;
+        let listens_here = app.cfg.bind.ip().is_loopback();
         match (choice, gateway) {
             (Router::Off, _) => {}
-            _ if app.cfg.bind.ip().is_loopback() => {
+            _ if listens_here => {
                 found.error = Some("the server listens only on this machine, so nothing outside it can reach the server".into())
             }
             (_, None) => found.error = Some("the server sees no IPv4 gateway to ask".into()),
             (choice, Some(gateway)) => {
                 let router = SocketAddr::from((gateway, NAT_PMP_PORT));
                 match public_address(router).await {
-                    Ok(ip) => found.public = Some(ip),
-                    Err(e) => found.error = Some(e),
+                    Ok(ip) => {
+                        found.public = Some(ip);
+                        found.source = Some("router");
+                    }
+                    Err((e, said)) => {
+                        found.error = Some(e);
+                        router_said = said;
+                    }
                 }
                 if choice == Router::Map && found.error.is_none() {
                     match map_port(router, port, external, MAPPING_SECONDS).await {
@@ -109,8 +131,28 @@ impl Outside {
                 }
             }
         }
+        // The router did not say: where the owner allows it, the internet is asked. Not behind a provider's shared
+        // address, which nothing outside can reach whatever it is called.
+        if found.public.is_none() && !listens_here && !router_said.is_some_and(is_shared) && crate::api::blocking(|| lookup_allowed(db)) {
+            if app.cfg.offline {
+                found.lookup_error = Some("the server runs in offline mode, so nothing is fetched from the internet".into());
+            } else {
+                let services = app.cfg.ip_lookup.clone();
+                match tokio::task::spawn_blocking(move || look_up(&services)).await {
+                    Ok(Ok(ip)) => {
+                        found.public = Some(ip);
+                        found.source = Some("internet");
+                    }
+                    Ok(Err(e)) => found.lookup_error = Some(e),
+                    Err(e) => found.lookup_error = Some(e.to_string()),
+                }
+            }
+        }
         if let Some(e) = &found.error {
             tracing::debug!("outside address: {e}");
+        }
+        if let Some(e) = &found.lookup_error {
+            tracing::warn!("looking up the home's address on the internet: {e}");
         }
         *self.found.lock().unwrap() = found;
     }
@@ -145,8 +187,11 @@ impl Outside {
         out["router"] = json!({
             "choice": match crate::api::blocking(|| router_setting(&app.db)) { Router::Off => "off", Router::Ask => "ask", Router::Map => "map" },
             "public": found.public.map(|p| p.to_string()),
+            "source": found.source,
             "mapped": found.mapped,
             "error": found.error,
+            "lookup": crate::api::blocking(|| lookup_allowed(&app.db)),
+            "lookup_error": found.lookup_error,
             "checked_at": found.checked_at,
         });
         out
@@ -189,14 +234,51 @@ fn result_text(code: u16) -> &'static str {
     }
 }
 
-/// The router's public address.
-async fn public_address(router: SocketAddr) -> Result<Ipv4Addr, String> {
-    let answer = ask(router, &[0, 0], 12).await?;
+/// Whether an address can be reached from the internet at all.
+fn reachable(ip: Ipv4Addr) -> bool {
+    !(ip.is_unspecified()
+        || ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || is_shared(ip)
+        || ip.is_broadcast()
+        || ip.is_multicast())
+}
+
+/// The router's public address. When the router answers with one the internet cannot reach, that one comes with the
+/// reason.
+async fn public_address(router: SocketAddr) -> Result<Ipv4Addr, (String, Option<Ipv4Addr>)> {
+    let answer = ask(router, &[0, 0], 12).await.map_err(|e| (e, None))?;
     let ip = Ipv4Addr::new(answer[8], answer[9], answer[10], answer[11]);
-    if ip.is_unspecified() || ip.is_private() || ip.is_loopback() || ip.is_link_local() || is_shared(ip) {
-        return Err(format!("the router's own address on the internet is {ip}, which is not reachable from outside (another router or the provider is in front of it)"));
+    if !reachable(ip) {
+        return Err((
+            format!("the router's own address on the internet is {ip}, which is not reachable from outside (another router or the provider is in front of it)"),
+            Some(ip),
+        ));
     }
     Ok(ip)
+}
+
+/// The address an answer from a "what is my address" service names: Cloudflare's `ip=…` line, or the bare address.
+pub fn address_in(answer: &str) -> Option<Ipv4Addr> {
+    let text = answer.lines().find_map(|l| l.strip_prefix("ip=")).unwrap_or(answer);
+    text.trim().parse::<Ipv4Addr>().ok().filter(|ip| reachable(*ip))
+}
+
+/// Asks the services, one after another, which address the home's connection has.
+fn look_up(services: &[String]) -> Result<Ipv4Addr, String> {
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(8)).timeout(Duration::from_secs(12)).build();
+    let mut why = String::from("no service to ask");
+    for url in services {
+        match agent.get(url).call().map_err(|e| e.to_string()).and_then(|r| r.into_string().map_err(|e| e.to_string())) {
+            Ok(body) => match address_in(&body) {
+                Some(ip) => return Ok(ip),
+                None => why = format!("{url} did not name an address the internet can reach"),
+            },
+            Err(e) => why = format!("{url} did not answer ({e})"),
+        }
+    }
+    Err(why)
 }
 
 /// 100.64.0.0/10: carrier-grade NAT, a provider's network, never reachable from outside.
@@ -231,6 +313,16 @@ pub fn start(app: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_read_from_what_the_services_answer() {
+        assert_eq!(address_in("fl=1\nh=1.1.1.1\nip=203.0.113.7\nts=1\n"), Some(Ipv4Addr::new(203, 0, 113, 7)));
+        assert_eq!(address_in(" 198.51.100.20\n"), Some(Ipv4Addr::new(198, 51, 100, 20)));
+        assert_eq!(address_in("ip=192.168.1.2"), None, "a home address is no use from outside");
+        assert_eq!(address_in("ip=100.72.1.9"), None, "nor a provider's shared one");
+        assert_eq!(address_in("ip=2001:db8::1"), None);
+        assert_eq!(address_in("<html>blocked</html>"), None);
+    }
 
     #[test]
     fn typed_addresses_are_cleaned() {
@@ -281,7 +373,7 @@ mod tests {
     #[tokio::test]
     async fn a_router_behind_another_one_is_no_help() {
         let at = router([100, 70, 1, 2]);
-        assert!(public_address(at).await.unwrap_err().contains("not reachable from outside"));
+        assert!(public_address(at).await.unwrap_err().0.contains("not reachable from outside"));
         let at = router([192, 168, 0, 10]);
         assert!(public_address(at).await.is_err());
     }
@@ -290,6 +382,6 @@ mod tests {
     async fn silence_is_reported_in_words() {
         let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let error = public_address(quiet.local_addr().unwrap()).await.unwrap_err();
-        assert!(error.contains("did not answer"), "{error}");
+        assert!(error.0.contains("did not answer"), "{}", error.0);
     }
 }

@@ -29,6 +29,7 @@ mod search;
 mod sets;
 mod setup;
 mod smart;
+mod subjects;
 mod tls;
 mod tmdb;
 mod translit;
@@ -440,6 +441,12 @@ fn serve(args: ServeArgs) -> Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect(),
+        // Cloudflare by its IPv4 address, which answers with the IPv4 address it saw; ipify's IPv4-only name next.
+        ip_lookup: env_or("KINOTEKA_IP_LOOKUP", "https://1.1.1.1/cdn-cgi/trace,https://api.ipify.org")
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
     };
     for dir in [cfg.cache_dir(), cfg.meta_dir(), cfg.plugins_dir()] {
         std::fs::create_dir_all(&dir)?;

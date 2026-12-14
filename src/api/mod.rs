@@ -184,6 +184,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/collections"
         | "/collections/{id}"
         | "/collections/{id}/art/{name}"
+        | "/collections/{id}/media/{media}"
         | "/collections/{id}/theme"
         | "/search/suggest"
         | "/fetch/progress"
@@ -504,6 +505,7 @@ pub fn router(state: AppState) -> Router {
         .route("/collections/{id}/items/{item}", delete(items::collection_remove))
         .route("/collections/{id}/art/{name}", get(items::collection_art))
         .route("/collections/{id}/theme", get(items::collection_theme))
+        .route("/collections/{id}/media/{media}", get(items::collection_media).delete(items::collection_media_remove))
         .route("/collections/{id}/fetch", post(items::collection_fetch))
         .route("/items/{id}/hide", post(items::hide).delete(items::unhide))
         .route("/search/suggest", get(items::suggest))

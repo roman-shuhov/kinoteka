@@ -1,8 +1,10 @@
-//! Collections that keep themselves up to date. Three kinds:
+//! Collections that keep themselves up to date. Four kinds:
 //!
-//! - **Studios**: the films of a studio whose name stands for a body of work people look for as one (Studio Ghibli,
-//!   Pixar, Soyuzmultfilm…), once the library has two of them.
-//! - **Directors**: the films of anyone who directed three or more of the library's films.
+//! - **Studios**: the films of every studio that made two or more of the library's films (one of the two studios a
+//!   film names first), and of the studios whose name stands for a body of work people look for as one (Studio
+//!   Ghibli, Pixar, Soyuzmultfilm…), under the name people know them by.
+//! - **Directors** and **actors**: the films of the best known of them, with the best rated films, who directed or
+//!   starred in two or more of the library's films; twenty of each at most.
 //! - **Searches someone kept**: any search (`genre:animation year:1980s`), kept as a collection of their own.
 //!
 //! Each is a search (its `rule`); what it holds is worked out again whenever titles change. A studio's or director's
@@ -73,9 +75,58 @@ const STUDIOS: &[(&str, Option<&str>, &str)] = &[
     ("Bazelevs", Some("Базелевс"), "bazelevs"),
 ];
 
-/// Films a studio needs in the library before it is a collection, and films a director needs.
+/// Films a studio needs in the library before it is a collection, and films a director or actor needs.
 const STUDIO_FILMS: usize = 2;
-const DIRECTOR_FILMS: i64 = 3;
+const PERSON_FILMS: i64 = 2;
+/// How many directors, and how many actors, get a collection of their own.
+const TOP_PEOPLE: usize = 20;
+/// An actor's film counts when they are among the first this many names of its cast.
+const STARRING: i64 = 5;
+/// What a film with no rating is taken to be rated, and how much the guess weighs against a person's real ratings.
+const PRIOR_RATING: f64 = 6.5;
+const PRIOR_WEIGHT: f64 = 2.0;
+
+/// How a director or actor ranks: how well known they are, how well their films in the library are rated, and how
+/// many of them there are.
+pub fn rank(films: i64, rating_sum: f64, rated: i64, popularity: Option<f64>) -> f64 {
+    let mean = (rating_sum + PRIOR_RATING * PRIOR_WEIGHT) / (rated as f64 + PRIOR_WEIGHT);
+    let fame = (1.0 + popularity.unwrap_or(0.0).max(0.0)).ln().max(0.5);
+    (mean - 5.0).max(0.2) * fame * (films as f64).sqrt()
+}
+
+/// The directors or actors (`role`) who get a collection: two films or more in the library, the best ranked first.
+fn top_people(conn: &Connection, role: &str) -> rusqlite::Result<Vec<String>> {
+    let billing = if role == "actor" { format!("AND cr.ord < {STARRING}") } else { String::new() };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT pe.name, COUNT(DISTINCT i.id), COALESCE(SUM(i.rating), 0), COUNT(i.rating), MAX(pe.popularity)
+         FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
+         WHERE cr.role=?1 {billing} AND i.kind='movie' AND i.hidden=0 AND {}
+         GROUP BY pe.id HAVING COUNT(DISTINCT i.id) >= ?2",
+        model::not_a_copy("i")
+    ))?;
+    let rows = stmt.query_map(params![role, PERSON_FILMS], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<f64>>(4)?))
+    })?;
+    let mut ranked: Vec<(f64, String)> = Vec::new();
+    for row in rows {
+        let (name, films, sum, rated, popularity) = row?;
+        ranked.push((rank(films, sum, rated, popularity), name));
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(ranked.into_iter().take(TOP_PEOPLE).map(|(_, name)| name).collect())
+}
+
+/// The studios that made two or more of the library's films, as one of the two studios a film names first.
+fn many_film_studios(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT co.name FROM companies co JOIN items i ON i.id=co.item_id
+         WHERE co.ord < 2 AND i.kind='movie' AND i.hidden=0 AND {}
+         GROUP BY co.name HAVING COUNT(DISTINCT i.id) >= ?1 ORDER BY co.name",
+        model::not_a_copy("i")
+    ))?;
+    let rows = stmt.query_map([STUDIO_FILMS as i64], |r| r.get(0))?;
+    rows.collect()
+}
 
 fn dismissed(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let v: Option<String> = conn.query_row("SELECT value FROM settings WHERE key='collections.dismissed'", [], |r| r.get(0)).optional()?;
@@ -90,10 +141,10 @@ fn set_dismissed(conn: &Connection, list: &[String]) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Called when a collection is deleted: a studio's or director's one is not made again.
+/// Called when a collection is deleted: a studio's, director's or actor's one is not made again.
 pub fn dismiss(conn: &Connection, kind: &str, rule: Option<&str>) -> rusqlite::Result<()> {
     let Some(rule) = rule.and_then(Rule::parse) else { return Ok(()) };
-    if !matches!(kind, "studio" | "director") {
+    if !matches!(kind, "studio" | "director" | "actor") {
         return Ok(());
     }
     let mut list = dismissed(conn)?;
@@ -155,11 +206,13 @@ pub fn refresh_one(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Makes the studios' and directors' collections the library calls for, drops those it no longer does, and fills
-/// every collection that keeps to a search.
+/// Makes the studios', directors' and actors' collections the library calls for, drops those it no longer does, and
+/// fills every collection that keeps to a search.
 pub fn refresh(conn: &mut Connection, russian: bool) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     let dismissed = dismissed(&tx)?;
+    // The searches of the collections made by themselves that are still wanted, of each kind.
+    let mut wanted: Vec<(&str, String)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for (english, ru, word) in STUDIOS {
         if seen.contains(word) {
@@ -170,33 +223,43 @@ pub fn refresh(conn: &mut Connection, russian: bool) -> rusqlite::Result<()> {
         let films = model::matching_ids(&tx, &rule.query())?.len();
         let name = if russian { ru.unwrap_or(english) } else { english };
         keep_auto(&tx, "studio", name, &rule, films >= STUDIO_FILMS, &dismissed)?;
+        if films >= STUDIO_FILMS {
+            wanted.push(("studio", rule.q));
+        }
+    }
+    // Every other studio with two films or more, under its own name: one of those above already has its films.
+    let known = |name: &str| {
+        let folded = crate::util::search_key(&[Some(name)]);
+        STUDIOS.iter().any(|(_, _, word)| folded.contains(word))
+    };
+    for name in many_film_studios(&tx)?.into_iter().filter(|n| !known(n)) {
+        let rule = Rule { q: term(Field::Studio, &name), kind: Some("movie".into()), except: Vec::new() };
+        keep_auto(&tx, "studio", &name, &rule, true, &dismissed)?;
+        wanted.push(("studio", rule.q));
     }
 
-    let directors: Vec<String> = {
-        let mut stmt = tx.prepare(&format!(
-            "SELECT pe.name FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
-             WHERE cr.role='director' AND i.kind='movie' AND i.hidden=0 AND {}
-             GROUP BY pe.id HAVING COUNT(DISTINCT i.id) >= ?1 ORDER BY pe.name",
-            model::not_a_copy("i")
-        ))?;
-        let rows = stmt.query_map([DIRECTOR_FILMS], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let rules: Vec<(Rule, &String)> = directors
-        .iter()
-        .map(|name| (Rule { q: term(Field::Director, name), kind: Some("movie".into()), except: Vec::new() }, name))
-        .collect();
-    for (rule, name) in &rules {
-        keep_auto(&tx, "director", name, rule, true, &dismissed)?;
+    let directors = top_people(&tx, "director")?;
+    for name in &directors {
+        let rule = Rule { q: term(Field::Director, name), kind: Some("movie".into()), except: Vec::new() };
+        keep_auto(&tx, "director", name, &rule, true, &dismissed)?;
+        wanted.push(("director", rule.q));
     }
-    // A director with fewer films now than a collection needs.
-    let made: Vec<(i64, Option<String>)> = {
-        let mut stmt = tx.prepare("SELECT id, json_extract(rule, '$.q') FROM collections WHERE kind='director' AND auto=1")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // Someone who directs and stars keeps the collection of a director: collections go by name.
+    for name in top_people(&tx, "actor")?.iter().filter(|n| !directors.contains(n)) {
+        let rule = Rule { q: term(Field::Actor, name), kind: Some("movie".into()), except: Vec::new() };
+        keep_auto(&tx, "actor", name, &rule, true, &dismissed)?;
+        wanted.push(("actor", rule.q));
+    }
+    // Those the library no longer calls for: a studio with one film left, a person who fell out of the twenty.
+    let made: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, kind, json_extract(rule, '$.q') FROM collections WHERE kind IN ('studio', 'director', 'actor') AND auto=1",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for (id, q) in made {
-        if !rules.iter().any(|(r, _)| Some(&r.q) == q.as_ref()) {
+    for (id, kind, q) in made {
+        if !wanted.iter().any(|(k, w)| *k == kind && Some(w) == q.as_ref()) {
             tx.execute("DELETE FROM collections WHERE id=?1", [id])?;
         }
     }
@@ -295,13 +358,20 @@ mod tests {
         film(&c, 2, "Princess Mononoke", 1997, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 3, "Heat", 1995, "Warner Bros. Pictures", "Michael Mann");
         refresh(&mut c, false).unwrap();
-        assert_eq!(collections(&c), vec![("Studio Ghibli".into(), "studio".into(), 2)]);
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2), ("Studio Ghibli".into(), "studio".into(), 2)]);
 
-        // A third film by one director makes theirs; a studio nobody looks for as one makes none.
+        // A second film by one director makes theirs; a studio with one film makes none.
         film(&c, 4, "My Neighbor Totoro", 1988, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 5, "The Insider", 1999, "Touchstone Pictures", "Michael Mann");
         refresh(&mut c, false).unwrap();
-        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 3), ("Studio Ghibli".into(), "studio".into(), 3)]);
+        assert_eq!(
+            collections(&c),
+            vec![
+                ("Hayao Miyazaki".into(), "director".into(), 3),
+                ("Michael Mann".into(), "director".into(), 2),
+                ("Studio Ghibli".into(), "studio".into(), 3)
+            ]
+        );
         let order: Vec<i64> = {
             let mut stmt = c
                 .prepare(
@@ -313,16 +383,63 @@ mod tests {
         assert_eq!(order, vec![4, 2, 1], "oldest first");
 
         // Hidden films do not count; one deleted by its owner stays away.
-        c.execute("UPDATE items SET hidden=1 WHERE id=4", []).unwrap();
+        c.execute("UPDATE items SET hidden=1 WHERE id IN (4, 5)", []).unwrap();
         refresh(&mut c, false).unwrap();
-        assert_eq!(collections(&c), vec![("Studio Ghibli".into(), "studio".into(), 2)]);
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2), ("Studio Ghibli".into(), "studio".into(), 2)]);
         let (id, kind, rule): (i64, String, Option<String>) = c
             .query_row("SELECT id, kind, rule FROM collections WHERE kind='studio'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap();
         dismiss(&c, &kind, rule.as_deref()).unwrap();
         c.execute("DELETE FROM collections WHERE id=?1", [id]).unwrap();
         refresh(&mut c, false).unwrap();
-        assert!(collections(&c).is_empty());
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2)]);
+    }
+
+    #[test]
+    fn any_studio_with_two_films_and_the_best_known_actors_make_collections() {
+        let (_dir, db) = library();
+        let mut c = db.get().unwrap();
+        let star = |c: &Connection, film: i64, name: &str, ord: i64| {
+            c.execute("INSERT OR IGNORE INTO people(name) VALUES(?1)", [name]).unwrap();
+            c.execute(
+                "INSERT INTO credits(item_id, person_id, role, ord) SELECT ?1, id, 'actor', ?3 FROM people WHERE name=?2",
+                params![film, name, ord],
+            )
+            .unwrap();
+        };
+        film(&c, 1, "Heat", 1995, "Warner Bros. Pictures", "Michael Mann");
+        film(&c, 2, "The Departed", 2006, "Warner Bros. Pictures", "Martin Scorsese");
+        film(&c, 3, "Taxi Driver", 1976, "Columbia Pictures", "Martin Scorsese");
+        c.execute("UPDATE items SET rating=8.3", []).unwrap();
+        star(&c, 1, "Robert De Niro", 0);
+        star(&c, 2, "Robert De Niro", 9);
+        star(&c, 1, "Al Pacino", 0);
+        star(&c, 2, "Leonardo DiCaprio", 0);
+        // Martin Scorsese plays in one of his own films, which counts for an actor's collection too.
+        star(&c, 3, "Martin Scorsese", 1);
+        star(&c, 2, "Martin Scorsese", 2);
+        refresh(&mut c, false).unwrap();
+        assert_eq!(
+            collections(&c),
+            vec![("Martin Scorsese".into(), "director".into(), 2), ("Warner Bros. Pictures".into(), "studio".into(), 2),],
+            "De Niro was ninth on the cast of one of his two, which does not count; Scorsese keeps the collection of a director"
+        );
+        star(&c, 3, "Robert De Niro", 0);
+        star(&c, 3, "Al Pacino", 1);
+        c.execute("UPDATE people SET popularity=40 WHERE name='Al Pacino'", []).unwrap();
+        refresh(&mut c, false).unwrap();
+        let now = collections(&c);
+        assert!(now.contains(&("Al Pacino".into(), "actor".into(), 2)), "{now:?}");
+        assert!(now.contains(&("Robert De Niro".into(), "actor".into(), 3)), "starring in two now, and in the third besides: {now:?}");
+    }
+
+    #[test]
+    fn the_best_known_with_the_best_rated_films_come_first() {
+        let known = rank(3, 24.0, 3, Some(50.0));
+        assert!(known > rank(3, 24.0, 3, Some(1.0)), "fame counts");
+        assert!(known > rank(3, 15.0, 3, Some(50.0)), "ratings count");
+        assert!(known > rank(2, 16.0, 2, Some(50.0)), "more films count");
+        assert!(rank(2, 0.0, 0, None) > 0.0, "a person nobody rated still ranks");
     }
 
     #[test]

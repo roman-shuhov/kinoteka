@@ -8,6 +8,10 @@
 //! themselves come from YouTube or Vimeo through `yt-dlp`, a separate program
 //! the server starts. Everything pulled is stored in the data folder and
 //! plays without internet from then on.
+//!
+//! The pages of studios, directors and actors get their theme, trailers of the
+//! films the library lacks, and interviews and documentaries the same way;
+//! those found by a search on YouTube, through `yt-dlp` too.
 
 use crate::config::{Config, VERSION};
 use crate::db::Db;
@@ -208,6 +212,72 @@ pub fn set_theme_lookup(cfg: &Config, set: i64) -> Result<Option<String>> {
 pub const MEDIA_KINDS: [&str; 3] = ["trailer", "extras", "theme"];
 
 /// The setting `fetch.media` as a list: the kinds of media a fetch also gets. Empty unless someone chose some.
+/// A video a search on YouTube found: its id, title, length in seconds, how often it was watched, and whose it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub title: String,
+    pub duration: f64,
+    pub views: u64,
+    pub channel: String,
+}
+
+/// The videos of one line of `yt-dlp --flat-playlist --dump-json`; anything else is passed over.
+pub fn found_of(line: &str) -> Option<Found> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let id = v["id"].as_str().filter(|id| is_video_id(id))?.to_string();
+    Some(Found {
+        id,
+        title: v["title"].as_str().unwrap_or("").to_string(),
+        duration: v["duration"].as_f64().unwrap_or(0.0),
+        views: v["view_count"].as_u64().unwrap_or(0),
+        channel: v["channel"].as_str().or_else(|| v["uploader"].as_str()).unwrap_or("").to_string(),
+    })
+}
+
+/// Searches YouTube through yt-dlp, which lists what it finds without downloading anything: up to `max` videos.
+pub fn search(cfg: &Config, query: &str, max: usize) -> Result<Vec<Found>> {
+    if cfg.offline {
+        return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+    }
+    let mut cmd = Command::new(&cfg.ytdlp);
+    cmd.args(["--ignore-config", "--flat-playlist", "--dump-json", "--no-colors", "--socket-timeout", "30"]);
+    cmd.args(&cfg.ytdlp_args);
+    // The search is one argument after "--": nothing in it can be taken for an option.
+    cmd.arg("--").arg(format!("ytsearch{}:{}", max.clamp(1, 20), query.replace(['\n', '\r'], " ")));
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::unavailable(format!("yt-dlp could not be started ({e}); install it on the server to find videos")))?;
+    let done = Arc::new(AtomicBool::new(false));
+    let (flag, pid) = (done.clone(), child.id() as i32);
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !flag.load(Ordering::SeqCst) {
+            if started.elapsed() > Duration::from_secs(90) {
+                // SAFETY: signalling our own child process.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+    let mut found = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).take(4 * 1024 * 1024).lines().map_while(|l| l.ok()) {
+            if let Some(f) = found_of(&line) {
+                found.push(f);
+            }
+        }
+    }
+    let status = child.wait();
+    done.store(true, Ordering::SeqCst);
+    if found.is_empty() && !status.is_ok_and(|s| s.success()) {
+        return Err(AppError::unavailable("the search on YouTube did not answer"));
+    }
+    Ok(found)
+}
+
 pub fn media_setting(db: &Db) -> Vec<String> {
     let stored = db.setting("fetch.media").unwrap_or_default();
     MEDIA_KINDS.iter().filter(|k| stored.split(',').any(|s| s.trim() == **k)).map(|k| k.to_string()).collect()
@@ -286,12 +356,18 @@ pub struct Listing {
 #[derive(Clone, Debug, Serialize)]
 pub struct Job {
     pub id: u64,
-    /// The title the download is for; 0 for the theme of a set of films.
+    /// The title the download is for; 0 for the theme of a set of films, and for what a studio's or person's page gets.
     pub item_id: i64,
     pub item_title: String,
     /// The set of films (TMDB's id) a set's theme is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_tmdb: Option<i64>,
+    /// The studio or person (`company` or `person`, and TMDB's id) a page's theme or video is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<(String, i64)>,
+    /// The film a trailer on such a page is of, by TMDB's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub film: Option<i64>,
     /// `video` or `theme`
     pub what: &'static str,
     pub key: String,
@@ -519,6 +595,8 @@ impl PullManager {
                 item_id,
                 item_title: info.title.clone(),
                 set_tmdb: None,
+                subject: None,
+                film: None,
                 what: w.what,
                 key: w.key,
                 name: w.name,
@@ -563,6 +641,8 @@ impl PullManager {
             item_id: 0,
             item_title: name.to_string(),
             set_tmdb: Some(set),
+            subject: None,
+            film: None,
             what: "set-theme",
             key,
             name: "Theme".into(),
@@ -582,6 +662,68 @@ impl PullManager {
     /// The downloads for one set of films.
     pub fn set_jobs(&self, set: i64) -> Vec<Job> {
         self.jobs.lock().unwrap().iter().filter(|j| j.set_tmdb == Some(set)).cloned().collect()
+    }
+
+    /// Queues the theme (`what` = `theme`) or a video (`trailer`, `interview`, `documentary`) of a studio's or
+    /// person's page, unless it is queued or there already. `label` names it on the page; `film` is the film a
+    /// trailer is of.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_subject(
+        &self,
+        subject: (&str, i64),
+        name: &str,
+        what: &str,
+        key: String,
+        label: &str,
+        film: Option<i64>,
+        auto: bool,
+    ) -> Result<Option<Job>> {
+        if self.cfg.offline {
+            return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+        }
+        if source_url(&key).is_none() {
+            return Err(AppError::bad(format!("\"{key}\" is not something that can be pulled")));
+        }
+        let (kind, tmdb) = subject;
+        let have: Option<i64> = self
+            .db
+            .get()?
+            .query_row("SELECT id FROM subject_media WHERE kind=?1 AND tmdb_id=?2 AND origin=?3", params![kind, tmdb, key], |r| r.get(0))
+            .optional()?;
+        if have.is_some() {
+            return Ok(None);
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        let mine = |j: &Job| j.subject.as_ref().is_some_and(|(k, t)| k == kind && *t == tmdb);
+        if jobs.iter().any(|j| mine(j) && j.key == key && j.finished_at.is_none()) {
+            return Ok(None);
+        }
+        let job = Job {
+            id: self.next_id.fetch_add(1, Ordering::SeqCst),
+            item_id: 0,
+            item_title: name.to_string(),
+            set_tmdb: None,
+            subject: Some((kind.to_string(), tmdb)),
+            film,
+            what: if what == "theme" { "subject-theme" } else { "subject-video" },
+            key,
+            name: label.to_string(),
+            extra_type: what.to_string(),
+            state: "queued",
+            auto,
+            percent: 0.0,
+            error: None,
+            created_at: now(),
+            finished_at: None,
+        };
+        let _ = self.queue.lock().unwrap().send(());
+        jobs.push(job.clone());
+        Ok(Some(job))
+    }
+
+    /// The downloads for one studio's or person's page.
+    pub fn subject_jobs(&self, kind: &str, tmdb: i64) -> Vec<Job> {
+        self.jobs.lock().unwrap().iter().filter(|j| j.subject.as_ref().is_some_and(|(k, t)| k == kind && *t == tmdb)).cloned().collect()
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Job)) {
@@ -623,7 +765,7 @@ impl PullManager {
                     j.percent = 100.0;
                     j.finished_at = Some(now());
                 });
-                if job.set_tmdb.is_none() {
+                if job.set_tmdb.is_none() && job.subject.is_none() {
                     let payload = self.db.get().map(|c| crate::api::items::item_event(&c, job.item_id)).unwrap_or(Value::Null);
                     self.events.emit("item.updated", payload);
                 }
@@ -649,7 +791,7 @@ impl PullManager {
         let work = self.work_dir(job.id);
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
-        let theme = job.what == "theme" || job.what == "set-theme";
+        let theme = matches!(job.what, "theme" | "set-theme" | "subject-theme");
 
         let mut cmd = Command::new(&self.cfg.ytdlp);
         cmd.args([
@@ -748,19 +890,85 @@ impl PullManager {
             .ok_or_else(|| AppError::unavailable("the download finished but produced no file"))?;
         let ext = crate::scan::names::ext_of(&produced);
         let safe_key = job.key.replace(':', "-");
-        let dir = match job.set_tmdb {
-            Some(set) => crate::sets::folder(&self.cfg, set),
-            None => self.cfg.meta_dir().join("items").join(job.item_id.to_string()).join(if theme { "music" } else { "extras" }),
+        // A page's video plays as it is on every screen: H.264 and AAC in MP4, converted here once if it came otherwise.
+        let produced = if job.what == "subject-video" { self.plain_mp4(&produced, &work)? } else { produced };
+        let ext = if job.what == "subject-video" { "mp4".to_string() } else { ext };
+        let dir = match (&job.subject, job.set_tmdb) {
+            (Some((kind, tmdb)), _) => crate::subjects::folder(&self.cfg, kind, *tmdb),
+            (None, Some(set)) => crate::sets::folder(&self.cfg, set),
+            (None, None) => self.cfg.meta_dir().join("items").join(job.item_id.to_string()).join(if theme { "music" } else { "extras" }),
         };
         std::fs::create_dir_all(&dir)?;
-        let dest = dir.join(format!("{safe_key}.{ext}"));
+        let dest = match &job.subject {
+            Some(_) => dir.join(format!("{}-{safe_key}.{ext}", job.extra_type)),
+            None => dir.join(format!("{safe_key}.{ext}")),
+        };
         if std::fs::rename(&produced, &dest).is_err() {
             std::fs::copy(&produced, &dest)?; // the cache may live on another disk
         }
-        match job.set_tmdb {
-            Some(set) => self.record_set_theme(set, job, &dest),
-            None => self.record(job, &dest),
+        match (&job.subject, job.set_tmdb) {
+            (Some((kind, tmdb)), _) => self.record_subject(kind, *tmdb, job, &dest),
+            (None, Some(set)) => self.record_set_theme(set, job, &dest),
+            (None, None) => self.record(job, &dest),
         }
+    }
+
+    /// The video as H.264 with AAC in MP4: as it came when it was so already, else converted once.
+    fn plain_mp4(&self, path: &Path, work: &Path) -> Result<PathBuf> {
+        let probe = probe_file(&self.cfg.ffprobe, path).map_err(|e| AppError::unavailable(format!("the video cannot be read: {e}")))?;
+        let h264 = probe.video.as_ref().is_some_and(|v| v.codec == "h264");
+        let aac = probe.audio.iter().all(|a| a.codec == "aac");
+        if h264 && aac && crate::scan::names::ext_of(path) == "mp4" {
+            return Ok(path.to_path_buf());
+        }
+        let out = work.join("converted.mp4");
+        let status = Command::new(&self.cfg.ffmpeg)
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(path)
+            .args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"])
+            .args(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"])
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| AppError::unavailable(format!("ffmpeg could not be started to convert the video ({e})")))?;
+        if !status.success() || !out.is_file() {
+            return Err(AppError::unavailable("the video could not be converted to play everywhere"));
+        }
+        Ok(out)
+    }
+
+    /// Keeps a page's downloaded theme or video. A new theme replaces the one there was.
+    fn record_subject(&self, kind: &str, tmdb: i64, job: &Job, path: &Path) -> Result<()> {
+        let duration = probe_file(&self.cfg.ffprobe, path).ok().map(|p| p.duration).filter(|d| *d > 0.0);
+        let what = job.extra_type.as_str();
+        let c = self.db.get()?;
+        if what == "theme" {
+            let old: Vec<(i64, String)> = {
+                let mut stmt = c.prepare("SELECT id, path FROM subject_media WHERE kind=?1 AND tmdb_id=?2 AND what='theme'")?;
+                let rows = stmt.query_map(params![kind, tmdb], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (id, old) in old.into_iter().filter(|(_, p)| Path::new(p) != path) {
+                c.execute("DELETE FROM subject_media WHERE id=?1", [id])?;
+                if Path::new(&old).starts_with(self.cfg.meta_dir()) {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+        }
+        let ord: i64 = c.query_row(
+            "SELECT COALESCE(MAX(ord), -1) + 1 FROM subject_media WHERE kind=?1 AND tmdb_id=?2 AND what=?3",
+            params![kind, tmdb, what],
+            |r| r.get(0),
+        )?;
+        c.execute(
+            "INSERT INTO subject_media(kind, tmdb_id, what, label, path, origin, film, duration, ord, added_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(path) DO UPDATE SET label=excluded.label, origin=excluded.origin, film=excluded.film, duration=excluded.duration",
+            params![kind, tmdb, what, job.name, path_str(path), job.key, job.film, duration, ord, now()],
+        )?;
+        Ok(())
     }
 
     /// Keeps a set's downloaded theme as the set's; the one it replaces is removed.
@@ -919,6 +1127,8 @@ mod tests {
             item_id: 1,
             item_title: String::new(),
             set_tmdb: None,
+            subject: None,
+            film: None,
             what: "video",
             key: format!("youtube:{id:011}"),
             name: String::new(),

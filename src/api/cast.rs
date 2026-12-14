@@ -56,7 +56,11 @@ pub struct Control {
 
 /// A phone away from home plays a film on a television near it, which it drives itself: the server cannot reach that
 /// television, so the phone fetches the film here and hands it on.
-pub async fn away_start(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<cast::AwayStart>) -> Result<Json<Value>> {
+pub async fn away_start(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Json(req): Json<cast::AwayStart>,
+) -> Result<Json<Value>> {
     let device = who.device.as_ref().ok_or_else(|| AppError::Forbidden("only the apps play on a television through themselves".into()))?;
     if who.seen.home {
         return Err(AppError::bad("at home the server plays on televisions itself: choose one from its list"));

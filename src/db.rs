@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -248,6 +248,49 @@ const SCHEMA_V10: &str = r#"
 CREATE INDEX items_unfetched_film ON items(sort_title, year) WHERE kind='movie' AND tmdb_id IS NULL;
 "#;
 
+/// Version 11: studios, directors and actors as subjects of collections of their own: what TMDB tells about each (a
+/// studio's history, a person's life, every film of theirs), and their pictures, theme and videos, kept in the data
+/// folder. TMDB's ids of studios, and how well known a person is, come with every fetch of a title.
+const SCHEMA_V11: &str = r#"
+ALTER TABLE companies ADD COLUMN tmdb_id INTEGER;   -- TMDB's id of the studio, from a fetch
+ALTER TABLE people ADD COLUMN popularity REAL;      -- how much TMDB's visitors look the person up: part of who gets a collection
+CREATE TABLE subjects(
+  kind TEXT NOT NULL,                    -- company | person
+  tmdb_id INTEGER NOT NULL,
+  lang TEXT NOT NULL,                    -- TMDB's tag (ru-RU) of the text
+  name TEXT,
+  overview TEXT,                         -- a studio's history, a person's life
+  facts TEXT NOT NULL DEFAULT '{}',      -- JSON: born, died, birthplace, known for; headquarters, country, homepage, parent
+  works TEXT NOT NULL DEFAULT '[]',      -- JSON: their films as TMDB lists them, those the library lacks too
+  image TEXT,                            -- the portrait or the logo, a file in the data folder
+  popularity REAL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY(kind, tmdb_id, lang)
+);
+CREATE TABLE subject_media(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,                    -- company | person
+  tmdb_id INTEGER NOT NULL,
+  what TEXT NOT NULL,                    -- photo | logo | wallpaper | theme | trailer | interview | documentary
+  label TEXT,
+  path TEXT NOT NULL UNIQUE,             -- a file in the data folder
+  origin TEXT,                           -- youtube:<id>, or the path of a TMDB picture
+  film INTEGER,                          -- the film a trailer is of, by TMDB's id
+  duration REAL,
+  ord INTEGER NOT NULL DEFAULT 0,
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX subject_media_of ON subject_media(kind, tmdb_id, what);
+CREATE TABLE subject_looks(
+  kind TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  what TEXT NOT NULL,                    -- theme | trailer | interview | documentary
+  checked_at INTEGER NOT NULL,
+  refused TEXT NOT NULL DEFAULT '[]',    -- JSON: youtube:<id> of videos someone removed, never taken again
+  PRIMARY KEY(kind, tmdb_id, what)
+);
+"#;
+
 /// Version 9: a title can be hidden from every list; a collection says what kind of group it is, and can be a search
 /// that keeps itself up to date; every studio a fetch names for a title; what TMDB tells about a set of films, and the
 /// set's theme music.
@@ -402,6 +445,9 @@ impl Db {
                 }
                 if version < 10 {
                     tx.execute_batch(SCHEMA_V10)?;
+                }
+                if version < 11 {
+                    tx.execute_batch(SCHEMA_V11)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

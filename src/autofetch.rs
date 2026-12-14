@@ -347,6 +347,9 @@ impl AutoFetch {
         if !kinds.is_empty() {
             self.media_pass(app, &kinds, scope.media)?;
         }
+        // The studios, directors and actors with collections of their own, for their pages: after the titles, so
+        // that their videos do not keep the titles' waiting.
+        crate::subjects::catch_up(app, &self.stop);
         Ok(())
     }
 
@@ -641,7 +644,7 @@ enum End {
 
 /// Says so when the disk the server keeps its data on has less room left
 /// than a run over the library is to leave (`keep_gb`; nought: no such limit).
-fn disk_low(app: &AppState, keep_gb: u64) -> Option<String> {
+pub(crate) fn disk_low(app: &AppState, keep_gb: u64) -> Option<String> {
     let free = crate::util::free_space(&app.cfg.data_dir)?;
     (free < keep_gb.saturating_mul(1 << 30)).then(|| format!("less than {keep_gb} GB is left on the disk the server keeps its data on"))
 }

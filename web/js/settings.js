@@ -266,16 +266,26 @@ function accessSection(ctx, a, users, devices) {
 /** How apps reach home from outside: the address they are given, the port, and what the router said. */
 function reachSection(ctx, r, listening) {
   const save = (body) => run(null, async () => { await api.put('/settings', body); toast(t('Saved changes')); ctx.later(() => ctx.refresh(), 1500); });
-  const address = h('input', { type: 'text', value: (r.addresses && r.router && r.addresses[0] !== r.router.public) ? r.addresses[0] || '' : '',
-    placeholder: t('home.example.com'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  // What the router says is the default: shown in the field, and what is typed there goes first.
+  const learnt = r.router && r.router.public;
+  const address = h('input', { type: 'text', value: (r.addresses && r.addresses[0] && r.addresses[0] !== learnt) ? r.addresses[0] : '',
+    placeholder: learnt || t('home.example.com'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
   const port = h('input', { type: 'number', min: '1', max: '65535', value: String(r.port), style: { maxWidth: '8rem' } });
   const router = r.router || {};
   const sentence = (s) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? '' : '.');
   const said = router.choice === 'off' ? t('The router is not asked.')
     : router.error ? sentence(tServer(router.error))
-    : router.public ? (router.mapped ? t`The router says the home’s address is ${router.public}, and forwards port ${router.mapped} to this server.`
+    : router.public && router.source === 'router' ? (router.mapped ? t`The router says the home’s address is ${router.public}, and forwards port ${router.mapped} to this server.`
       : t`The router says the home’s address is ${router.public}.`)
     : t('Asking the router…');
+  // Where the router does not say, the owner may let the server look the address up on the internet.
+  const lookedUp = router.lookup
+    ? (router.source === 'internet' ? t`Looked up on the internet: the home’s address is ${router.public}.`
+      : router.lookup_error ? sentence(tServer(router.lookup_error))
+        : router.source === 'router' ? t('Not needed while the router says.') : t('Looking it up…'))
+    : t('Off: nothing on the internet is asked.');
+  const lookup = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!router.lookup,
+    onchange: (e) => save({ 'outside.lookup': e.target.checked }) }), t('Look the address up on the internet when the router does not say'));
   const own = listening.replace(/^0\.0\.0\.0:|^\[::\]:/, '');
   return h('div', { class: 'reach' },
     h('h3', {}, t('Reaching home from outside')),
@@ -283,10 +293,15 @@ function reachSection(ctx, r, listening) {
     h('div', { class: 'field' }, h('span', {}, t('The router')),
       choiceRow(t('The router'), [['ask', t('Ask for the address')], ['map', t('Also forward the port')], ['off', t('Leave it alone')]], router.choice || 'ask',
         (v) => save({ 'outside.router': v })),
-      h('span', { class: `hint ${router.error ? 'warn' : ''}` }, said)),
+      h('span', { class: `hint ${router.error && router.source !== 'internet' ? 'warn' : ''}` }, said)),
+    h('div', { class: 'field' }, lookup,
+      h('span', { class: `hint ${router.lookup && router.lookup_error ? 'warn' : ''}` },
+        t('Asks Cloudflare (1.1.1.1), then ipify, which address the home’s connection has.'), ' ', lookedUp)),
     h('form', { onsubmit: (e) => { e.preventDefault(); save({ 'outside.address': address.value.trim(), 'outside.port': port.value.trim() }); } },
       h('div', { class: 'cols' },
-        field(t('Address from outside (optional)'), address, t('A name that follows the home’s address, such as one the router keeps up to date with dynamic DNS. Without one, apps use what the router says, and learn a new address the next time they are home.')),
+        field(t('Address from outside (optional)'), address, learnt
+          ? t('As the router says unless you type another: a name that follows the home’s address, such as one kept up to date with dynamic DNS, keeps apps in touch when the address changes while they are away.')
+          : t('A name that follows the home’s address, such as one the router keeps up to date with dynamic DNS. Without one, apps use what the router says, and learn a new address the next time they are home.')),
         field(t('Port from outside'), port, t`The port forwarded to this server (${own || listening}).`)),
       h('button', { class: 'btn', type: 'submit' }, t('Save'))),
     r.addresses && r.addresses.length

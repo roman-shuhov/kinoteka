@@ -47,6 +47,8 @@ pub struct Config {
     pub github_api: String,
     /// Where the open theme-song database (ThemerrDB) is read from, in order of preference.
     pub themes_api: Vec<String>,
+    /// Where the home's public address is looked up when the owner allows it, in order of preference.
+    pub ip_lookup: Vec<String>,
 }
 
 impl Config {

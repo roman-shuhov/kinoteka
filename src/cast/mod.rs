@@ -514,8 +514,8 @@ async fn prepare(
     }
     let start = start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
     let subtitles = model::subtitle_list(&file);
-    let subtitle =
-        subtitle.and_then(|id| subtitles.iter().find(|s| s["id"].as_str() == Some(id.as_str()) && s["supported"].as_bool() == Some(true)).cloned());
+    let subtitle = subtitle
+        .and_then(|id| subtitles.iter().find(|s| s["id"].as_str() == Some(id.as_str()) && s["supported"].as_bool() == Some(true)).cloned());
     let about = blocking(|| about(app, file.item_id))?;
 
     let tools = app.probed_tools().await;
@@ -564,9 +564,8 @@ async fn prepare(
         handed: Instant::now(),
         fetched,
     };
-    let text = subtitle.map(|s| {
-        (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string())
-    });
+    let text =
+        subtitle.map(|s| (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string()));
     Ok(Prepared { now, mime, start, duration, about, text })
 }
 
@@ -658,8 +657,7 @@ pub async fn away_start(app: &AppState, device: i64, req: AwayStart) -> Result<V
         "converted": prepared.now.session.is_some(),
         "text": media.text.map(|t| json!({ "url": t.url, "name": t.name, "language": t.language })),
     });
-    let away =
-        Away { device, tv, now: prepared.now, position: prepared.start, duration: prepared.duration, heard: Instant::now() };
+    let away = Away { device, tv, now: prepared.now, position: prepared.start, duration: prepared.duration, heard: Instant::now() };
     app.cast.away.lock().unwrap().insert(away.now.key.clone(), away);
     Ok(answer)
 }

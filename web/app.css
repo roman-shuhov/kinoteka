@@ -614,3 +614,36 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .card.ghost .badge { position: absolute; left: .4rem; right: .4rem; bottom: .45rem; text-align: center; font-size: .75rem; font-weight: 600; line-height: 1.2;
   padding: .3rem .35rem; border-radius: 6px; background: rgb(8 20 16 / .82); color: var(--ink-2); border: 1px solid var(--line); }
 .card.ghost.upcoming .badge { color: var(--brass); border-color: rgb(217 183 108 / .5); }
+
+/* A studio's or person's page: a life told in a few lines until asked for more, their photos and logos, videos. */
+.hero-text .overview.long { margin-top: 1.2rem; max-width: 68ch; font-size: 1.0625rem; }
+.hero-text .overview.long p + p { margin-top: .7rem; }
+.hero-text .overview.long.clamped { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.hero-text .overview.long.clamped p + p { display: none; }
+.hero-text .more-text { padding-left: 0; margin-top: .2rem; color: var(--brass); }
+.hero-text .downloads { margin-top: .9rem; font-size: .9375rem; }
+.card.ghost .score { position: absolute; top: .4rem; right: .4rem; display: inline-flex; align-items: center; gap: .2rem; font-size: .75rem; font-weight: 600;
+  padding: .12rem .4rem; border-radius: 5px; background: rgb(8 20 16 / .85); color: var(--ink); border: 1px solid var(--line); }
+.card.ghost .score svg { width: .8rem; height: .8rem; fill: var(--brass); stroke: none; }
+/* Logos are mostly dark on nothing: they stand on a light plate of their own. */
+.logo-plate { display: grid; place-items: center; background: #ece7da; border-radius: 8px; padding: .7rem 1rem; }
+.logo-plate img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.logo-plate.on-card { position: absolute; left: .4rem; right: .4rem; bottom: .4rem; height: 2.6rem; padding: .35rem .6rem; box-shadow: 0 4px 14px rgb(0 0 0 / .45); }
+.logo-plate.big { width: min(18rem, 100%); height: 7rem; padding: 1rem 1.4rem; flex: none; }
+.photos-strip .portrait { width: clamp(7rem, 11vw, 9.5rem); aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: var(--raise); padding: 0; border: 0; cursor: zoom-in; }
+.photos-strip .logo-plate { border: 0; cursor: zoom-in; }
+.photos-strip .portrait img { width: 100%; height: 100%; object-fit: cover; }
+.photos-strip .logo-plate { width: clamp(9rem, 16vw, 13rem); height: 6rem; }
+.with-remove { display: flex; flex-direction: column; align-items: flex-start; }
+.with-remove > .btn { padding-left: 0; margin-top: .2rem; }
+.about-body { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; align-items: flex-start; }
+.about-body .spec { width: auto; max-width: 60ch; flex: 1 1 22rem; }
+.viewer.logos .stage img { background: #ece7da; padding: 2rem 3rem; border-radius: 10px; max-width: min(40rem, 90vw); }
+.viewer.clip .stage video { width: 100vw; max-height: 100dvh; background: #000; }
+.viewer.clip .bar { pointer-events: none; }
+.viewer.clip .bar > * { pointer-events: auto; }
+.hero-body .poster.plate { aspect-ratio: auto; background: none; box-shadow: none; overflow: visible; display: grid; align-items: end; }
+.hero-body .poster.plate .logo-plate { aspect-ratio: 3 / 2; padding: 1.2rem 1.5rem; box-shadow: 0 18px 50px rgb(0 0 0 / .45); }
+.narrow-only { display: none; }
+@media (max-width: 700px) { .narrow-only { display: grid; } }
+.hero-body .poster.plate img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }

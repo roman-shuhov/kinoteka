@@ -389,15 +389,21 @@ pub async fn person(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
 
 // ───────────────────────────── collections ─────────────────────────────
 
-/// A collection's kinds in the order they are listed: series of films, studios, directors, then the ones people made.
-const KIND_ORDER: &str = "CASE c.kind WHEN 'series' THEN 0 WHEN 'studio' THEN 1 WHEN 'director' THEN 2 ELSE 3 END";
+/// A collection's kinds in the order they are listed: series of films, studios, directors, actors, then the ones
+/// people made.
+const KIND_ORDER: &str = "CASE c.kind WHEN 'series' THEN 0 WHEN 'studio' THEN 1 WHEN 'director' THEN 2 WHEN 'actor' THEN 3 ELSE 4 END";
+
+/// Whether a collection is about a studio or a person, whose page shows who they are and every film of theirs.
+fn about_someone(kind: &str) -> bool {
+    matches!(kind, "studio" | "director" | "actor")
+}
 
 fn rule_json(rule: Option<&str>) -> Value {
     rule.and_then(Rule::parse).map(|r| json!({ "q": r.q, "kind": r.kind })).unwrap_or(Value::Null)
 }
 
 /// The language most of a collection's titles were fetched in: its set's story is shown in that one.
-fn language_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<String>> {
+pub(crate) fn language_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT i.meta_lang FROM collection_items ci JOIN items i ON i.id=ci.item_id
          WHERE ci.collection_id=?1 AND i.meta_lang IS NOT NULL GROUP BY i.meta_lang ORDER BY COUNT(*) DESC LIMIT 1",
@@ -448,10 +454,26 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             ),
             &[id.into()],
         )?;
-        let (poster, backdrop, _) = own_art(conn, id, &kind)?;
+        let (mut poster, backdrop, _) = own_art(conn, id, &kind)?;
+        // A director's or actor's portrait stands for their collection, a studio's logo beside its films.
+        let mut logo = None;
+        if about_someone(&kind) {
+            if let Some(subject) = crate::subjects::of_collection(conn, id)? {
+                let kept = crate::subjects::stored(conn, subject.kind, subject.tmdb, None)?;
+                let image = kept
+                    .and_then(|k| k.image)
+                    .filter(|p| std::path::Path::new(p).is_file())
+                    .map(|_| format!("/api/v1/collections/{id}/art/image"));
+                if subject.kind == crate::subjects::PERSON {
+                    poster = poster.or(image);
+                } else {
+                    logo = image;
+                }
+            }
+        }
         out.push(json!({
             "id": id, "name": name, "overview": overview, "auto": auto != 0, "kind": kind, "rule": rule_json(rule.as_deref()),
-            "count": count, "poster": poster, "backdrop": backdrop,
+            "count": count, "poster": poster, "backdrop": backdrop, "logo": logo,
             "covers": covers.iter().map(|i| i.images.poster.clone().or(i.images.thumb.clone())).collect::<Vec<_>>(),
         }));
     }
@@ -566,6 +588,11 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
         // Every film of the set, the library's own where it has it.
         let today = crate::util::today();
         let mut parts: Vec<Value> = Vec::new();
+        // A studio's or person's: who they are, every film of theirs, their pictures and videos, theme and wallpaper.
+        let someone = if about_someone(&kind) { crate::subjects::page(&c, id, language_of(&c, id)?.as_deref(), &items)? } else { None };
+        if let Some(page) = &someone {
+            parts = page.parts.clone();
+        }
         if let Some(kept) = &kept {
             let mut owned_by_tmdb = c.prepare_cached(&format!(
                 "SELECT i.id FROM items i WHERE i.kind='movie' AND i.tmdb_id=?1 AND i.hidden=0 AND {} ORDER BY i.id LIMIT 1",
@@ -645,8 +672,8 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
             })?;
             for row in rows {
                 let (person, who, image, role, films) = row?;
-                // A director's own collection does not list them again.
-                if kind == "director" && role == "director" && who == name {
+                // A director's or actor's own collection does not list them again.
+                if (kind == "director" || kind == "actor") && who == name {
                     continue;
                 }
                 if let Some(p) = people.iter_mut().find(|p| p["id"] == person) {
@@ -673,22 +700,68 @@ pub async fn collection(State(app): State<AppState>, Path(id): Path<i64>) -> Res
             let rows = stmt.query_map([], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        // What a studio's or person's own page has: their theme before any film's, their wallpaper before any film's
+        // picture, a person's portrait as the collection's poster.
+        let (subject, photos, extras) = match &someone {
+            Some(p) => (Some(p.subject.clone()), p.photos.clone(), p.extras.clone()),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        let theme = someone.as_ref().and_then(|p| p.theme.clone()).or(theme);
+        let backdrop = someone.as_ref().and_then(|p| p.wallpaper.clone()).or(backdrop);
+        let poster = someone.as_ref().filter(|p| p.kind == crate::subjects::PERSON).and_then(|p| p.portrait.clone()).or(poster);
+        let jobs = match (&someone, set) {
+            (Some(p), _) => app.pull.subject_jobs(p.kind, p.tmdb),
+            (None, Some(s)) => app.pull.set_jobs(s),
+            (None, None) => Vec::new(),
+        };
+        let overview = overview
+            .or_else(|| kept.as_ref().and_then(|k| k.overview.clone()))
+            .or_else(|| subject.as_ref().and_then(|s| s["overview"].as_str().map(str::to_string)));
         Ok(json!({
             "id": id, "name": name, "kind": kind, "auto": auto != 0, "rule": rule_json(rule.as_deref()),
-            "overview": overview.or_else(|| kept.as_ref().and_then(|k| k.overview.clone())),
+            "overview": overview,
             "items": items, "poster": poster, "backdrop": backdrop, "theme": theme,
             "parts": parts, "facts": facts, "next": next, "people": people, "genres": genres,
             "set": set.or(if kind == "series" { crate::sets::of_collection(&c, id)? } else { None }),
-            "fetched": kept.is_some(),
-            "language": kept.as_ref().map(|k| k.lang.clone()),
-            "jobs": set.map(|s| app.pull.set_jobs(s)).unwrap_or_default(),
+            "subject": subject, "photos": photos, "extras": extras,
+            "fetched": kept.is_some() || someone.is_some(),
+            "language": kept.as_ref().map(|k| k.lang.clone()).or_else(|| subject.as_ref().and_then(|s| s["language"].as_str().map(str::to_string))),
+            "jobs": jobs,
         }))
     })?;
     Ok(Json(out))
 }
 
-/// Fetches a series' set from TMDB again, with its pictures and every film of it, and looks for its theme.
+/// Fetches a series' set from TMDB again, with its pictures and every film of it, and looks for its theme. For a
+/// studio or person: who they are and every film of theirs, their pictures, and their theme, trailers of the films
+/// the library lacks, and interviews and documentaries about them.
 pub async fn collection_fetch(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let kind: String = blocking(|| -> Result<String> {
+        app.db
+            .get()?
+            .query_row("SELECT kind FROM collections WHERE id=?1", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| AppError::not_found("collection not found"))
+    })?;
+    if about_someone(&kind) {
+        let app2 = app.clone();
+        let (found, queued, note) = tokio::task::spawn_blocking(move || -> Result<(bool, usize, Option<String>)> {
+            let lang = crate::subjects::language_for(&app2, id)?;
+            if crate::subjects::fetch(&app2, id, &lang, true)?.is_none() {
+                return Ok((false, 0, None));
+            }
+            let all = ["theme".to_string(), "trailer".to_string(), "extras".to_string()];
+            match crate::subjects::extras(&app2, id, &all, true) {
+                Ok(n) => Ok((true, n, None)),
+                Err(e) => Ok((true, 0, Some(e.message()))),
+            }
+        })
+        .await??;
+        if !found {
+            return Err(AppError::bad("TMDB does not know who this is yet: fetch the details of one of the collection's films first"));
+        }
+        return Ok(Json(json!({ "ok": true, "queued": queued, "note": note })));
+    }
     let (set, name, language) = blocking(|| -> Result<(Option<i64>, String, String)> {
         let c = app.db.get()?;
         let name: String = c
@@ -728,11 +801,65 @@ pub async fn collection_art(
 ) -> Result<axum::response::Response> {
     let path = blocking(|| -> Result<std::path::PathBuf> {
         let c = app.db.get()?;
+        let kind: String = c.query_row("SELECT kind FROM collections WHERE id=?1", [id], |r| r.get(0)).optional()?.unwrap_or_default();
+        if about_someone(&kind) {
+            return crate::subjects::picture(&app.cfg, &c, id, &name);
+        }
         let set = crate::sets::of_collection(&c, id)?.ok_or_else(|| AppError::not_found("this collection has no pictures of its own"))?;
         crate::sets::picture(&app.cfg, &c, set, &name, language_of(&c, id)?.as_deref())
     })?;
     let r = app.images.resized(&path, q.w.unwrap_or(780)).await?;
     Ok(super::play::send_rendered(r, req).await)
+}
+
+#[derive(Deserialize)]
+pub struct MediaQuery {
+    #[serde(default)]
+    w: Option<u32>,
+    /// A still from a video, for its card.
+    #[serde(default)]
+    frame: Option<String>,
+}
+
+/// One of the pictures, videos or the theme of a studio's or person's page. Pictures come at the width asked for;
+/// `?frame` sends a still from a video instead.
+pub async fn collection_media(
+    State(app): State<AppState>,
+    Path((id, media)): Path<(i64, i64)>,
+    Query(q): Query<MediaQuery>,
+    req: axum::extract::Request,
+) -> Result<axum::response::Response> {
+    let (path, what, duration) = blocking(|| crate::subjects::media_file(&*app.db.get()?, id, media))?;
+    if !path.is_file() {
+        return Err(AppError::not_found("the file is missing in the data folder"));
+    }
+    if q.frame.is_some() {
+        if !matches!(what.as_str(), "trailer" | "interview" | "documentary") {
+            return Err(AppError::not_found("only a video has stills"));
+        }
+        let r = app.images.frame(&path, duration.unwrap_or(0.0), false, q.w.unwrap_or(480)).await?;
+        return Ok(super::play::send_rendered(r, req).await);
+    }
+    if matches!(what.as_str(), "photo" | "logo" | "wallpaper") {
+        let r = app.images.resized(&path, q.w.unwrap_or(if what == "wallpaper" { 1280 } else { 500 })).await?;
+        return Ok(super::play::send_rendered(r, req).await);
+    }
+    let mime = match crate::scan::names::ext_of(&path).as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "m4a" => Some("audio/mp4"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "webm" => Some(if what == "theme" { "audio/webm" } else { "video/webm" }),
+        _ => None,
+    };
+    Ok(super::play::serve_path(&path, mime, req, "private, no-cache").await)
+}
+
+/// Removes a video, a picture or the theme from a studio's or person's page; a video taken from YouTube is not taken
+/// again.
+pub async fn collection_media_remove(State(app): State<AppState>, Path((id, media)): Path<(i64, i64)>) -> Result<Json<Value>> {
+    blocking(|| crate::subjects::remove_media(&app.cfg, &*app.db.get()?, id, media))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn collection_theme(

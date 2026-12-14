@@ -603,13 +603,16 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
     let original = s(if movie { &d["original_title"] } else { &d["original_name"] }).filter(|o| Some(o) != title.as_ref());
     let date = s(if movie { &d["release_date"] } else { &d["first_air_date"] });
     let studio = s(if movie { &d["production_companies"][0]["name"] } else { &d["networks"][0]["name"] });
-    // Every studio, for a search by studio and the studios' collections: a show's networks first.
-    let companies: Vec<String> = {
-        let mut names: Vec<String> = Vec::new();
+    // Every studio, for a search by studio and the studios' collections, with TMDB's id for the studio's own page: a
+    // show's networks first.
+    let companies: Vec<(String, Option<i64>)> = {
+        let mut names: Vec<(String, Option<i64>)> = Vec::new();
         let lists = if movie { vec![&d["production_companies"]] } else { vec![&d["networks"], &d["production_companies"]] };
         for c in lists.into_iter().filter_map(|l| l.as_array()).flatten() {
-            if let Some(name) = s(&c["name"]).filter(|n| !names.contains(n)) {
-                names.push(name);
+            if let Some(name) = s(&c["name"]).filter(|n| !names.iter().any(|(m, _)| m == n)) {
+                // A show's network is no studio: its id stands for something else at TMDB.
+                let id = if movie { c["id"].as_i64() } else { None };
+                names.push((name, id));
             }
         }
         names
@@ -656,13 +659,22 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         role: &'static str,
         character: Option<String>,
         tmdb_id: Option<i64>,
+        /// How much TMDB's visitors look the person up: part of who gets a collection of their own.
+        popularity: Option<f64>,
         photo: Option<Vec<u8>>,
     }
     let mut credits: Vec<Credit> = Vec::new();
     for (n, c) in d["credits"]["cast"].as_array().into_iter().flatten().take(20).enumerate() {
         let Some(name) = s(&c["name"]) else { continue };
         let photo = if n < 12 { s(&c["profile_path"]).and_then(|p| tmdb.image(&p, "w185").ok()) } else { None };
-        credits.push(Credit { name, role: "actor", character: s(&c["character"]), tmdb_id: c["id"].as_i64(), photo });
+        credits.push(Credit {
+            name,
+            role: "actor",
+            character: s(&c["character"]),
+            tmdb_id: c["id"].as_i64(),
+            popularity: c["popularity"].as_f64(),
+            photo,
+        });
     }
     for c in d["credits"]["crew"].as_array().into_iter().flatten() {
         let role = match c["job"].as_str().unwrap_or("") {
@@ -672,13 +684,27 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         };
         if let Some(name) = s(&c["name"]) {
             if !credits.iter().any(|x| x.name == name && x.role == role) {
-                credits.push(Credit { name, role, character: None, tmdb_id: c["id"].as_i64(), photo: None });
+                credits.push(Credit {
+                    name,
+                    role,
+                    character: None,
+                    tmdb_id: c["id"].as_i64(),
+                    popularity: c["popularity"].as_f64(),
+                    photo: None,
+                });
             }
         }
     }
     for c in d["created_by"].as_array().into_iter().flatten() {
         if let Some(name) = s(&c["name"]) {
-            credits.push(Credit { name, role: "creator", character: None, tmdb_id: c["id"].as_i64(), photo: None });
+            credits.push(Credit {
+                name,
+                role: "creator",
+                character: None,
+                tmdb_id: c["id"].as_i64(),
+                popularity: c["popularity"].as_f64(),
+                photo: None,
+            });
         }
     }
     let genres: Vec<String> = d["genres"].as_array().into_iter().flatten().filter_map(|g| s(&g["name"])).map(capitalised).collect();
@@ -743,8 +769,11 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
     }
     if !companies.is_empty() && !manual_lock(&tx, id, "studio") {
         tx.execute("DELETE FROM companies WHERE item_id=?1", [id])?;
-        for (n, name) in companies.iter().enumerate() {
-            tx.execute("INSERT OR IGNORE INTO companies(item_id, name, ord) VALUES(?1, ?2, ?3)", params![id, name, n as i64])?;
+        for (n, (name, tmdb)) in companies.iter().enumerate() {
+            tx.execute(
+                "INSERT OR IGNORE INTO companies(item_id, name, ord, tmdb_id) VALUES(?1, ?2, ?3, ?4)",
+                params![id, name, n as i64, tmdb],
+            )?;
         }
     }
     let set_name = if movie { s(&d["belongs_to_collection"]["name"]) } else { None };
@@ -770,7 +799,10 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
                     tx.execute("UPDATE people SET image=?1 WHERE id=?2", params![path.to_string_lossy(), pid])?;
                 }
             }
-            tx.execute("UPDATE people SET tmdb_id=COALESCE(?1, tmdb_id) WHERE id=?2", params![cr.tmdb_id, pid])?;
+            tx.execute(
+                "UPDATE people SET tmdb_id=COALESCE(?1, tmdb_id), popularity=COALESCE(?2, popularity) WHERE id=?3",
+                params![cr.tmdb_id, cr.popularity, pid],
+            )?;
             tx.execute(
                 "INSERT INTO credits(item_id, person_id, role, character, ord) VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![id, pid, cr.role, cr.character, ord as i64],

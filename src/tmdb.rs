@@ -158,6 +158,47 @@ impl Tmdb {
         self.get(&format!("/collection/{id}"), &[("language", &self.lang)])
     }
 
+    /// A person: their life, every film they made or played in, and their portraits.
+    pub fn person(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/person/{id}"), &[("language", &self.lang), ("append_to_response", "movie_credits,images")])
+    }
+
+    /// People of a name, the best known first.
+    pub fn search_person(&self, name: &str) -> Result<Vec<Value>> {
+        let mut res = self.get("/search/person", &[("query", name), ("language", &self.lang), ("include_adult", "false")])?;
+        Ok(res["results"].take().as_array().cloned().unwrap_or_default())
+    }
+
+    /// A studio: where it is, its story (in English: TMDB keeps no other), and its logo.
+    pub fn company(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/company/{id}"), &[])
+    }
+
+    /// Every logo TMDB has for a studio.
+    pub fn company_images(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/company/{id}/images"), &[])
+    }
+
+    /// A studio's films, the most voted on first: twenty to a page.
+    pub fn company_films(&self, id: i64, page: u32) -> Result<Value> {
+        let (company, page) = (id.to_string(), page.to_string());
+        self.get(
+            "/discover/movie",
+            &[
+                ("with_companies", &company),
+                ("sort_by", "vote_count.desc"),
+                ("language", &self.lang),
+                ("include_adult", "false"),
+                ("page", &page),
+            ],
+        )
+    }
+
+    /// A film's own fields alone: what studios made it, with TMDB's ids for them.
+    pub fn movie(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/movie/{id}"), &[("language", &self.lang)])
+    }
+
     pub fn season(&self, show: i64, season: i32) -> Result<Value> {
         self.get(&format!("/tv/{show}/season/{season}"), &[("language", &self.lang)])
     }

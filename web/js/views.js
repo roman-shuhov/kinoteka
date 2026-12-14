@@ -10,6 +10,7 @@ import { moreActions, editCollection, newCollection, fetchDetails, mediaCost, de
 import { t, tn, tServer } from './i18n.js';
 import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS } from './browse.js';
 import { findTelevisions } from './castbar.js';
+import { ABOUT_SOMEONE, subjectFacts, overviewText, aboutSection, photosSection, videosSection, fetchSubjectButton, downloadsLine } from './subject.js';
 
 // A film starting silences whatever music was playing.
 const play = (item, opts) => { stopMusic(); return playItem(item, opts).catch(playError); };
@@ -292,7 +293,9 @@ function collectionCard(c) {
   const art = h('div', { class: 'art' }, c.poster ? img(c.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' })
     : covers.length
       ? h('div', { class: `mosaic ${covers.length < 4 ? 'one' : ''}` }, (covers.length < 4 ? covers.slice(0, 1) : covers).map((u) => img(u, { widths: [240, 480], sizes: '13vw' })))
-      : h('div', { class: 'blank' }, c.name));
+      : h('div', { class: 'blank' }, c.name),
+    // A studio's logo, on a plate of its own: most logos are dark on nothing.
+    c.logo ? h('span', { class: 'logo-plate on-card' }, h('img', { src: `${c.logo}?w=240`, alt: '', loading: 'lazy' })) : null);
   return h('a', { class: 'card', href: `#/collection/${c.id}`, title: c.name }, art, h('div', { class: 'title' }, c.name),
     h('div', { class: 'sub' }, tn(c.count, '{0} title', '{0} titles')));
 }
@@ -447,7 +450,7 @@ function watchedButton(item, ctx) {
   }, watched ? icon('check') : null, watched ? t('Watched') : t('Mark as watched'));
 }
 
-function hero(item, { kicker, body, wide }) {
+function hero(item, { kicker, body, wide, art }) {
   const backdrop = item.images.backdrop;
   const posterUrl = wide ? item.images.thumb : item.images.poster;
   // A title logo replaces the text title, but only once it has really loaded.
@@ -459,8 +462,8 @@ function hero(item, { kicker, body, wide }) {
   return h('div', { class: 'hero' },
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
-      posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
-        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw')),
+      art || (posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
+        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw'))),
       h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
 }
 
@@ -697,7 +700,8 @@ export async function collectionsView(ctx) {
         const id = await newCollection();
         if (id) ctx.go(`#/collection/${id}`);
       } }, icon('plus'), t('New collection')) : null));
-  const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['custom', t('Yours'), 'stack']];
+  const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['actor', t('Actors'), 'user'],
+    ['custom', t('Yours'), 'stack']];
   for (const [kind, label, glyph] of groups) {
     const list = collections.filter((c) => (c.kind || 'series') === kind);
     if (!list.length) continue;
@@ -706,23 +710,31 @@ export async function collectionsView(ctx) {
   }
   if (!collections.length) {
     page.append(h('p', { class: 'lede' }, who.can_manage
-      ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, or your own picks and searches. Series, studios and directors appear by themselves once their films are fetched.')
+      ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, an actor’s, or your own picks and searches. Series, studios, directors and actors appear by themselves once their films are fetched.')
       : t('Collections group titles that belong together. There are none yet.')));
   }
   return page;
 }
 
-const KIND_LABEL = () => ({ series: t('Series of films'), studio: t('Studio'), director: t('Director'), custom: t('Your collection') });
+const KIND_LABEL = () => ({ series: t('Series of films'), studio: t('Studio'), director: t('Director'), actor: t('Actor'), custom: t('Your collection') });
 
-/** A film of a set that the library lacks: its poster, and when it comes out if it is still to come. */
+/**
+ * A film of a set, studio or person that the library lacks: its poster dimmed, how TMDB rates it, and when it comes
+ * out if it is still to come; an actor's role under it.
+ */
 function missingCard(p) {
   // Noon of that day, so that no time zone moves it to the day before.
   const when = p.date ? fmt.date(Date.parse(`${p.date}T12:00:00`) / 1000) : null;
+  const rated = !p.upcoming && p.rating ? h('span', { class: 'score', title: p.votes ? tn(p.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') },
+    icon('star'), p.rating.toFixed(1)) : null;
   return h('div', { class: `card ghost${p.upcoming ? ' upcoming' : ''}`, title: p.overview || p.title },
     h('div', { class: 'art' }, p.poster ? img(p.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw' }) : h('div', { class: 'blank' }, p.title),
-      h('span', { class: 'badge' }, p.upcoming ? (when ? t('Comes out {0}', when) : t('Still to come')) : t('Not in your library'))),
-    h('div', { class: 'title' }, p.title), h('div', { class: 'sub' }, p.year || ''));
+      rated, h('span', { class: 'badge' }, p.upcoming ? (when ? t('Comes out {0}', when) : t('Still to come')) : t('Not in your library'))),
+    h('div', { class: 'title' }, p.title), h('div', { class: 'sub' }, [p.year, p.role].filter(Boolean).join(' · ')));
 }
+
+/** What the films of a collection are called on its page. */
+const FILMS_OF = () => ({ series: t('The whole series'), studio: t('Every film of the studio'), director: t('Every film they directed'), actor: t('Every film they played in') });
 
 /**
  * A collection's page: its wallpaper and theme, the story of the whole series, every film of it in order (those the
@@ -738,6 +750,7 @@ export async function collectionView(ctx, id) {
   }
   const onFetch = fetchAtOneClick(ctx, await fetchState());
   const f = c.facts || {};
+  const someone = ABOUT_SOMEONE.includes(c.kind);
   const years = f.first_year ? (f.first_year === f.last_year ? String(f.first_year) : `${f.first_year}–${f.last_year}`) : null;
   const next = c.next;
   const begun = next && next.state && !next.state.played && next.state.position > 20;
@@ -765,28 +778,36 @@ export async function collectionView(ctx, id) {
       const r = await api.post(`/collections/${c.id}/fetch`);
       toast(r.theme ? t('Fetched; its theme is coming down') : t('Fetched'));
       ctx.refresh();
-    }) }, icon('fetch'), c.fetched ? t('Fetch again') : t('Fetch the series')) : null);
+    }) }, icon('fetch'), c.fetched ? t('Fetch again') : t('Fetch the series')) : null,
+    someone ? fetchSubjectButton(c, ctx) : null);
   const ruleNote = c.rule ? h('p', { class: 'rule-note' }, icon('search'), t('Keeps itself to the search'), ' ',
     h('a', { href: `#/${api.query({ q: c.rule.q, kind: c.rule.kind || '' })}` }, c.rule.q)) : null;
   const page = h('div', { class: 'collection' },
     hero({ title: c.name, images: { backdrop: c.backdrop, poster: c.poster, logo: null, thumb: null } }, {
+      // A studio is shown by its logo rather than by one of its films.
+      art: c.subject && c.subject.kind === 'company' && c.subject.image
+        ? h('div', { class: 'poster plate' }, h('div', { class: 'logo-plate' }, h('img', { src: `${c.subject.image}?w=500`, alt: c.name }))) : null,
       kicker: KIND_LABEL()[c.kind] || null,
       body: [
+        someone ? facts(subjectFacts(c.subject)) : null,
         facts([[t('Years'), years], [t('Titles'), f.parts ? t('{0} of {1}', f.count, f.parts) : f.count || null],
           [t('Length'), f.runtime ? fmt.duration(f.runtime) : null], [t('Score'), f.rating ? f.rating.toFixed(1) : null],
           [t('Watched'), f.count ? t('{0} of {1}', f.watched, f.count) : null]]),
         buttons,
-        c.overview ? h('p', { class: 'overview' }, c.overview) : null,
+        someone ? downloadsLine(c, ctx) : null,
+        someone ? overviewText(c.overview) : c.overview ? h('p', { class: 'overview' }, c.overview) : null,
         c.genres && c.genres.length ? h('div', { class: 'chips' }, c.genres.map((g) => h('a', { class: 'chip', href: `#/${api.query({ genre: g })}` }, g))) : null,
         ruleNote,
       ],
     }));
 
+  // A studio's or person's videos come first: one row, before a list of films that may be long.
+  if (someone) page.append(...[videosSection(c, ctx)].filter(Boolean));
   if (c.parts && c.parts.length) {
     // Every film of the set in the order they came out, the library's own among them.
     const owned = new Set(c.parts.filter((p) => p.item).map((p) => p.item.id));
     const extra = c.items.filter((i) => !owned.has(i.id));
-    page.append(h('section', { class: 'section' }, h('h2', {}, t('The whole series'),
+    page.append(h('section', { class: 'section' }, h('h2', {}, FILMS_OF()[c.kind] || t('The whole series'),
       f.missing || f.upcoming ? h('span', { class: 'count' }, [f.missing ? tn(f.missing, '{0} missing', '{0} missing') : null, f.upcoming ? tn(f.upcoming, '{0} to come', '{0} to come') : null].filter(Boolean).join(', ')) : null),
     h('div', { class: 'grid' }, c.parts.map((p) => (p.item ? posterCard(p.item, { onFetch }) : missingCard(p))), extra.map((it) => cardFor(it, { onFetch })))));
   } else {
@@ -798,6 +819,7 @@ export async function collectionView(ctx, id) {
         }) }, t('Remove')) : null)))
         : h('p', { class: 'lede' }, who.can_manage ? t('This collection is empty. Open a movie or show, choose More, then “Add to a collection”.') : t('This collection is empty.'))));
   }
+  if (someone) page.append(...[photosSection(c), aboutSection(c)].filter(Boolean));
   if (c.people && c.people.length) {
     const roleName = { director: t('Director'), writer: t('Writer'), actor: t('Actor') };
     page.append(h('section', { class: 'section flush' }, h('h2', {}, t('In more than one film')),

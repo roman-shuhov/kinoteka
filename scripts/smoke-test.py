@@ -163,6 +163,22 @@ SET_MORE = {HUNGER_SET: [
      "date": "2023-11-15"},
     {"id": 1290000, "title": {"ru": "Голодные игры: Рассвет жатвы", "en": "The Hunger Games: Sunrise on the Reaping"}, "date": "2099-11-20"},
 ]}
+# The people and the studio every film of the stand-in credits, with films of theirs the library lacks
+# (id, title, date, rating, votes, character): one out, one still to come. Heat is the best known of theirs.
+PEOPLE = {
+    1: {"name": "Amy Poehler", "department": "Acting", "birthday": "1971-09-16", "place": "Newton, Massachusetts, USA", "popularity": 30.5,
+        "bio": {"en": "Amy Poehler is an actress and comedian.", "ru": "Эми Полер — актриса и комедиантка."},
+        "also": ["Amy Meredith Poehler", "Эми Полер"],
+        "missing": [(1001, "Baby Mama", "2008-04-25", 6.0, 900, "Kate"), (1002, "Wine Country", "2099-05-10", 0, 0, "Abby")]},
+    # Nobody wrote his life in Russian: the English one is shown.
+    2: {"name": "Kelsey Mann", "department": "Directing", "birthday": "1980-01-01", "place": "Michigan, USA", "popularity": 4.2,
+        "bio": {"en": "Kelsey Mann is an animator and director.", "ru": ""}, "also": [],
+        "missing": [(1003, "Elio Shorts", "2020-01-01", 7.1, 300, None), (1004, "The Next One", "2099-06-01", 0, 0, None)]},
+}
+STUDIO = {"id": 7, "name": "Studio", "missing": [(1005, "Studio Classic", "1950-03-01", 8.0, 2500, None)]}
+VOTES = {949: 9000}
+MORE_VIDEOS.update({1001: [("baby1Traile", "Trailer", "Trailer")], 1003: [("elioTeaserA", "Teaser", "Teaser")],
+                    1005: [("classicTrlr", "Trailer", "Trailer")]})
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
 VIDEOS_RU = [
     {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
@@ -191,6 +207,43 @@ def tmdb_answer(path, query):
                 "parts": [brief("movie", i, t, lang) for i, t in films]
                 + [{"id": m["id"], "title": m["title"][lang], "original_title": m["title"]["en"], "release_date": m["date"], "overview": "",
                     "vote_average": 0, "poster_path": "/part.jpg"} for m in SET_MORE.get(ident, [])]}
+    def film_of(ident, title, date, rating, votes, role, lang):
+        return {"id": ident, "title": title, "original_title": title, "release_date": date, "overview": "", "vote_average": rating,
+                "vote_count": votes, "poster_path": f"/part-{ident}.jpg", "backdrop_path": f"/still-{ident}.jpg", "character": role, "job": "Director"}
+
+    def films_of(missing, lang, role=None):
+        own = [dict(brief("movie", i, t, lang), vote_count=VOTES.get(i, 1000), backdrop_path=f"/still-{i}.jpg", character=role, job="Director")
+               for (kind, i), t in CATALOG.items() if kind == "movie"]
+        return own + [film_of(*m, lang=lang) for m in missing]
+
+    if parts[0] == "person" and len(parts) == 2 and parts[1].isdigit() and int(parts[1]) in PEOPLE:
+        p = PEOPLE[int(parts[1])]
+        acting = p["department"] == "Acting"
+        credits = films_of(p["missing"], lang, "Joy (voice)" if acting else None)
+        return {"id": int(parts[1]), "name": p["name"], "biography": p["bio"][lang], "birthday": p["birthday"], "deathday": None,
+                "place_of_birth": p["place"], "known_for_department": p["department"], "also_known_as": p["also"], "homepage": None,
+                "popularity": p["popularity"], "profile_path": f"/person-{parts[1]}.jpg",
+                "movie_credits": {"cast": credits if acting else [], "crew": [] if acting else credits},
+                "images": {"profiles": [{"file_path": f"/person-{parts[1]}-a.jpg", "vote_average": 5.2},
+                                        {"file_path": f"/person-{parts[1]}-b.jpg", "vote_average": 5.6}]}}
+    if parts[:2] == ["search", "person"]:
+        text = one("query").lower()
+        return {"results": [{"id": i, "name": p["name"], "known_for_department": p["department"], "popularity": p["popularity"]}
+                            for i, p in PEOPLE.items() if text and text in p["name"].lower()]}
+    if parts[0] == "company" and len(parts) >= 2 and parts[1] == str(STUDIO["id"]):
+        if len(parts) == 3 and parts[2] == "images":
+            return {"id": STUDIO["id"], "logos": [{"file_path": "/studio-logo.png"}, {"file_path": "/studio-old.png"}, {"file_path": "/studio.svg"}]}
+        return {"id": STUDIO["id"], "name": STUDIO["name"], "description": "A studio founded in 1980 that makes films of every kind.",
+                "headquarters": "Burbank, California", "origin_country": "US", "homepage": "https://studio.example", "logo_path": "/studio-logo.png",
+                "parent_company": None}
+    if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
+        return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
+    if parts[0] == "movie" and len(parts) == 3 and parts[2] == "videos" and parts[1].isdigit() and ("movie", int(parts[1])) not in CATALOG:
+        ident = int(parts[1])
+        if ident not in MORE_VIDEOS:
+            return None
+        return {"id": ident, "results": [{"site": "YouTube", "key": key, "type": kind_, "name": name, "official": True, "size": 1080, "iso_639_1": "en"}
+                                         for key, kind_, name in MORE_VIDEOS[ident]]}
     if parts[0] == "search" and len(parts) == 2:
         # Like TMDB, it does not mind punctuation and finds every title that begins with the words asked for,
         # but it does not know that "2" and "II" are one number, or what a "02." in front of a name is.
@@ -207,7 +260,7 @@ def tmdb_answer(path, query):
         d = brief(kind, ident, t, lang)
         d.update({
             "tagline": t[lang]["tagline"], "genres": [{"id": n, "name": g} for n, g in enumerate(t[lang]["genres"])], "backdrop_path": "/backdrop.jpg",
-            "imdb_id": t["imdb"], "external_ids": {"imdb_id": t["imdb"]}, "production_companies": [{"name": "Studio"}], "networks": [{"name": "Network"}],
+            "imdb_id": t["imdb"], "external_ids": {"imdb_id": t["imdb"]}, "production_companies": [{"id": STUDIO["id"], "name": "Studio"}], "networks": [{"name": "Network"}],
             "credits": {"cast": [{"id": 1, "name": "Amy Poehler", "character": "Joy (voice)", "profile_path": None}],
                         "crew": [{"id": 2, "name": "Kelsey Mann", "job": "Director"}]},
             "images": {"backdrops": [], "logos": [{"iso_639_1": "en", "file_path": "/logo-en.png"}, {"iso_639_1": "ru", "file_path": "/logo-ru.png"}]},
@@ -245,6 +298,15 @@ class StandIn(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         StandIn.seen.append(self.path)
         StandIn.asked.append((self.path, self.headers.get("Authorization")))
+        if url.path == "/ip":
+            # A "what is my address" service, the way Cloudflare's trace answers.
+            data = b"fl=1f1\nh=1.1.1.1\nip=203.0.113.7\nts=1\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path.startswith("/t/p/") and StandIn.picture:
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
@@ -281,6 +343,30 @@ import subprocess, sys
 args = sys.argv[1:]
 if "--version" in args:
     print("2026.01.01"); sys.exit(0)
+if "--flat-playlist" in args:
+    # A search: what YouTube would list for it, the same every time it is asked. Each kind has a video that fits, one too
+    # short, one about something else and, for a theme, a trailer watched more often than the theme.
+    import hashlib, json
+    assert args[-2] == "--", "the search must come after --"
+    count, _, query = args[-1][len("ytsearch"):].partition(":")
+    low, who = query.lower(), query.rsplit(" ", 1)[0]
+    if low.endswith("main theme"):
+        what = query[:-len(" main theme")]
+        found = [(what + " - Main Theme", 180, 500), (what + " Official Trailer", 150, 90000), ("Another film - Main Theme", 200, 70000)]
+    elif low.endswith("interview"):
+        found = [(who + " interview: on making films", 900, 2000), (who + " interview, part two", 1200, 1000),
+                 (who + " interview in 30 seconds", 30, 50000), ("Somebody else entirely, interview", 900, 40000)]
+    elif low.endswith("интервью"):
+        found = [(who + " интервью: о кино", 900, 2000), (who + " интервью, часть вторая", 1200, 1000), ("Совсем другой человек, интервью", 900, 40000)]
+    elif "documentary" in low or "документальный" in low or "история" in low or low.startswith("history of"):
+        name = query.replace(" документальный фильм", "").replace(" история студии", "").replace(" documentary", "").replace("history of ", "")
+        found = [(name + ": a documentary", 3000, 800), (name + " documentary trailer", 120, 9000)]
+    else:
+        found = []
+    for n, (title, length, views) in enumerate(found[:int(count)]):
+        ident = "s" + hashlib.sha1(f"{query}|{n}".encode()).hexdigest()[:10]
+        print(json.dumps({"id": ident, "title": title, "duration": length, "view_count": views, "channel": "Somebody"}))
+    sys.exit(0)
 url, audio = args[-1], "-x" in args
 assert args[-2] == "--", "the URL must come after --"
 if "gone" in url:
@@ -901,8 +987,10 @@ def main():
             f.write("# kinoteka: events=library.scan.finished\nimport os, urllib.request\n"
                     "r = urllib.request.Request(os.environ['KINOTEKA_URL'] + '/api/v1/settings', headers={'Authorization': 'Bearer ' + os.environ['KINOTEKA_TOKEN']})\n"
                     f"open({probe2!r}, 'a').write(str(urllib.request.urlopen(r, timeout=10).status) + '\\n')\n")
-        env2 = {**os.environ, "KINOTEKA_TMDB_API": far + "/3", "KINOTEKA_TMDB_IMG": far + "/t/p", "KINOTEKA_THEMES_API": far + "/themes"}
-        server = subprocess.Popen([binary, "--data", data2, "--bind", f"127.0.0.1:{port}", "--yt-dlp", fake, "--trusted-proxies", "127.0.0.1"],
+        env2 = {**os.environ, "KINOTEKA_TMDB_API": far + "/3", "KINOTEKA_TMDB_IMG": far + "/t/p", "KINOTEKA_THEMES_API": far + "/themes",
+                "KINOTEKA_IP_LOOKUP": f"{far}/ip-gone,{far}/ip"}
+        # On every address, as a server reached from outside listens.
+        server = subprocess.Popen([binary, "--data", data2, "--bind", f"0.0.0.0:{port}", "--yt-dlp", fake, "--trusted-proxies", "127.0.0.1"],
                                   stdout=log, stderr=subprocess.STDOUT, env=env2)
         # Behind a trusted proxy the client is whoever X-Forwarded-For names.
         home = {"X-Forwarded-For": "192.168.50.20"}
@@ -1568,6 +1656,117 @@ def main():
         check("…and with no room to leave it goes on where it was", f["run"]["error"] is None and f["run"]["media_done"] >= 1 and f["media"]["waiting"] == 0, str(f["run"]))
         call("PUT", "/settings", {"fetch.keep_free_gb": 5}, headers=home)
         call("PUT", "/settings", {"fetch.media": []}, headers=home)
+
+        print("Studios, directors and actors: pages of their own (second server)")
+        subject_cards = lambda: {c["name"]: c for c in call("GET", "/collections", headers=home)["collections"] if c["kind"] in ("studio", "director", "actor")}
+        cards = {}
+        for _ in range(100):
+            cards = subject_cards()
+            if {"Studio", "Kelsey Mann", "Amy Poehler"} <= set(cards):
+                break
+            time.sleep(0.2)
+        check("a studio, a director and an actor with two films or more in the library get collections of their own",
+              [cards.get(n, {}).get("kind") for n in ("Studio", "Kelsey Mann", "Amy Poehler")] == ["studio", "director", "actor"]
+              and all(cards[n]["count"] >= 2 for n in ("Studio", "Kelsey Mann", "Amy Poehler")), str({n: (c["kind"], c["count"]) for n, c in cards.items()}))
+        studio_id, director_id, actor_id = (cards.get(n, {}).get("id") for n in ("Studio", "Kelsey Mann", "Amy Poehler"))
+
+        def subject_page(cid, fetch=True):
+            r = call("POST", f"/collections/{cid}/fetch", headers=home) if fetch else {}
+            page = {}
+            for _ in range(300):
+                page = call("GET", f"/collections/{cid}", headers=home)
+                if len(page.get("jobs", [])) >= r.get("queued", 0) and all(j["state"] in ("done", "failed") for j in page.get("jobs", [])):
+                    break
+                time.sleep(0.2)
+            return r, page
+
+        r, page = subject_page(director_id)
+        who = page.get("subject") or {}
+        parts = {p["tmdb"]: p for p in page.get("parts", [])}
+        owned = [p for p in page.get("parts", []) if p["item"]]
+        check("a director's page tells who they are, in English where nobody wrote it in the page's language, and lists every film of theirs",
+              r.get("ok") is True and (who.get("name"), who.get("role"), who.get("kind")) == ("Kelsey Mann", "director", "person")
+              and who.get("overview") == "Kelsey Mann is an animator and director." and page.get("overview") == who.get("overview")
+              and who["facts"].get("born") == "1980-01-01" and who["facts"].get("birthplace") == "Michigan, USA"
+              and len(owned) == cards["Kelsey Mann"]["count"] and parts.get(1003, {}).get("item") is None and parts.get(1003, {}).get("rating") == 7.1
+              and parts.get(1003, {}).get("poster", "").endswith("/art/part-1003") and parts.get(1004, {}).get("upcoming") is True
+              and [p["date"] for p in page["parts"]] == sorted(p["date"] for p in page["parts"]),
+              str(r) + str({k: who.get(k) for k in ("name", "role", "overview", "facts")}) + str([(p["title"], p["item"] is not None) for p in page.get("parts", [])]))
+        extras = page.get("extras", [])
+        kinds = sorted(e["what"] for e in extras)
+        trailer = [e for e in extras if e["what"] == "trailer"]
+        check("…its portrait, photos and wallpaper, a trailer of a film the library lacks, interviews and a documentary, and the theme of their best-known film",
+              kinds == ["documentary", "interview", "interview", "trailer"] and len(page.get("photos", [])) == 2
+              and page.get("poster", "").endswith("/art/image") and "/media/" in (page.get("backdrop") or "")
+              and len(trailer) == 1 and (trailer[0]["film"] or {}).get("tmdb") == 1003 and trailer[0]["label"] == "Elio Shorts (2020)"
+              and (trailer[0]["poster"] or "").endswith("/art/part-1003") and (page.get("theme") or {}).get("own") is True,
+              str(r) + str(kinds) + str(page.get("theme")) + str(trailer)[:300] + str(page.get("photos")))
+        got = {}
+        for name, url in [("portrait", page.get("poster")), ("wallpaper", page.get("backdrop"))] + [("photo", p["url"]) for p in page.get("photos", [])] \
+                + [(e["what"], e["url"]) for e in extras] + [("theme", (page.get("theme") or {}).get("url"))]:
+            got.setdefault(name, []).append(call("GET", url.replace("/api/v1", ""), headers=home, raw=True) if url else (0, {}, b""))
+        part = call("GET", extras[0]["url"].replace("/api/v1", ""), headers={**home, "Range": "bytes=0-99"}, raw=True) if extras else (0, {}, b"")
+        check("…every one of which plays or shows, a part of a video at a time as well",
+              all(g[0] == 200 and g[1]["Content-Type"].startswith("image/") for k in ("portrait", "wallpaper", "photo") for g in got.get(k, []))
+              and all(g[0] == 200 and g[1]["Content-Type"] == "video/mp4" and len(g[2]) > 1000 for k in ("trailer", "interview", "documentary") for g in got.get(k, []))
+              and [(g[0], g[1]["Content-Type"]) for g in got.get("theme", [])] == [(200, "audio/mp4")] and part[0] == 206 and len(part[2]) == 100,
+              str({k: [(g[0], g[1].get("Content-Type")) for g in v] for k, v in got.items()}) + str(part[0]))
+        studio_view = call("GET", extras[0]["url"].replace("/api/v1", "").replace(f"/collections/{director_id}/", f"/collections/{studio_id}/"),
+                           headers=home, raw=True) if extras else (0, {}, b"")
+        check("a page's videos are not to be had through another collection", studio_view[0] == 404, str(studio_view[:2]))
+        # Someone at the server removes an interview that is not about him: it goes, and is not taken again.
+        interview = next((e for e in extras if e["what"] == "interview"), {})
+        outside = call("DELETE", f"/collections/{director_id}/media/{interview.get('id')}", raw=True)
+        gone = call("DELETE", f"/collections/{director_id}/media/{interview.get('id')}", headers=home)
+        r, page = subject_page(director_id)
+        now_interviews = [e for e in page.get("extras", []) if e["what"] == "interview"]
+        check("a video removed from a page is gone, and another fetch takes the next one in its place, not it",
+              outside[0] in (401, 403) and gone.get("ok") is True and r.get("queued") == 1 and len(now_interviews) == 2
+              and interview.get("id") not in [e["id"] for e in now_interviews] and interview.get("label") not in [e["label"] for e in now_interviews],
+              str(outside[0]) + str(gone) + str(r) + str([(e["id"], e["label"]) for e in now_interviews]) + str(interview.get("label")))
+
+        r, page = subject_page(actor_id)
+        who = page.get("subject") or {}
+        parts = {p["tmdb"]: p for p in page.get("parts", [])}
+        check("an actor's page is in the language of the library, with whom they played in every film",
+              (who.get("name"), who.get("role"), who.get("overview")) == ("Amy Poehler", "actor", "Эми Полер — актриса и комедиантка.")
+              and parts.get(1001, {}).get("role") == "Kate" and parts.get(1001, {}).get("item") is None
+              and all(p["role"] == "Joy (voice)" for p in page.get("parts", []) if p["item"]) and r.get("ok") is True
+              and sorted(e["what"] for e in page.get("extras", [])) == ["documentary", "interview", "interview", "trailer"]
+              and any(e["label"].startswith("Эми Полер") for e in page.get("extras", [])),
+              str(r) + str({k: who.get(k) for k in ("name", "role", "overview")}) + str([(e["what"], e["label"]) for e in page.get("extras", [])]))
+
+        r, page = subject_page(studio_id)
+        who = page.get("subject") or {}
+        parts = {p["tmdb"]: p for p in page.get("parts", [])}
+        cards = subject_cards()
+        logo = call("GET", cards.get("Studio", {}).get("logo", "").replace("/api/v1", ""), headers=home, raw=True) if cards.get("Studio", {}).get("logo") else (0, {}, b"")
+        check("a studio's page has its story, its logos and its films; its card has its logo, a person's card a portrait",
+              (who.get("name"), who.get("kind"), who.get("overview")) == ("Studio", "company", "A studio founded in 1980 that makes films of every kind.")
+              and who["facts"].get("headquarters") == "Burbank, California" and parts.get(1005, {}).get("rating") == 8.0 and parts[1005]["item"] is None
+              and r.get("ok") is True and sorted(e["what"] for e in page.get("extras", [])) == ["documentary", "documentary", "trailer"]
+              and len(page.get("photos", [])) == 1 and logo[0] == 200 and logo[1]["Content-Type"].startswith("image/")
+              and cards["Kelsey Mann"].get("poster", "").endswith("/art/image") and not cards["Studio"].get("poster"),
+              str(r) + str({k: who.get(k) for k in ("name", "kind", "overview", "facts")}) + str(page.get("photos")) + str(cards.get("Studio")))
+
+        print("The home's address, looked up on the internet only when allowed (second server)")
+        reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})
+        before = reach()
+        check("as installed the home's address is not looked up on the internet",
+              call("GET", "/settings", headers=home).get("outside.lookup") is False and before.get("router", {}).get("lookup") is False
+              and before["router"].get("source") is None and not any(p.startswith("/ip") for p in StandIn.seen), str(before.get("router")))
+        call("PUT", "/settings", {"outside.lookup": True}, headers=home)
+        after = {}
+        for _ in range(100):
+            after = reach()
+            if after.get("router", {}).get("source") == "internet":
+                break
+            time.sleep(0.2)
+        asked_ip = [p for p in StandIn.seen if p.startswith("/ip")]
+        check("allowed, it is looked up when the router does not say, the next service asked when one fails, and apps are told it",
+              (after.get("router", {}).get("public"), after["router"].get("source")) == ("203.0.113.7", "internet") and "203.0.113.7" in after.get("addresses", [])
+              and asked_ip[:2] == ["/ip-gone", "/ip"], str(after.get("router")) + str(asked_ip))
+        call("PUT", "/settings", {"outside.lookup": False}, headers=home)
 
         print("Deleting a title from disk (second server)")
         doomed = os.path.join(tmp, "doomed")
