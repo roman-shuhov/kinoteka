@@ -20,9 +20,11 @@ SETUP=${SETUP:-0}
 cd "$(dirname "$0")"
 box() { ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "$HOST" "$@"; }
 
-# The site itself: a fresh dist/ from the bundle when there is one.
+# The site itself: a fresh dist/ from the bundle when there is one, whole or in parts (kinotk-site.tar.gz.part-00…).
 if [ -f kinotk-site.tar.gz ]; then
   rm -rf dist && mkdir dist && tar -xzf kinotk-site.tar.gz -C dist
+elif compgen -G 'kinotk-site.tar.gz.part-*' > /dev/null; then
+  rm -rf dist && mkdir dist && cat kinotk-site.tar.gz.part-* | tar -xzf - -C dist
 fi
 if [ ! -f dist/index.html ] || [ ! -f dist/demo/data.json ]; then
   echo "No built site here: dist/ (or kinotk-site.tar.gz) is missing. Build it with python3 build.py." >&2
