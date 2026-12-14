@@ -128,7 +128,17 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// Today's date in UTC as `YYYY-MM-DD`, the way TMDB writes release dates.
 pub fn today() -> String {
-    let days = now().div_euclid(86_400) + 719_468;
+    day_of(now())
+}
+
+/// The date `days` days before today, as [`today`] writes it.
+pub fn today_minus_days(days: i64) -> String {
+    day_of(now() - days * 86_400)
+}
+
+/// The UTC date of a moment (epoch seconds) as `YYYY-MM-DD`.
+pub fn day_of(secs: i64) -> String {
+    let days = secs.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;

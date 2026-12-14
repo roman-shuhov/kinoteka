@@ -2,6 +2,7 @@
 //! client. Native apps use exactly the same API as the web client.
 
 pub mod auth;
+pub mod calendar;
 pub mod cast;
 pub mod devices;
 pub mod disk;
@@ -187,6 +188,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/collections/{id}/media/{media}"
         | "/collections/{id}/theme"
         | "/search/suggest"
+        | "/calendar/counts"
+        | "/calendar/films"
+        | "/calendar/picture"
         | "/fetch/progress"
         | "/files/{id}/stream"
         | "/files/{id}/frame"
@@ -501,6 +505,9 @@ pub fn router(state: AppState) -> Router {
         .route("/people/{id}", get(items::person))
         .route("/people/{id}/image", get(play::person_image))
         .route("/collections", get(items::collections).post(items::create_collection))
+        .route("/calendar/counts", get(calendar::counts))
+        .route("/calendar/films", get(calendar::films))
+        .route("/calendar/picture", get(calendar::picture))
         .route("/collections/candidates", get(items::collection_candidates))
         .route("/collections/candidates/picture", get(items::candidate_picture))
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))

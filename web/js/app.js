@@ -13,6 +13,7 @@ import { watchTelevisions } from './castbar.js';
 import { t, followSetting } from './i18n.js';
 import { searchAssist } from './searchbox.js';
 import { prefs, startPage } from './browse.js';
+import { calendarView } from './calendar.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -94,10 +95,13 @@ function paintTabs(current) {
   const tab = (key, label, href) => h('a', { class: 'tab', href, 'aria-current': state.tab === key ? 'page' : null }, label);
   // The start page is every film (or every show): the one library of films it shows has no tab besides.
   const start = startPage(state.libraries);
-  tabs.replaceChildren(
+  tabs.replaceChildren(...[
     tab('home', start.label, '#/'),
     ...state.libraries.filter((l) => l !== start.only).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
-    tab('collections', t('Collections'), '#/collections'));
+    tab('collections', t('Collections'), '#/collections'),
+    // Every film of a year, a month or a week, the library's and the rest: only where there are films.
+    start.kind === 'movie' ? tab('calendar', t('Release calendar'), '#/calendar') : null,
+  ].filter(Boolean));
   const active = tabs.querySelector('[aria-current]');
   if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -144,6 +148,7 @@ async function render({ keepScroll = false, restore = false } = {}) {
     case 'person': tab = state.tab; view = views.personView(ctx, parts[1]); break;
     case 'collections': tab = 'collections'; view = views.collectionsView(ctx); break;
     case 'collection': tab = 'collections'; view = views.collectionView(ctx, parts[1]); break;
+    case 'calendar': tab = 'calendar'; view = calendarView(ctx); break;
     // The search has its place on the start page now, over the tiles; an old address goes there.
     case 'search': history.replaceState(null, '', `#/${api.query({ q: query.get('q') || '' })}`); tab = 'home'; view = views.homeView({ ...ctx, query: parseHash().query }); break;
     case 'settings': view = settingsView(ctx); break;
@@ -169,7 +174,7 @@ async function render({ keepScroll = false, restore = false } = {}) {
   main.replaceChildren(el);
   scrollTo(0, y);
   if (focused) refocus(focused);
-  const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search') };
+  const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search'), calendar: t('Release calendar') };
   const h1 = main.querySelector('h1');
   document.title = `${titles[parts[0]] || (h1 ? h1.firstChild.textContent : '') || t('Home')} — Kinoteka`.replace(/^Home — /, '');
 }

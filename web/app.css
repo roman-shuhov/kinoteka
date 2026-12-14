@@ -727,3 +727,47 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .settings .reach .switch.sub { margin-left: 1.8rem; }
 .settings .reach .switch.off { opacity: .5; }
 .settings .reach form { margin-top: .9rem; }
+
+/* The release calendar: a ring of a period's parts (a year's months, a decade's years, a month's weeks, a week's
+   days), each as warm as the films that came out then, with the period in its middle and the ways to move around
+   it; beside it, what the picked part holds. */
+.calendar { display: grid; grid-template-columns: minmax(18rem, 36rem) minmax(0, 1fr); gap: 1.5rem 2.5rem; align-items: start; }
+.cal-note { margin: -.4rem 0 1rem; }
+.cal-ring { position: relative; container-type: inline-size; width: 100%; max-width: 36rem; justify-self: center; }
+.cal-ring svg { display: block; width: 100%; height: auto; overflow: visible; }
+.cal-ring .seg { cursor: pointer; outline: none; }
+.cal-ring .seg path { stroke: var(--bg); stroke-width: 1; transition: filter .15s; }
+.cal-ring .seg:hover path { filter: brightness(1.18); }
+.cal-ring .seg.future path { stroke: var(--ink-3); stroke-dasharray: 5 5; stroke-width: 1.2; }
+.cal-ring .seg.on path, .cal-ring .seg:focus-visible path { stroke: var(--brass); stroke-width: 3.5; stroke-dasharray: none; filter: brightness(1.22); }
+.cal-ring .seg text { fill: var(--ink); pointer-events: none; font-family: inherit; }
+.cal-ring .seg .name { font-size: 17px; fill: var(--ink-2); }
+.cal-ring .seg.on .name { fill: var(--ink); font-weight: 600; }
+.cal-ring .seg .n { font-size: 27px; font-weight: 600; }
+.cal-ring .seg .mine { font-size: 15px; fill: var(--brass); font-weight: 600; }
+.cal-center { position: absolute; inset: 31%; display: grid; place-content: center; justify-items: center; text-align: center; gap: .3rem; }
+.cal-center .when { font-size: 9cqw; font-weight: 600; line-height: 1.05; letter-spacing: -.01em; }
+.cal-center .when.long { font-size: 4.6cqw; }
+.cal-center .how-many { font-size: 2.9cqw; color: var(--ink-2); line-height: 1.3; }
+.cal-center .moves { display: flex; gap: .45rem; margin-top: .5rem; }
+.cal-center .moves button { width: max(2.4rem, 8.4cqw); height: max(2.4rem, 8.4cqw); border-radius: 50%; border: 1px solid var(--line); background: var(--raise);
+  color: var(--ink); display: grid; place-items: center; cursor: pointer; padding: 0; }
+.cal-center .moves button svg { width: 55%; height: 55%; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.cal-center .moves .zoom { border-color: rgb(217 183 108 / .55); color: var(--brass); }
+.cal-center .moves .glyph { font-size: max(1.35rem, 4.6cqw); line-height: 1; font-weight: 500; }
+.cal-center .moves button:hover:not(:disabled) { background: var(--hi); }
+.cal-center .moves button:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
+.cal-center .moves button:disabled { opacity: .32; cursor: default; }
+.cal-panel { min-width: 0; }
+.cal-panel .card:not(.ghost) .badge { position: absolute; left: .4rem; right: .4rem; bottom: .45rem; text-align: center; font-size: .75rem; font-weight: 600;
+  padding: .3rem .35rem; border-radius: 6px; background: rgb(8 20 16 / .82); color: var(--brass); border: 1px solid rgb(217 183 108 / .5); }
+.cal-panel .cal-head h2 { font-size: 1.6rem; font-weight: 500; }
+.cal-panel .cal-head .lede { margin-top: .3rem; }
+.cal-panel h3 { font-size: 1.125rem; font-weight: 500; margin: 1.4rem 0 .8rem; }
+.cal-panel h3 .count { color: var(--ink-3); font-size: .9375rem; font-weight: 400; margin-left: .6rem; }
+.cal-panel .btn { margin-top: .9rem; }
+@media (max-width: 900px) {
+  .calendar { grid-template-columns: 1fr; }
+  .cal-ring { max-width: 30rem; }
+}
+@media (prefers-reduced-motion: reduce) { .cal-ring .seg path { transition: none; } }

@@ -1,0 +1,382 @@
+// The release calendar: a year as a ring of its months, zoomed out to its decade and to every decade of film, or in to
+// a month's weeks and a week's days. Each part of the ring says how many films came out then (TMDB's count, rough)
+// and how many of them are in the library; a month, a week or a day lists its films, the library's first and TMDB's
+// best known after them, dimmed. Films still to come are in it too.
+
+import { api } from './api.js';
+import { h, icon, posterCard } from './ui.js';
+import { t, tn, tServer, language } from './i18n.js';
+
+/** The first decade the ring of every decade starts with: films go back to the 1890s. */
+const FIRST_DECADE = 1890;
+
+const pad = (n) => String(n).padStart(2, '0');
+const utc = (y, m, d) => new Date(Date.UTC(y, m, d));
+const iso = (date) => `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+const parse = (text) => {
+  const [y, m, d] = String(text).split('-').map(Number);
+  return utc(y, (m || 1) - 1, d || 1);
+};
+const addDays = (date, n) => utc(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + n);
+const mondayOf = (date) => addDays(date, -((date.getUTCDay() + 6) % 7));
+const todayIso = () => {
+  const now = new Date();
+  return iso(utc(now.getFullYear(), now.getMonth(), now.getDate()));
+};
+const thisDecade = () => Math.floor(new Date().getFullYear() / 10) * 10;
+const lang = () => language() || document.documentElement.lang || 'en';
+const dates = (options) => new Intl.DateTimeFormat(lang(), { timeZone: 'UTC', ...options });
+const number = (n) => new Intl.NumberFormat(lang()).format(n);
+
+// ───────────────────────────── periods ─────────────────────────────
+// A period is { level, at }: every decade ('decades'), a decade (1990), a year (2019), a month ('2019-03'), a week (by
+// its Monday, '2019-03-04') or a day ('2019-03-05'). The ring shows a period's parts; a day is only ever a part.
+
+/** The first and last day of a period, as `YYYY-MM-DD`. */
+function span(p) {
+  switch (p.level) {
+    case 'decades': return { from: `${FIRST_DECADE}-01-01`, to: `${thisDecade() + 9}-12-31` };
+    case 'decade': return { from: `${p.at}-01-01`, to: `${p.at + 9}-12-31` };
+    case 'year': return { from: `${p.at}-01-01`, to: `${p.at}-12-31` };
+    case 'month': {
+      const first = parse(`${p.at}-01`);
+      return { from: iso(first), to: iso(utc(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)) };
+    }
+    case 'week': return { from: p.at, to: iso(addDays(parse(p.at), 6)) };
+    default: return { from: p.at, to: p.at };
+  }
+}
+
+/** The parts the ring of a period has. */
+function parts(p) {
+  const out = [];
+  switch (p.level) {
+    case 'decades':
+      for (let d = FIRST_DECADE; d <= thisDecade(); d += 10) out.push({ level: 'decade', at: d });
+      break;
+    case 'decade':
+      for (let y = p.at; y < p.at + 10; y += 1) out.push({ level: 'year', at: y });
+      break;
+    case 'year':
+      for (let m = 1; m <= 12; m += 1) out.push({ level: 'month', at: `${p.at}-${pad(m)}` });
+      break;
+    case 'month': {
+      // Every week that has a day of the month, Monday to Sunday.
+      const { from, to } = span(p);
+      for (let week = mondayOf(parse(from)); iso(week) <= to; week = addDays(week, 7)) out.push({ level: 'week', at: iso(week) });
+      break;
+    }
+    case 'week':
+      for (let n = 0; n < 7; n += 1) out.push({ level: 'day', at: iso(addDays(parse(p.at), n)) });
+      break;
+    default:
+  }
+  return out;
+}
+
+/** The period one step out. A week belongs to the month its Thursday is in. */
+function parent(p) {
+  switch (p.level) {
+    case 'decade': return { level: 'decades', at: null };
+    case 'year': return { level: 'decade', at: Math.floor(p.at / 10) * 10 };
+    case 'month': return { level: 'year', at: Number(p.at.slice(0, 4)) };
+    case 'week': return { level: 'month', at: iso(addDays(parse(p.at), 3)).slice(0, 7) };
+    case 'day': return { level: 'week', at: iso(mondayOf(parse(p.at))) };
+    default: return null;
+  }
+}
+
+/** The period before (`-1`) or after (`1`) this one, of the same length. */
+function shift(p, way) {
+  switch (p.level) {
+    case 'decade': return { level: 'decade', at: p.at + 10 * way };
+    case 'year': return { level: 'year', at: p.at + way };
+    case 'month': {
+      const first = parse(`${p.at}-01`);
+      return { level: 'month', at: iso(utc(first.getUTCFullYear(), first.getUTCMonth() + way, 1)).slice(0, 7) };
+    }
+    case 'week': return { level: 'week', at: iso(addDays(parse(p.at), 7 * way)) };
+    default: return null;
+  }
+}
+
+const same = (a, b) => a && b && a.level === b.level && String(a.at) === String(b.at);
+
+/** What a period is called: in full above the ring and the list, briefly on its part of the ring. */
+function label(p, brief = false) {
+  switch (p.level) {
+    case 'decades': return t('Every decade');
+    case 'decade': return t('{0}s', p.at);
+    case 'year': return String(p.at);
+    case 'month': return dates(brief ? { month: 'short' } : { month: 'long', year: 'numeric' }).format(parse(`${p.at}-01`));
+    case 'week': {
+      const { from, to } = span(p);
+      const f = dates(brief ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'long', year: 'numeric' });
+      return f.formatRange ? f.formatRange(parse(from), parse(to)) : `${f.format(parse(from))} – ${f.format(parse(to))}`;
+    }
+    default: return dates(brief ? { weekday: 'short', day: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(parse(p.at));
+  }
+}
+
+/** Whether a period is still to come, wholly. */
+const ahead = (p) => span(p).from > todayIso();
+const holds = (p, day) => { const { from, to } = span(p); return from <= day && day <= to; };
+
+/** The part the ring picks when it opens on a period: today's where today is in it, else the first. */
+function firstPick(p, list) {
+  const today = todayIso();
+  return list.find((x) => holds(x, today)) || list[0];
+}
+
+/** A month, week or day lists its films; a year or a decade has too many to list, and gives numbers. */
+const lists = (p) => p.level === 'month' || p.level === 'week' || p.level === 'day';
+
+// ───────────────────────────── the ring ─────────────────────────────
+
+/** The seasons around a year: winter blue, spring green, summer gold, autumn rust; any ring borrows the wheel. */
+const SEASONS = [212, 198, 158, 128, 96, 62, 46, 36, 24, 12, 344, 262];
+function hueAt(fraction) {
+  const at = fraction * SEASONS.length;
+  const a = SEASONS[Math.floor(at) % SEASONS.length];
+  let b = SEASONS[(Math.floor(at) + 1) % SEASONS.length];
+  if (Math.abs(b - a) > 180) b += b < a ? 360 : -360;
+  return (a + (b - a) * (at - Math.floor(at)) + 360) % 360;
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+function s(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  for (const c of children) if (c !== null && c !== undefined) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+const polar = (cx, cy, r, deg) => [cx + r * Math.cos((deg * Math.PI) / 180), cy + r * Math.sin((deg * Math.PI) / 180)];
+function sector(cx, cy, r, R, a0, a1) {
+  const [x0, y0] = polar(cx, cy, R, a0);
+  const [x1, y1] = polar(cx, cy, R, a1);
+  const [x2, y2] = polar(cx, cy, r, a1);
+  const [x3, y3] = polar(cx, cy, r, a0);
+  const big = a1 - a0 > 180 ? 1 : 0;
+  return `M${x0} ${y0} A${R} ${R} 0 ${big} 1 ${x1} ${y1} L${x2} ${y2} A${r} ${r} 0 ${big} 0 ${x3} ${y3} Z`;
+}
+
+/** The ring of a period's parts, each with how many films came out then; the picked one outlined. */
+function drawRing(list, counts, picked, pick, zoomInto) {
+  const C = 300, R = 292, r = 176;
+  const n = list.length;
+  const gap = n > 1 ? 1.4 : 0;
+  const most = Math.max(1, ...counts.map((c) => (c ? c.tmdb ?? c.own : 0)));
+  const svg = s('svg', { viewBox: '0 0 600 600', role: 'group', 'aria-label': t('Release calendar') });
+  list.forEach((p, i) => {
+    const a0 = -90 + (i * 360) / n + gap / 2;
+    const a1 = -90 + ((i + 1) * 360) / n - gap / 2;
+    const mid = (a0 + a1) / 2;
+    const c = counts[i];
+    const amount = c ? c.tmdb ?? c.own : null;
+    const heat = amount == null ? 0 : Math.sqrt(amount / most);
+    const hue = hueAt(n === 12 ? i / 12 : (i + 0.5) / n);
+    const fill = `hsl(${hue.toFixed(0)} ${(26 + 18 * heat).toFixed(0)}% ${(14 + 20 * heat).toFixed(0)}%)`;
+    // The name, the number and the library's own stand one above the other in the middle of the part.
+    const [mx, my] = polar(C, C, (R + r) / 2, mid);
+    const lines = amount == null ? 1 : c && c.own && c.tmdb != null ? 3 : 2;
+    const top = my - (lines - 1) * 13;
+    const [lx, ly] = [mx, top];
+    const [nx, ny] = [mx, top + 27];
+    const [ox, oy] = [mx, top + 52];
+    const what = [label(p), amount == null ? null : (c.tmdb != null ? tn(c.tmdb, 'about {0} film', 'about {0} films', number(c.tmdb)) : null),
+      c && c.own ? tn(c.own, '{0} in your library', '{0} in your library') : null].filter(Boolean).join(', ');
+    const seg = s('g', { class: `seg${same(p, picked) ? ' on' : ''}${ahead(p) ? ' future' : ''}`, tabindex: '0', role: 'button', 'aria-pressed': String(same(p, picked)), 'aria-label': what },
+      s('path', { d: sector(C, C, r, R, a0, a1), fill }),
+      s('text', { x: lx, y: ly, class: 'name', 'text-anchor': 'middle', 'dominant-baseline': 'middle' }, label(p, true)),
+      amount == null ? null : s('text', { x: nx, y: ny, class: 'n', 'text-anchor': 'middle', 'dominant-baseline': 'middle' },
+        c.tmdb != null ? short(c.tmdb) : String(c.own)),
+      c && c.own && c.tmdb != null ? s('text', { x: ox, y: oy, class: 'mine', 'text-anchor': 'middle', 'dominant-baseline': 'middle' }, `★ ${c.own}`) : null);
+    seg.addEventListener('click', () => pick(p));
+    seg.addEventListener('dblclick', () => zoomInto(p));
+    seg.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (same(p, picked) && p.level !== 'day') zoomInto(p);
+        else pick(p);
+      }
+    });
+    svg.append(seg);
+  });
+  return svg;
+}
+
+/** 1234 → "1.2k": a number short enough for its part of the ring. */
+function short(n) {
+  if (n < 1000) return String(n);
+  if (n < 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+// ───────────────────────────── the page ─────────────────────────────
+
+/** Where the page opened last: its address keeps it, so the back button and a link bring it back. */
+function fromQuery(query) {
+  const level = query.get('level');
+  const at = query.get('at');
+  let p = { level: 'year', at: new Date().getFullYear() };
+  if (level === 'decades') p = { level, at: null };
+  else if (level === 'decade' && /^\d{4}$/.test(at || '')) p = { level, at: Number(at) - (Number(at) % 10) };
+  else if (level === 'year' && /^\d{4}$/.test(at || '')) p = { level, at: Number(at) };
+  else if (level === 'month' && /^\d{4}-\d{2}$/.test(at || '')) p = { level, at };
+  else if (level === 'week' && /^\d{4}-\d{2}-\d{2}$/.test(at || '')) p = { level, at: iso(mondayOf(parse(at))) };
+  const list = parts(p);
+  const wanted = query.get('pick');
+  return { period: p, picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list) };
+}
+
+function address(state) {
+  return `#/calendar${api.query({ level: state.period.level, at: state.period.at ?? '', pick: state.picked ? state.picked.at : '' })}`;
+}
+
+export async function calendarView(ctx) {
+  const state = fromQuery(ctx.query);
+  const note = h('p', { class: 'hint cal-note', hidden: true });
+  const ringBox = h('div', { class: 'cal-ring' });
+  const panel = h('div', { class: 'cal-panel', 'aria-live': 'polite' });
+  const page = h('div', { class: 'page calendar-page' },
+    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar'))), note,
+    h('div', { class: 'calendar' }, ringBox, panel));
+  let counts = [];
+  let drawn = 0;
+
+  const say = (text) => {
+    note.textContent = text || '';
+    note.hidden = !text;
+  };
+
+  /** Moves the calendar: a new period, or another part of the same one. */
+  async function go(period, picked) {
+    const changed = !same(period, state.period);
+    state.period = period;
+    const list = parts(period);
+    state.picked = picked && list.some((x) => same(x, picked)) ? picked : firstPick(period, list);
+    history.replaceState(null, '', address(state));
+    if (changed) await draw();
+    else ring();
+    showPart();
+  }
+
+  /** Asks how many films came out in each part of the period, and draws the ring when the answer comes. */
+  async function draw() {
+    const mine = ++drawn;
+    const list = parts(state.period);
+    counts = list.map(() => null);
+    ring();
+    try {
+      const ranges = list.map((p) => { const { from, to } = span(p); return `${from}..${to}`; }).join(',');
+      const answer = await api.get(`/calendar/counts${api.query({ ranges })}`);
+      if (mine !== drawn) return;
+      counts = answer.counts;
+      say(answer.tmdb_note ? t('TMDB could not be asked ({0}): only your library’s films are counted.', tServer(answer.tmdb_note)) : '');
+    } catch (e) {
+      if (mine !== drawn) return;
+      say(e.message);
+    }
+    ring();
+  }
+
+  function ring() {
+    const p = state.period;
+    const list = parts(p);
+    const whole = counts.filter(Boolean);
+    const tmdb = whole.length && whole.every((c) => c.tmdb != null) ? whole.reduce((a, c) => a + c.tmdb, 0) : null;
+    const own = whole.reduce((a, c) => a + c.own, 0);
+    const out = parent(p);
+    const before = shift(p, -1);
+    const after = shift(p, 1);
+    const button = (glyph, text, onclick, disabled, cls = '') => h('button', { type: 'button', class: cls, 'aria-label': text, title: text, disabled, onclick }, glyph);
+    const center = h('div', { class: 'cal-center' },
+      h('div', { class: `when${label(p).length > 12 ? ' long' : ''}` }, label(p)),
+      h('div', { class: 'how-many' }, !whole.length ? t('Counting…')
+        : [tmdb != null ? tn(tmdb, 'about {0} film', 'about {0} films', number(tmdb)) : null, tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).join(' · ')),
+      // Back and forth around zooming out and in.
+      h('div', { class: 'moves' },
+        button(icon('back'), before ? t('Before: {0}', label(before)) : t('Back'), () => go(before, null), !before),
+        button(h('span', { class: 'glyph' }, '−'), out ? t('Zoom out to {0}', label(out)) : t('Zoom out'), () => go(out, p), !out, 'zoom'),
+        button(h('span', { class: 'glyph' }, '+'), state.picked && state.picked.level !== 'day' ? t('Zoom in to {0}', label(state.picked)) : t('Zoom in'),
+          () => zoomInto(state.picked), !state.picked || state.picked.level === 'day', 'zoom'),
+        button(icon('next'), after ? t('After: {0}', label(after)) : t('Forward'), () => go(after, null), !after)));
+    const svg = drawRing(list, counts, state.picked, (x) => go(state.period, x), zoomInto);
+    ringBox.replaceChildren(svg, center);
+  }
+
+  function zoomInto(p) {
+    if (!p || p.level === 'day') return;
+    go(p, null);
+  }
+
+  /** What the picked part holds: its numbers, and for a month, a week or a day its films. */
+  let shown = 0;
+  async function showPart() {
+    const mine = ++shown;
+    const p = state.picked;
+    if (!p) { panel.replaceChildren(); return; }
+    const at = parts(state.period).findIndex((x) => same(x, p));
+    const c = counts[at];
+    const future = ahead(p);
+    const head = h('div', { class: 'cal-head' },
+      h('h2', {}, label(p)),
+      h('p', { class: 'lede' }, c ? [c.tmdb != null ? (future ? tn(c.tmdb, 'About {0} film comes out', 'About {0} films come out', number(c.tmdb))
+        : tn(c.tmdb, 'About {0} film came out', 'About {0} films came out', number(c.tmdb))) : null,
+      !c.own ? null : c.tmdb != null ? tn(c.own, '{0} of them is in your library', '{0} of them are in your library', c.own)
+        : tn(c.own, '{0} in your library', '{0} in your library', c.own)].filter(Boolean).join('. ') : t('Counting…')));
+    if (!lists(p)) {
+      panel.replaceChildren(head, h('p', { class: 'hint' }, t('Zoom in to a month, a week or a day to see its films.')),
+        h('button', { class: 'btn', type: 'button', onclick: () => zoomInto(p) }, icon('plus'), t('Zoom in to {0}', label(p))));
+      return;
+    }
+    panel.replaceChildren(head, h('p', { class: 'loading' }, t('Loading…')));
+    const { from, to } = span(p);
+    let answer;
+    try {
+      answer = await api.get(`/calendar/films${api.query({ from, to })}`);
+    } catch (e) {
+      if (mine === shown) panel.replaceChildren(head, h('p', { class: 'hint' }, e.message));
+      return;
+    }
+    if (mine !== shown) return;
+    const owned = new Set(answer.own.map((it) => it.id));
+    const others = answer.films.filter((f) => !f.item || !owned.has(f.item));
+    const out = [head];
+    if (answer.own.length) {
+      out.push(h('section', { class: 'section flush' }, h('h3', {}, t('In your library'), h('span', { class: 'count' }, String(answer.own.length))),
+        h('div', { class: 'grid' }, answer.own.map((it) => posterCard(it, { score: it.rating })))));
+    }
+    if (others.length) {
+      out.push(h('section', { class: 'section flush' },
+        h('h3', {}, future ? t('Coming out then') : t('Out then'), h('span', { class: 'count' }, answer.count && answer.count > others.length
+          ? t('the {0} best known of about {1}', others.length, number(answer.count)) : String(others.length))),
+        h('div', { class: 'grid' }, others.map((f) => filmCard(f)))));
+    }
+    if (!answer.own.length && !others.length) {
+      if (answer.tmdb_note) out.push(h('p', { class: 'hint' }, t('TMDB could not be asked ({0}), and none of your films came out then.', tServer(answer.tmdb_note))));
+      else if (!answer.count) out.push(h('p', { class: 'hint' }, t('No films came out then.')));
+    }
+    panel.replaceChildren(...out);
+  }
+
+  ctx.cleanup(() => { drawn += 1; shown += 1; });
+  await draw();
+  showPart();
+  return page;
+}
+
+/** A film TMDB knows: its poster, how it is rated, the day it comes out; one the library has opens its page. */
+function filmCard(f) {
+  const today = todayIso();
+  const upcoming = f.date && f.date > today;
+  const when = f.date ? dates({ day: 'numeric', month: 'short', year: 'numeric' }).format(parse(f.date)) : null;
+  const art = h('div', { class: 'art' },
+    f.poster ? h('img', { src: f.poster, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'blank' }, f.title),
+    !upcoming && f.rating ? h('span', { class: 'score', title: f.votes ? tn(f.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') }, icon('star'), f.rating.toFixed(1)) : null,
+    upcoming ? h('span', { class: 'badge' }, when ? t('Comes out {0}', when) : t('Still to come')) : null);
+  const body = [art, h('div', { class: 'title' }, f.title), h('div', { class: 'sub' }, [when, f.original_title && f.original_title !== f.title ? f.original_title : null].filter(Boolean).join(' · '))];
+  if (f.item) return h('a', { class: 'card', href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
+  return h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title }, ...body);
+}

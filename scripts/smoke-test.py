@@ -250,6 +250,12 @@ def tmdb_answer(path, query):
         return {"id": STUDIO["id"], "name": STUDIO["name"], "description": "A studio founded in 1980 that makes films of every kind.",
                 "headquarters": "Burbank, California", "origin_country": "US", "homepage": "https://studio.example", "logo_path": "/studio-logo.png",
                 "parent_company": None}
+    if parts[:2] == ["discover", "movie"] and one("primary_release_date.gte"):
+        # The release calendar: the catalog's films of the stretch, and TMDB knowing a hundred times as many.
+        lo, hi = one("primary_release_date.gte"), one("primary_release_date.lte")
+        films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
+                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
+        return {"page": 1, "total_pages": 1, "total_results": len(films) * 100 + 7, "results": films}
     if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
         return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
     if parts[0] == "movie" and len(parts) == 3 and parts[2] == "videos" and parts[1].isdigit() and ("movie", int(parts[1])) not in CATALOG:
@@ -1818,6 +1824,35 @@ def main():
               and [c["name"] for c in studios.get("tmdb", [])] == ["Other Studio"], str(studios)[:400])
         gone = call("DELETE", f"/collections/{made.get('id')}", headers=home)
         check("deleted, it is gone from the collections", gone.get("ok") is True and "Ada Lindqvist" not in subject_cards(), str(gone))
+
+        print("The release calendar (second server)")
+        dated = sorted((t["date"], i) for (kind, i), t in CATALOG.items() if kind == "movie")
+        year = dated[0][0][:4]
+        in_year = [d for d in dated if d[0][:4] == year]
+        refused = call("GET", f"/calendar/counts?ranges={year}-01-01..{year}-12-31")
+        counted = call("GET", f"/calendar/counts?ranges={year}-01-01..{year}-12-31,2098-01-01..2098-12-31", headers=home)
+        first, empty = (counted.get("counts") or [{}, {}])[:2]
+        check("the calendar counts a stretch's films: TMDB's count and the library's own, for whoever may watch",
+              refused.get("http_error") in (401, 403) and first.get("tmdb") == len(in_year) * 100 + 7 and first.get("own", 0) >= 1
+              and empty.get("tmdb") == 7 and empty.get("own") == 0 and counted.get("tmdb_note") is None, str(counted)[:400])
+        bad = call("GET", "/calendar/counts?ranges=2020-02-01..2020-01-01", headers=home)
+        films_of_year = call("GET", f"/calendar/films?from={year}-01-01&to={year}-12-31", headers=home)
+        owned_ids = {it["id"] for it in films_of_year.get("own", [])}
+        tmdb_films = films_of_year.get("films", [])
+        poster = call("GET", tmdb_films[0]["poster"].replace("/api/v1", ""), headers=home, raw=True) if tmdb_films and tmdb_films[0].get("poster") else (0, {}, b"")
+        again = call("GET", tmdb_films[0]["poster"].replace("/api/v1", ""), headers=home, raw=True) if tmdb_films and tmdb_films[0].get("poster") else (0, {}, b"")
+        # A year with a film of the library that was fetched: TMDB's entry for it opens the library's.
+        named = []
+        for y in sorted({d[0][:4] for d in dated}):
+            listed = call("GET", f"/calendar/films?from={y}-01-01&to={y}-12-31", headers=home)
+            named = [f for f in listed.get("films", []) if f.get("item")]
+            if named:
+                break
+        check("…and lists them: the library's own, and TMDB's with the library's film named where it has it, posters through the server",
+              bad.get("http_error") == 400 and len(tmdb_films) == len(in_year) and all(f.get("item") in owned_ids for f in tmdb_films if f.get("item"))
+              and bool(named) and films_of_year.get("count") == len(in_year) * 100 + 7
+              and poster[0] == 200 and poster[1]["Content-Type"].startswith("image/") and again[0] == 200,
+              str(films_of_year)[:400] + str(poster[:2]))
 
         print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})

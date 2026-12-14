@@ -200,6 +200,24 @@ impl Tmdb {
         )
     }
 
+    /// Films that first came out between two days (`YYYY-MM-DD`, both included), the best known first: twenty to a
+    /// page, with how many there are in all.
+    pub fn releases(&self, from: &str, to: &str, page: u32) -> Result<Value> {
+        let page = page.to_string();
+        self.get(
+            "/discover/movie",
+            &[
+                ("primary_release_date.gte", from),
+                ("primary_release_date.lte", to),
+                ("sort_by", "popularity.desc"),
+                ("include_adult", "false"),
+                ("include_video", "false"),
+                ("language", &self.lang),
+                ("page", &page),
+            ],
+        )
+    }
+
     /// A film's own fields alone: what studios made it, with TMDB's ids for them.
     pub fn movie(&self, id: i64) -> Result<Value> {
         self.get(&format!("/movie/{id}"), &[("language", &self.lang)])
