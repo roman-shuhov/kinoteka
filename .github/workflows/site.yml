@@ -1,0 +1,75 @@
+# kinotk.com: builds the website and its live demo, and publishes them to the box that serves kinotk.com.
+#
+# Publishing needs three secrets, set once at home by site/setup-remote.sh: KINOTK_DEPLOY_KEY (a key that can only
+# copy files into the site's folder on the box), KINOTK_DEPLOY_HOST and KINOTK_KNOWN_HOSTS. Without them the site is
+# still built, which checks it. "Run workflow" publishes the branch it is run on.
+name: kinotk.com
+
+on:
+  push:
+    branches: [main, container-image]
+    paths: ["site/**", "web/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: kinotk-site
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg rsync
+          python3 -m pip install --break-system-packages -q pillow fonttools markdown playwright
+          python3 -m playwright install --with-deps chromium
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: site-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: site-cargo-${{ runner.os }}-
+
+      - name: The server the demo is recorded with
+        run: cargo build
+
+      # The demo library (posters, reels) changes only with its own sources.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            site/build/library
+            site/build/art
+          key: site-library-${{ hashFiles('site/demo/catalog.py', 'site/demo/make-library.py', 'site/demo/art/*.js', 'site/demo/art/*.html', 'site/demo/art/*.py') }}
+
+      - name: Build the site
+        run: python3 site/build.py
+
+      - name: Publish
+        env:
+          KEY: ${{ secrets.KINOTK_DEPLOY_KEY }}
+          HOST: ${{ secrets.KINOTK_DEPLOY_HOST }}
+          KNOWN: ${{ secrets.KINOTK_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$KEY" ] || [ -z "$HOST" ] || [ -z "$KNOWN" ]; then
+            echo "::notice::Built, not published: run site/setup-remote.sh once at home to let GitHub publish kinotk.com."
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/kinotk && chmod 600 ~/.ssh/kinotk
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          rsync -rlptz --delete --chmod=D755,F644 \
+            -e "ssh -i $HOME/.ssh/kinotk -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            site/dist/ "kinotk@$HOST:"
+          rm -f ~/.ssh/kinotk
+          echo "Published https://kinotk.com"

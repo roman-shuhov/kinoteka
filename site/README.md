@@ -51,3 +51,18 @@ SETUP=1 bash site/deploy.sh ubuntu@<box> -i <key>.pem
 ```
 
 Later updates are the same command without `SETUP=1`. A box that does not serve kinotk.com yet is left alone.
+
+## Publishing from GitHub
+
+Once, at home, on the computer that holds the box's SSH key:
+
+```sh
+bash site/setup-remote.sh ubuntu@<box> -i <key>.pem
+```
+
+It publishes the site and adds it to Caddy, as above; then makes a deploy key that can only copy files into
+`/var/www/kinotk` on the box (a `kinotk` user held to `rrsync` in that folder: no shell, no sudo), and stores it with
+the box's address and host key as the repository's Actions secrets, with `gh`. From then on the `kinotk.com`
+workflow builds the site on every push that changes it (or the web client) and publishes it; **Run workflow** in the
+Actions tab, or in GitHub's phone app, publishes the branch it is run on. Without the secrets the workflow only
+builds the site.

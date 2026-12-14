@@ -3,7 +3,7 @@
 # runs Caddy: the same way termit.group is served.
 #
 #   bash deploy.sh ubuntu@<box IP> -i <key>.pem     any sudo login on the box; ssh options may follow it
-#   SETUP=1 bash deploy.sh ubuntu@<box IP> -i …     the first time: also adds kinotk.com to Caddy
+#   SETUP=1 bash deploy.sh ubuntu@<box IP> -i …     the first time: also adds kinotk.com to Caddy (again: reloads Caddy)
 #
 # A run copies the files to /var/www/kinotk, and that is all it does. A box that does not serve kinotk.com yet is left
 # alone: nothing is copied and nothing is changed, unless SETUP=1. That run also adds kinotk.com to Caddy's
@@ -59,8 +59,16 @@ S=; [ "$(id -u)" = 0 ] || S=sudo
 
 $S mkdir -p "$WEBROOT"
 $S rsync -a --delete --chmod=D755,F644 ~/kinotk-site/ "$WEBROOT"/
+# Where GitHub publishes too (setup-remote.sh), the folder stays its deploy user's.
+if id kinotk >/dev/null 2>&1; then $S chown -R kinotk:kinotk "$WEBROOT"; fi
 
-if [ "${SETUP:-0}" = 1 ] && ! grep -qs '^kinotk\.com {' "$CADDYFILE" /etc/caddy/sites.d/*.caddy; then
+if [ "${SETUP:-0}" = 1 ] && grep -qs '^kinotk\.com {' "$CADDYFILE" /etc/caddy/sites.d/*.caddy; then
+  # Set up already: a reload makes Caddy try for the certificate again at once, say once the DNS points here.
+  if $S caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1; then
+    $S systemctl reload caddy
+    echo "kinotk.com was already in Caddy's configuration; Caddy reloaded, and tries for the certificate again."
+  fi
+elif [ "${SETUP:-0}" = 1 ]; then
   $S cp -a "$CADDYFILE" "$CADDYFILE.kinotk-bak"
   $S tee -a "$CADDYFILE" >/dev/null <<'CADDY'
 
