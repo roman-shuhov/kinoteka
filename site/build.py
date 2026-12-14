@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Builds kinotk.com into site/dist: the landing page and its guides, and the live demo at /demo.
+
+    python3 site/build.py            # everything that is missing, then dist
+    python3 site/build.py --again    # the demo library and its recording made anew
+
+The demo is the web client from web/, unchanged, with demo/demo.js answering its API calls from a recording of the
+real server (demo/record.py) playing a library of public-domain films (demo/make-library.py). Making the library
+needs ffmpeg, Python with Pillow and fontTools, Playwright's Chromium, npm (for the poster fonts) and a built
+server (cargo build). Publishing is deploy.sh's job.
+"""
+import re, shutil, subprocess, sys, urllib.request
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parent
+ROOT = SITE.parent
+BUILD = SITE / "build"
+DIST = SITE / "dist"
+FONTS = ["bebas-neue", "playfair-display", "unifrakturmaguntia", "limelight", "poiret-one", "abril-fatface", "russo-one",
+         "oswald", "rye", "cormorant-garamond", "syne"]
+BUNNY = "https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.mp4"
+
+def sh(*cmd, **kw):
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+def poster_fonts():
+    """The typefaces of the demo's posters (all SIL OFL), from npm, as the woff2 files the drawing page loads."""
+    dest = SITE / "demo" / "art" / "fonts"
+    if dest.is_symlink():
+        dest.unlink()
+    if dest.exists() and any(dest.iterdir()):
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    tmp = BUILD / "fonts"
+    tmp.mkdir(parents=True, exist_ok=True)
+    sh("npm", "pack", "--silent", *[f"@fontsource/{f}" for f in FONTS], cwd=tmp)
+    for tgz in tmp.glob("*.tgz"):
+        sh("tar", "xzf", tgz.name, "--wildcards", "package/files/*.woff2", cwd=tmp)
+        for f in (tmp / "package" / "files").glob("*.woff2"):
+            if re.search(r"-(latin|cyrillic)-\d00-(normal|italic)\.woff2$", f.name):
+                shutil.copy(f, dest / f.name)
+        shutil.rmtree(tmp / "package")
+
+def demo(again):
+    BUILD.mkdir(exist_ok=True)
+    poster_fonts()
+    bunny = BUILD / "big_buck_bunny.mp4"
+    if not bunny.exists():
+        print("+ download", BUNNY, flush=True)
+        urllib.request.urlretrieve(BUNNY, bunny)
+    if again or not (BUILD / "library").exists():
+        sh(sys.executable, SITE / "demo" / "make-library.py", BUILD, bunny)
+    binary = ROOT / "target" / "release" / "kinoteka"
+    if not binary.exists():
+        binary = ROOT / "target" / "debug" / "kinoteka"
+    if again or not (BUILD / "demo-out" / "data.json").exists():
+        sh(sys.executable, SITE / "demo" / "record.py", binary, BUILD, BUILD / "demo-out")
+
+def web_client(dest):
+    """The web client under /demo: its absolute paths moved there, and the demo's script loaded before it."""
+    shutil.copytree(ROOT / "web", dest, ignore=shutil.ignore_patterns("manifest.webmanifest"))
+    index = (dest / "index.html").read_text()
+    index = index.replace('<link rel="manifest" href="/manifest.webmanifest">\n', "")
+    for path in ("/icon.svg", "/icon-180.png", "/fonts/", "/app.css", "/vendor/", "/js/app.js"):
+        index = index.replace(f'"{path}', f'"/demo{path}')
+    index = index.replace("<title>Kinoteka</title>", "<title>Kinoteka demo</title>\n<meta name=\"description\" content=\"Kinoteka's web client on a library of public-domain films, in your browser.\">")
+    index = index.replace('<link rel="stylesheet" href="/demo/app.css">',
+                          '<link rel="stylesheet" href="/demo/app.css">\n<link rel="stylesheet" href="/demo/demo.css">')
+    index = index.replace('<script src="/demo/vendor/hls.light.min.js"></script>',
+                          '<script src="/demo/demo.js"></script>\n<script src="/demo/vendor/hls.light.min.js"></script>')
+    assert index.count("/demo/demo.js") == 1 and '"/js/' not in index and '"/app.css' not in index
+    (dest / "index.html").write_text(index)
+    css = (dest / "app.css").read_text().replace('url("/fonts/', 'url("/demo/fonts/')
+    assert "url(\"/fonts/" not in css
+    (dest / "app.css").write_text(css)
+    for name in ("demo.js", "demo.css"):
+        shutil.copy(SITE / "demo" / name, dest / name)
+
+GUIDE_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{title}: Kinoteka</title>
+<meta name="description" content="{summary}">
+<meta name="theme-color" content="#0b1612">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="/" aria-label="Kinoteka, home">Kinoteka</a>
+    <nav aria-label="Site">
+      <a href="/demo/">Demo</a>
+      <a href="/guides/docker/" aria-current="page">Guides</a>
+      <a href="https://github.com/roman-shuhov/kinoteka">GitHub</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap guide">
+  <main id="main" class="doc">
+    <h1>{title}</h1>
+    <p class="summary">{summary}</p>
+{body}
+    <nav class="next" aria-label="Guides before and after this one">{prev}{next}</nav>
+  </main>
+  <nav aria-labelledby="all-guides">
+    <h2 id="all-guides">Guides</h2>
+    <ol>
+{toc}
+    </ol>
+  </nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-row">
+    <p><a class="wordmark" href="/">Kinoteka</a></p>
+    <p>Open source under the MIT license, <a href="https://github.com/roman-shuhov/kinoteka">on GitHub</a>. Something wrong in this guide? <a href="https://github.com/roman-shuhov/kinoteka/issues">Tell us there</a>.</p>
+  </div>
+</footer>
+<script src="/site.js" defer></script>
+</body>
+</html>
+"""
+
+def guides():
+    """The guides, from site/guides/NN-slug.md: a title and a summary, then Markdown."""
+    import markdown
+    out = []
+    for path in sorted((SITE / "guides").glob("*.md")):
+        head, body = path.read_text(encoding="utf-8").split("\n---\n", 1)
+        meta = dict(line.split(": ", 1) for line in head.strip().splitlines())
+        out.append({"slug": path.stem.split("-", 1)[1], "title": meta["title"], "summary": meta["summary"], "body": body})
+    return out
+
+def write_guides(dist, all_guides):
+    import html, markdown
+    for i, g in enumerate(all_guides):
+        body = markdown.markdown(g["body"], extensions=["fenced_code", "tables"])
+        toc = "\n".join(f'      <li><a href="/guides/{o["slug"]}/"{" aria-current=\"page\"" if o is g else ""}>{html.escape(o["title"])}</a></li>' for o in all_guides)
+        prev = f'<a href="/guides/{all_guides[i - 1]["slug"]}/"><span>Before this</span><b>{html.escape(all_guides[i - 1]["title"])}</b></a>' if i else ""
+        nxt = f'<a class="later" href="/guides/{all_guides[i + 1]["slug"]}/"><span>Next</span><b>{html.escape(all_guides[i + 1]["title"])}</b></a>' if i + 1 < len(all_guides) else ""
+        page = GUIDE_PAGE.format(title=html.escape(g["title"]), summary=html.escape(g["summary"]), body=body, prev=prev, next=nxt, toc=toc)
+        (dist / "guides" / g["slug"]).mkdir(parents=True, exist_ok=True)
+        (dist / "guides" / g["slug"] / "index.html").write_text(page, encoding="utf-8")
+
+def shelf(dist):
+    """The landing page's shelf: the demo's films and shows by year, each opening its page in the demo."""
+    import html, json
+    from PIL import Image
+    data = json.loads((dist / "demo" / "data.json").read_text(encoding="utf-8"))
+    titles = sorted((s for s in data["summaries"] if s["kind"] in ("movie", "show")), key=lambda s: (s.get("year") or 0, s["title"]))
+    (dist / "img" / "shelf").mkdir(parents=True, exist_ok=True)
+    rows = []
+    for s in titles:
+        src = dist / s["images"]["poster"].lstrip("/")
+        im = Image.open(src).convert("RGB")
+        im = im.resize((352, round(352 * im.height / im.width)), Image.LANCZOS)
+        im.save(dist / "img" / "shelf" / f"{s['id']}.webp", quality=80, method=6)
+        rows.append(f'      <li><a href="/demo/#/item/{s["id"]}"><img src="/img/shelf/{s["id"]}.webp" width="{im.width}" height="{im.height}" loading="lazy" alt="">'
+                    f'<span class="t">{html.escape(s["title"])}</span><span class="y">{s.get("year") or ""}</span></a></li>')
+    return "\n".join(rows)
+
+# Each picture of the demo: the part of the screenshot to keep (CSS pixels at 1440 wide), and its width on the page.
+SHOTS = {"film": ((0, 0, 1440, 900), 1600), "search": ((0, 0, 1440, 620), 1600), "series": ((0, 0, 1440, 820), 1600),
+         "devices": ((0, 0, 1040, 650), 1600), "player": ((0, 0, 1440, 900), 1600), "phone": (None, 600)}
+
+def pictures(dist, index_html):
+    from PIL import Image
+    shots = BUILD / "shots"
+    if not (shots / "film.png").exists():
+        sh(sys.executable, SITE / "demo" / "shots.py", dist, shots)
+    for name, (box, width) in SHOTS.items():
+        im = Image.open(shots / f"{name}.png").convert("RGB")
+        if box:
+            k = im.width / 1440
+            im = im.crop(tuple(round(v * k) for v in box))
+        im = im.resize((width, round(width * im.height / im.width)), Image.LANCZOS)
+        im.save(dist / "img" / f"{name}.webp", quality=82, method=6)
+        index_html = re.sub(rf'(src="/img/{name}\.webp") width="\d+" height="\d+"', rf'\1 width="{im.width}" height="{im.height}"', index_html)
+    return index_html
+
+def main():
+    again = "--again" in sys.argv
+    demo(again)
+    if DIST.exists():
+        shutil.rmtree(DIST)
+    shutil.copytree(SITE / "www", DIST)
+    web_client(DIST / "demo")
+    out = BUILD / "demo-out"
+    shutil.copy(out / "data.json", DIST / "demo" / "data.json")
+    shutil.copytree(out / "media", DIST / "demo" / "media")
+    # The fonts of the landing page are the web client's own.
+    shutil.copytree(ROOT / "web" / "fonts", DIST / "fonts", ignore=shutil.ignore_patterns("*.txt"))
+    shutil.copy(ROOT / "web" / "fonts" / "Jost-OFL.txt", DIST / "fonts" / "Jost-OFL.txt")
+    # The landing page: its shelf, its guides, and pictures of the demo.
+    (DIST / "img").mkdir(exist_ok=True)
+    all_guides = guides()
+    write_guides(DIST, all_guides)
+    import html as _html
+    index = (DIST / "index.html").read_text(encoding="utf-8")
+    index = index.replace("<!-- shelf -->", shelf(DIST))
+    index = index.replace("<!-- guides -->", "\n".join(
+        f'      <li><a href="/guides/{g["slug"]}/"><b>{_html.escape(g["title"])}</b><span>{_html.escape(g["summary"])}</span></a></li>' for g in all_guides))
+    index = pictures(DIST, index)
+    (DIST / "index.html").write_text(index, encoding="utf-8")
+    og(DIST)
+    size = sum(p.stat().st_size for p in DIST.rglob("*") if p.is_file())
+    print(f"dist: {sum(1 for p in DIST.rglob('*') if p.is_file())} files, {size / 1e6:.1f} MB in {DIST}")
+
+def og(dist):
+    """The picture a link to kinotk.com shows in chats and posts: the name, the promise, and a row of the demo's posters."""
+    out = dist / "img" / "og.png"
+    posters = sorted((dist / "img" / "shelf").glob("*.webp"), key=lambda p: int(p.stem))
+    pick = [posters[i] for i in (14, 0, 12, 3, 9, 25, 18) if i < len(posters)]
+    imgs = "".join(f'<img src="file://{p}">' for p in pick)
+    font = dist / "fonts" / "jost-latin-wght-normal.woff2"
+    page = f"""<!doctype html><html><head><style>
+      @font-face {{ font-family: Jost; font-weight: 100 900; src: url(file://{font}); }}
+      body {{ margin: 0; width: 1200px; height: 630px; background: #0f1d18; color: #f1e9d6; font-family: Jost; overflow: hidden; }}
+      .t {{ position: absolute; left: 72px; top: 64px; }}
+      .w {{ font-size: 34px; font-weight: 600; }}
+      h1 {{ font-size: 76px; line-height: 1.02; font-weight: 500; letter-spacing: -2px; margin: 26px 0 0; max-width: 760px; }}
+      .row {{ position: absolute; left: 72px; bottom: -70px; display: flex; gap: 22px; }}
+      .row img {{ width: 150px; height: 225px; object-fit: cover; border-radius: 10px; box-shadow: 0 16px 40px rgb(0 0 0 / .5); }}
+      .u {{ position: absolute; right: 72px; top: 76px; color: #d9b76c; font-size: 26px; font-weight: 500; }}
+    </style></head><body><div class="t"><div class="w">Kinoteka</div><h1>A film library that lives in your house</h1></div>
+    <div class="u">kinotk.com</div><div class="row">{imgs}</div></body></html>"""
+    html_path = BUILD / "og.html"
+    html_path.write_text(page, encoding="utf-8")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        b = pw.chromium.launch()
+        p = b.new_page(viewport={"width": 1200, "height": 630})
+        p.goto(f"file://{html_path}")
+        p.wait_for_timeout(500)
+        p.screenshot(path=str(out))
+        b.close()
+
+if __name__ == "__main__":
+    main()

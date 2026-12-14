@@ -1,0 +1,34 @@
+title: Watch away from home
+summary: Let paired phones watch from anywhere, encrypted by the server itself, and decide which ones may.
+---
+Out of the box only the home network gets in. Every connection is sorted by the address it comes from: the private ranges (`192.168.x.x`, `10.x.x.x` and the rest) are home, everything else is outside. Two switches under **Settings → Access** decide what each side may do.
+
+| Switch | Choices |
+|---|---|
+| From outside the home network | **Refuse** (as installed), **Paired devices**, or **Sign in** |
+| On the home network | **Open** (as installed), **Watch freely** (changes need an admin), or **Sign in** |
+
+## Phones and tablets
+
+1. Pair the app at home. It happens by itself the first time the app opens there, and the app learns how to reach home and the fingerprint of the server's own certificate.
+2. Set **From outside the home network** to **Paired devices**.
+3. Forward the server's port (8321) on your router. Under **Settings → Access → Reaching home from outside**, the server can ask the router to do it, and find out the home's public address, if the router supports NAT-PMP (most do with UPnP on).
+4. Allow each app under **Settings → Phones and other devices**. The first app paired may go out at once; every other one waits for one tap from you.
+
+Away from home the app connects with HTTPS and trusts exactly the certificate it saw at home. No certificate authority is involved and nothing on the internet is asked. The same list shows each app, where it was last seen from, and what it watched; unpairing one cuts it off at once.
+
+## A browser from outside
+
+A browser does not know the server's own certificate, so pick one of these:
+
+- **A VPN** into the home network (WireGuard, Tailscale). Nothing is exposed. Add the VPN's range so its clients count as home: `--home-nets +100.64.0.0/10` for Tailscale.
+- **A reverse proxy with HTTPS** in front (Caddy, nginx, Traefik). List it with `--trusted-proxies`, switch the outside to **Sign in**, and consider **Watch freely** at home so only admins can add accounts.
+
+## Accounts
+
+Accounts are admins (everything) or viewers (browse and play). The first account is an admin. If you forget a password, the server's own command line always gets you back in:
+
+```sh
+sudo kinoteka user passwd roma
+docker exec -it kinoteka kinoteka user passwd roma
+```

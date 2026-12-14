@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kinoteka: a film library that lives in your house</title>
+<meta name="description" content="Kinoteka turns the films and shows on your computer or NAS into a library you can watch on every screen at home. Free and open source, with no account and no cloud.">
+<meta name="theme-color" content="#0b1612">
+<meta property="og:title" content="Kinoteka: a film library that lives in your house">
+<meta property="og:description" content="Your films and shows, on every screen at home. Free and open source, with no account and no cloud. Try the live demo.">
+<meta property="og:image" content="https://kinotk.com/img/og.png">
+<meta property="og:url" content="https://kinotk.com/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="/" aria-label="Kinoteka, home">Kinoteka</a>
+    <nav aria-label="Site">
+      <a href="/demo/">Demo</a>
+      <a href="/guides/docker/">Guides</a>
+      <a href="https://github.com/roman-shuhov/kinoteka">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap">
+    <div>
+      <h1>A film library that lives in your&nbsp;house</h1>
+      <p class="lede">Kinoteka turns the folders of films and shows you already have into a library you can browse and play on every screen at home. It is one free program for your own computer or NAS: no account, no cloud, and nothing sent anywhere.</p>
+      <p class="actions">
+        <a class="btn primary" href="/demo/">Open the live demo</a>
+        <a class="btn" href="#setup">Set it up</a>
+      </p>
+    </div>
+    <a class="device" href="/demo/" tabindex="-1" aria-hidden="true"><img src="/img/phone.webp" width="600" height="1300" alt=""></a>
+  </section>
+
+  <section class="shelf" aria-labelledby="shelf-title">
+    <div class="wrap shelf-head">
+      <div>
+        <h2 id="shelf-title">In the demo</h2>
+        <p>Twenty-four films from 1902 to 2008, a crime serial in ten episodes and three llama shorts, all free to share. Every poster opens its film in the demo.</p>
+      </div>
+      <div class="shelf-nav" hidden>
+        <button type="button" class="round" data-shelf="-1" aria-label="Earlier posters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button type="button" class="round" data-shelf="1" aria-label="Later posters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <ul class="posters" tabindex="0" aria-label="Films and shows in the demo">
+<!-- shelf -->
+    </ul>
+  </section>
+
+  <section class="features wrap" aria-label="What Kinoteka does">
+    <article class="feature">
+      <div class="copy">
+        <h2>Your folders become a library</h2>
+        <p>Point Kinoteka at the folders you already keep. It reads the films, shows, posters, subtitles and NFO files in them as they are, and nothing is moved, renamed or uploaded.</p>
+        <p>Names in any alphabet are understood: «Головоломка&nbsp;2_2024_BDRip.mkv» is <i>Головоломка&nbsp;2</i>, from 2024. Posters and descriptions can be fetched from The Movie Database at a click, in the language each title is named in.</p>
+      </div>
+      <figure class="shot"><img src="/img/film.webp" width="1600" height="1000" loading="lazy" alt="A film's page in Kinoteka: Metropolis, with its poster and background, its year, length and score, buttons to resume or play it on the living room TV, its description, collections, versions and extras."></figure>
+    </article>
+
+    <article class="feature flip">
+      <div class="copy">
+        <h2>One box finds anything</h2>
+        <p>Type a word from the title, a year, an actor or a line from the story, and the tiles narrow as you type. Start with&nbsp;@ to search one field and pick from the names your library has: <code>director:"Fritz Lang"</code>, <code>year:1920s</code>, <code>rating:8+</code>.</p>
+        <p>Any search can be kept as a collection that follows the library as it grows.</p>
+      </div>
+      <figure class="shot"><img src="/img/search.webp" width="1600" height="690" loading="lazy" alt="The search box with director: typed in it, offering the directors in the library with how many of their films it has: Fritz Lang 4, Buster Keaton 3, Charlie Chaplin 3."></figure>
+    </article>
+
+    <article class="feature">
+      <div class="copy">
+        <h2>Series, directors, and the parts you are missing</h2>
+        <p>Films kept together become one series with a page of its own: the story of the whole series, its wallpaper and theme music, every film in order, what to watch next, and the parts you do not have yet.</p>
+        <p>Directors with three or more of your films get a collection by themselves.</p>
+      </div>
+      <figure class="shot"><img src="/img/series.webp" width="1600" height="910" loading="lazy" alt="The page of the Fantômas series: three films in the library, and two more parts of the series shown dimmed as not in your library."></figure>
+    </article>
+
+    <article class="feature flip">
+      <div class="copy">
+        <h2>Every screen in the house</h2>
+        <p>Computers, phones, tablets and TV browsers play straight from the server. A file a device cannot play is converted as it plays, with seeking, sound tracks and subtitles in any language.</p>
+        <p>Send a film to a Chromecast or Google TV and steer it from any phone: the television plays it from the server, even after the phone goes to sleep.</p>
+      </div>
+      <figure class="shot"><img src="/img/player.webp" width="1600" height="1000" loading="lazy" alt="The player: Metropolis begins with a countdown leader, with the controls for sound and subtitles and for a television."></figure>
+    </article>
+
+    <article class="feature">
+      <div class="copy">
+        <h2>It stays at home</h2>
+        <p>As installed, only your home network gets in. Phones and TVs pair by themselves at home. You choose which of them may watch away from home, and you can see every device and what it played.</p>
+        <p>Away from home an app talks to your server over encryption the server sets up itself, with no company in between.</p>
+      </div>
+      <figure class="shot"><img src="/img/devices.webp" width="1600" height="1000" loading="lazy" alt="Settings, Phones and other devices: a Roku, an iPad, the living room TV and an iPhone, each with where it was last seen, how many times it played something, and a switch to let it watch away from home."></figure>
+    </article>
+  </section>
+
+  <section id="apps" class="apps wrap" aria-labelledby="apps-title">
+    <h2 id="apps-title">On every screen</h2>
+    <p class="lede">The web client is built into the server, so every browser in the house works today. Native apps find the server by themselves and are on their way.</p>
+    <dl class="platforms">
+      <div><dt>Any web browser</dt><dd>On a computer, on a phone's home screen, or on a TV with a remote's arrow keys.</dd><dd class="status ok">Available</dd></div>
+      <div><dt>Chromecast and Google&nbsp;TV</dt><dd>The television plays from the server, and any phone is the remote.</dd><dd class="status ok">Available</dd></div>
+      <div><dt>iPhone and iPad</dt><dd>Your library at home, and away from home over the server's own encryption.</dd><dd class="status">Coming soon</dd></div>
+      <div><dt>Android phones, tablets and TVs</dt><dd>One app for all three, made to be used with a TV remote too.</dd><dd class="status">Coming soon</dd></div>
+      <div><dt>Roku</dt><dd>Films and shows on a Roku player or a Roku TV.</dd><dd class="status">Coming soon</dd></div>
+    </dl>
+  </section>
+
+  <section id="setup" class="setup wrap" aria-labelledby="setup-title">
+    <h2 id="setup-title">Set it up in a few minutes</h2>
+    <p class="lede">Kinoteka runs on a Linux computer at home: a mini PC, a NAS that runs containers, or the PC under the TV.</p>
+    <ol class="steps">
+      <li>
+        <h3>Start it</h3>
+        <p>With Docker, one script asks for your media folders and starts the server.</p>
+<pre><code>git clone https://github.com/roman-shuhov/kinoteka
+cd kinoteka
+scripts/install.sh container</code></pre>
+        <p class="aside">No Docker? <a href="/guides/service/">Install it as a system service</a>.</p>
+      </li>
+      <li>
+        <h3>Open it</h3>
+        <p>On a phone or laptop at home, open <code>http://&lt;server&gt;:8321</code>. The setup wizard asks which folders hold films and shows, and the library fills in.</p>
+      </li>
+      <li>
+        <h3>Fill it in</h3>
+        <p>Add a free key from The Movie Database, and posters and descriptions come in for one film or for all of them. Then open it on the TV.</p>
+      </li>
+    </ol>
+    <h3 class="guides-title">Guides</h3>
+    <ul class="guides">
+<!-- guides -->
+    </ul>
+  </section>
+
+  <section class="open wrap" aria-labelledby="open-title">
+    <div>
+      <h2 id="open-title">Free, open and private</h2>
+      <p>Kinoteka is open source under the MIT license, and made in the open <a href="https://github.com/roman-shuhov/kinoteka">on GitHub</a>. There is no account to make, no subscription and no telemetry. The web client loads nothing from anywhere else.</p>
+    </div>
+    <div>
+      <p>It goes online only when you ask it to:</p>
+      <ul class="online">
+        <li>for posters and descriptions from The Movie Database, when you fetch them</li>
+        <li>for trailers and theme music, if you tick them</li>
+        <li>for updates from GitHub, when you check or switch on the daily check</li>
+      </ul>
+      <p>Start it with <code>--offline</code> and it never goes online at all.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <p><a class="wordmark" href="/">Kinoteka</a></p>
+    <p>Open source under the MIT license, <a href="https://github.com/roman-shuhov/kinoteka">on GitHub</a>. The apps are published by <a href="https://termit.group">TermiT LLC</a>.</p>
+    <p class="credits">The demo's films are in the public domain in the United States, except <i>Big Buck Bunny</i>, © 2008 Blender Foundation, <a href="https://peach.blender.org">peach.blender.org</a>, shared under <a href="https://creativecommons.org/licenses/by/3.0/">CC&nbsp;BY&nbsp;3.0</a>. Their posters were drawn for the demo.</p>
+  </div>
+</footer>
+<script src="/site.js" defer></script>
+</body>
+</html>

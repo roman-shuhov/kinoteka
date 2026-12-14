@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0f1d18"/>
+  <!-- a film can seen from above -->
+  <circle cx="256" cy="256" r="168" fill="#162922" stroke="#d9b76c" stroke-width="20"/>
+  <circle cx="256" cy="256" r="112" fill="none" stroke="#2a4338" stroke-width="10"/>
+  <path d="M212 184v144M212 260l84-76M236 238l64 90" fill="none" stroke="#f1e9d6" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

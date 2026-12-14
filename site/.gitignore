@@ -1,0 +1,4 @@
+# What site/build.py makes: the demo library and its recording, the built site, the posters' fonts.
+/build/
+/dist/
+/demo/art/fonts/

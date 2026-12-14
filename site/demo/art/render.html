@@ -1,0 +1,168 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: 'Playfair Display'; font-weight: 400; src: url(fonts/playfair-display-latin-400-normal.woff2); }
+  @font-face { font-family: 'Playfair Display'; font-weight: 700; src: url(fonts/playfair-display-latin-700-normal.woff2); }
+  @font-face { font-family: 'Playfair Display'; font-weight: 900; src: url(fonts/playfair-display-latin-900-normal.woff2); }
+  @font-face { font-family: 'Playfair Display'; font-weight: 700; font-style: italic; src: url(fonts/playfair-display-latin-700-italic.woff2); }
+  @font-face { font-family: 'Playfair Display'; font-weight: 900; font-style: italic; src: url(fonts/playfair-display-latin-900-italic.woff2); }
+  @font-face { font-family: 'Syne'; font-weight: 700; src: url(fonts/syne-latin-700-normal.woff2); }
+  @font-face { font-family: 'UnifrakturMaguntia'; src: url(fonts/unifrakturmaguntia-latin-400-normal.woff2); }
+  @font-face { font-family: 'Bebas Neue'; src: url(fonts/bebas-neue-latin-400-normal.woff2); }
+  @font-face { font-family: 'Abril Fatface'; src: url(fonts/abril-fatface-latin-400-normal.woff2); }
+  @font-face { font-family: 'Russo One'; src: url(fonts/russo-one-latin-400-normal.woff2); unicode-range: U+0000-00FF, U+2000-206F; }
+  @font-face { font-family: 'Russo One'; src: url(fonts/russo-one-cyrillic-400-normal.woff2); unicode-range: U+0400-04FF; }
+  @font-face { font-family: 'Rye'; src: url(fonts/rye-latin-400-normal.woff2); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 300; src: url(fonts/cormorant-garamond-latin-300-normal.woff2); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 600; font-style: italic; src: url(fonts/cormorant-garamond-latin-600-italic.woff2); }
+  @font-face { font-family: 'Cormorant Garamond'; font-weight: 700; font-style: italic; src: url(fonts/cormorant-garamond-latin-700-italic.woff2); }
+  @font-face { font-family: 'Limelight'; src: url(fonts/limelight-latin-400-normal.woff2); }
+  @font-face { font-family: 'Poiret One'; src: url(fonts/poiret-one-latin-400-normal.woff2); }
+  @font-face { font-family: 'Oswald'; font-weight: 400; src: url(fonts/oswald-latin-400-normal.woff2); unicode-range: U+0000-00FF, U+2000-206F; }
+  @font-face { font-family: 'Oswald'; font-weight: 400; src: url(fonts/oswald-cyrillic-400-normal.woff2); unicode-range: U+0400-04FF; }
+  @font-face { font-family: 'Oswald'; font-weight: 300; src: url(fonts/oswald-latin-300-normal.woff2); }
+  html, body { margin: 0; padding: 0; background: #000; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+import { MOTIFS } from './motifs.js';
+import { POSTERS } from './posters.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+// Every face is loaded before anything is measured: a title measured in a fallback font would not fit.
+const loaded = Promise.all([...document.fonts].map((f) => f.load().catch(() => null)));
+const grain = (id, opacity) => `
+  <filter id="${id}" x="0" y="0" width="100%" height="100%">
+    <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="4" result="n"/>
+    <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 ${opacity} 0"/>
+  </filter>`;
+
+/** Puts text lines into the SVG, shrinking the size until the widest line fits. */
+function fitText(svg, lines, { x, y, maxWidth, maxSize, minSize = 18, family, weight, style, fill, spacing = 0, upper, anchor = 'middle', lineHeight = 1.02, skew = 0 }) {
+  let size = maxSize;
+  const make = (s) => {
+    const g = document.createElementNS(NS, 'g');
+    if (skew) g.setAttribute('transform', `skewX(${skew})`);
+    lines.forEach((t, i) => {
+      const el = document.createElementNS(NS, 'text');
+      el.textContent = upper ? t.toUpperCase() : t;
+      el.setAttribute('x', skew ? x + Math.tan(-skew * Math.PI / 180) * (y + i * s * lineHeight) : x);
+      el.setAttribute('y', y + i * s * lineHeight);
+      el.setAttribute('font-family', family);
+      el.setAttribute('font-weight', weight);
+      el.setAttribute('font-style', style);
+      el.setAttribute('font-size', s);
+      el.setAttribute('letter-spacing', spacing);
+      el.setAttribute('text-anchor', anchor);
+      el.setAttribute('fill', fill);
+      g.append(el);
+    });
+    svg.append(g);
+    return g;
+  };
+  for (;;) {
+    const g = make(size);
+    const widest = Math.max(...[...g.children].map((t) => t.getComputedTextLength()));
+    if (widest <= maxWidth || size <= minSize) return { g, size, height: size * lineHeight * lines.length };
+    g.remove();
+    size -= 2;
+  }
+}
+
+function svgOf(w, h) {
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', w);
+  svg.setAttribute('height', h);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  document.getElementById('stage').replaceChildren(svg);
+  return svg;
+}
+
+window.poster = async (slug, w = 600, h = 900) => {
+  await loaded; await document.fonts.ready;
+  const p = POSTERS[slug];
+  const svg = svgOf(w, h);
+  const k = w / 600;
+  const pad = 36 * k, side = w - pad * 2;
+  svg.innerHTML = `
+    <defs>${grain('g', 0.16)}
+      <clipPath id="panel"><rect x="${pad}" y="${pad}" width="${side}" height="${side}"/></clipPath>
+      <radialGradient id="v" cx=".5" cy=".42" r=".75"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".28"/></radialGradient>
+    </defs>
+    <rect width="${w}" height="${h}" fill="${p.paper}"/>
+    <g clip-path="url(#panel)"><rect x="${pad}" y="${pad}" width="${side}" height="${side}" fill="${p.bg}"/>
+      <g transform="translate(${pad} ${pad}) scale(${side / 1000})">${MOTIFS[p.motif](p)}</g></g>
+    <rect x="${pad}" y="${pad}" width="${side}" height="${side}" fill="none" stroke="${p.text}" stroke-opacity=".35" stroke-width="${1.5 * k}"/>`;
+  if (p.number) {
+    svg.insertAdjacentHTML('beforeend', `<circle cx="${w - pad - 44 * k}" cy="${pad + side - 44 * k}" r="${34 * k}" fill="${p.acc}"/>
+      <text x="${w - pad - 44 * k}" y="${pad + side - 44 * k + 15 * k}" font-family="Playfair Display" font-weight="900" font-style="italic" font-size="${44 * k}" text-anchor="middle" fill="${p.paper}">${p.number}</text>`);
+  }
+  const lines = p.title.split('\n');
+  let y = pad + side + 34 * k;
+  if (p.kicker) {
+    fitText(svg, [p.kicker], { x: w / 2, y: y + 14 * k, maxWidth: side - 20 * k, maxSize: 17 * k, family: 'Oswald', weight: 400, style: 'normal', fill: p.text, spacing: 2.2 * k, upper: true });
+    y += 30 * k;
+  }
+  const room = h - y - 70 * k;
+  const maxSize = Math.min(lines.length === 1 ? 118 * k : 84 * k, room / (lines.length * 0.98));
+  const t = fitText(svg, lines, { x: w / 2, y: y + maxSize * 0.8, maxWidth: side - 10 * k, maxSize, family: p.font[0], weight: p.font[1], style: p.font[2], fill: p.text, spacing: (p.spacing || 0) * k, upper: p.upper, skew: p.skew || 0 });
+  // Centre the title in the room left for it.
+  const used = t.height, extra = Math.max(0, room - used) / 2;
+  t.g.setAttribute('transform', `translate(0 ${extra}) ${t.g.getAttribute('transform') || ''}`);
+  fitText(svg, [p.credit], { x: w / 2, y: h - 34 * k, maxWidth: side, maxSize: 15 * k, family: 'Oswald', weight: 300, style: 'normal', fill: p.text, spacing: 1.6 * k, upper: true });
+  svg.insertAdjacentHTML('beforeend', `<rect width="${w}" height="${h}" fill="url(#v)"/><rect width="${w}" height="${h}" filter="url(#g)" opacity="1" style="mix-blend-mode:multiply"/>`);
+  return true;
+};
+
+window.backdrop = async (slug, w = 1280, h = 720) => {
+  await loaded; await document.fonts.ready;
+  const p = POSTERS[slug];
+  const svg = svgOf(w, h);
+  const side = h * 1.12, x = w - side + h * 0.06, y = -h * 0.06;
+  svg.innerHTML = `
+    <defs>${grain('g', 0.14)}
+      <linearGradient id="fade" x1="0" x2="1"><stop offset="0" stop-color="${p.bg}"/><stop offset=".55" stop-color="${p.bg}" stop-opacity=".85"/><stop offset="1" stop-color="${p.bg}" stop-opacity="0"/></linearGradient>
+      <radialGradient id="v" cx=".7" cy=".45" r=".9"><stop offset=".5" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".35"/></radialGradient>
+    </defs>
+    <rect width="${w}" height="${h}" fill="${p.bg}"/>
+    <g transform="translate(${x} ${y}) scale(${side / 1000})">${MOTIFS[p.motif](p)}</g>
+    <rect x="${x - 2}" y="0" width="${side * 0.32}" height="${h}" fill="url(#fade)"/>
+    <rect width="${w}" height="${h}" fill="url(#v)"/>
+    <rect width="${w}" height="${h}" filter="url(#g)" style="mix-blend-mode:multiply"/>`;
+  return true;
+};
+
+// The card a stand-in reel shows: the poster's picture, the film's name, and what the reel is.
+window.card = async (slug, title, line, note, w = 1280, h = 720) => {
+  await loaded; await document.fonts.ready;
+  const p = POSTERS[slug];
+  const svg = svgOf(w, h);
+  const k = h / 720, m = 60 * k;
+  const side = h - m * 2;
+  svg.innerHTML = `
+    <defs><clipPath id="panel"><rect x="${m}" y="${m}" width="${side}" height="${side}"/></clipPath></defs>
+    <rect width="${w}" height="${h}" fill="${p.paper}"/>
+    <g clip-path="url(#panel)"><rect x="${m}" y="${m}" width="${side}" height="${side}" fill="${p.bg}"/>
+      <g transform="translate(${m} ${m}) scale(${side / 1000})">${MOTIFS[p.motif](p)}</g></g>
+    <rect x="${m}" y="${m}" width="${side}" height="${side}" fill="none" stroke="${p.text}" stroke-opacity=".35" stroke-width="${2 * k}"/>`;
+  const x = m + side + 56 * k, room = w - x - m;
+  const t = fitText(svg, title.split('\n'), { x, y: 250 * k, maxWidth: room, maxSize: 76 * k, family: p.font[0], weight: p.font[1], style: p.font[2], fill: p.text, spacing: (p.spacing || 0) * k, upper: p.upper, anchor: 'start' });
+  fitText(svg, [line], { x, y: 250 * k + t.height + 10 * k, maxWidth: room, maxSize: 26 * k, family: 'Oswald', weight: 400, style: 'normal', fill: p.text, spacing: 2 * k, upper: true, anchor: 'start' });
+  const rows = [];
+  let row = '';
+  for (const word of note.split(' ')) {
+    if ((row + ' ' + word).trim().length > 34) { rows.push(row.trim()); row = word; } else row += ' ' + word;
+  }
+  rows.push(row.trim());
+  fitText(svg, rows, { x, y: h - m - (rows.length - 1) * 30 * k, maxWidth: room, maxSize: 24 * k, family: 'Oswald', weight: 300, style: 'normal', fill: p.text, spacing: 0.5 * k, anchor: 'start', lineHeight: 1.28 });
+  return true;
+};
+window.ready = true;
+</script>
+</body>
+</html>
