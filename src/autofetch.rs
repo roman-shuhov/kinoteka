@@ -293,20 +293,27 @@ impl AutoFetch {
         let work: Vec<i64> = {
             let c = app.db.get()?;
             let mut stmt = c.prepare(
-                "SELECT i.id, i.title, i.path, i.tmdb_id, i.meta_lang, i.fetch_tried, i.meta_lang_chosen FROM items i
-                 JOIN libraries l ON l.id=i.library_id
+                "SELECT i.id, i.title, i.path, i.tmdb_id, i.meta_lang, i.fetch_tried, i.meta_lang_chosen, i.credits_lang,
+                        json_extract(i.locks, '$.credits')
+                 FROM items i JOIN libraries l ON l.id=i.library_id
                  WHERE i.kind IN ('movie', 'show') AND l.kind IN ('movies', 'shows') ORDER BY i.added_at DESC, i.id DESC",
             )?;
-            type Row = (i64, String, String, Option<i64>, Option<String>, Option<i64>, bool);
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
+            type Row = (i64, String, String, Option<i64>, Option<String>, Option<i64>, bool, Option<String>, Option<String>);
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+            })?;
             rows.collect::<rusqlite::Result<Vec<Row>>>()?
                 .into_iter()
-                .filter(|(_, title, path, tmdb_id, meta_lang, tried, chosen)| match tmdb_id {
+                .filter(|(_, title, path, tmdb_id, meta_lang, tried, chosen, names, lock)| match tmdb_id {
                     // Known which title it is: fetch if that was never done, or was done in another
-                    // language than is wanted now. A language someone chose for it by hand stays.
+                    // language than is wanted now (a language someone chose for it by hand stays), or
+                    // if its cast is still named in another language than its texts.
                     Some(_) => match meta_lang {
                         None => tried.is_none() || scope.unplaced,
-                        Some(has) => !*chosen && *has != lang::for_title(&setting, path, title).tag,
+                        Some(has) => {
+                            (!*chosen && *has != lang::for_title(&setting, path, title).tag)
+                                || names_in_another_language(has, names.as_deref(), lock.as_deref())
+                        }
                     },
                     None => tried.is_none() || scope.unplaced,
                 })
@@ -482,7 +489,7 @@ impl AutoFetch {
         // Found as a Russian name spelled in Latin letters: with the language on "auto", its details are in Russian too.
         let language = named_in.filter(|_| lang::stored(&app.db) == lang::AUTO);
         let note = match found {
-            Choice::One(tmdb_id) => match fetch_into(app, id, tmdb_id, language.as_deref()) {
+            Choice::One(tmdb_id) => match fetch_into(app, id, tmdb_id, language.as_deref(), false) {
                 Ok(_) => {
                     let payload = app.db.get().map(|c| crate::api::items::item_event(&c, id)).unwrap_or(Value::Null);
                     app.events.emit("item.updated", payload);
@@ -753,25 +760,110 @@ pub fn use_kept_languages(app: &AppState) -> Result<usize> {
     Ok(changed.len())
 }
 
+/// Whether a title's cast and crew are named in another language than its texts are in: the language was
+/// chosen again and its texts put back from what an earlier fetch kept, while the names were last fetched in
+/// another. Names someone typed are theirs and never count.
+fn names_in_another_language(meta_lang: &str, credits_lang: Option<&str>, credits_lock: Option<&str>) -> bool {
+    credits_lock != Some("manual") && credits_lang.is_some_and(|names| names != meta_lang)
+}
+
 /// How many films and shows a run would take on now: those never looked up,
-/// and those whose details are in another language than is wanted now.
+/// and those whose details, or the names of whose cast, are in another language than is wanted now.
 pub fn waiting(conn: &rusqlite::Connection, setting: &str) -> rusqlite::Result<(i64, i64)> {
     let mut stmt = conn.prepare(
-        "SELECT i.title, i.path, i.meta_lang, i.meta_lang_chosen FROM items i JOIN libraries l ON l.id=i.library_id
+        "SELECT i.title, i.path, i.meta_lang, i.meta_lang_chosen, i.credits_lang, json_extract(i.locks, '$.credits'), i.tmdb_id
+         FROM items i JOIN libraries l ON l.id=i.library_id
          WHERE i.kind IN ('movie', 'show') AND l.kind IN ('movies', 'shows') AND (i.meta_lang IS NOT NULL OR i.fetch_tried IS NULL)",
     )?;
-    let rows =
-        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?)))?;
+    type Row = (String, String, Option<String>, bool, Option<String>, Option<String>, Option<i64>);
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?;
     let (mut new, mut other_language) = (0, 0);
     for row in rows {
-        let (title, path, meta_lang, chosen) = row?;
+        let (title, path, meta_lang, chosen, names, lock, tmdb): Row = row?;
         match meta_lang {
             None => new += 1,
             Some(has) if !chosen && has != lang::for_title(setting, &path, &title).tag => other_language += 1,
+            Some(has) if tmdb.is_some() && names_in_another_language(&has, names.as_deref(), lock.as_deref()) => other_language += 1,
             Some(_) => {}
         }
     }
     Ok((new, other_language))
+}
+
+/// What a newer server puts right, once, in a library an older one fetched. 1: says which language each title's
+/// cast is named in, and lets go of languages the look-up itself had marked as chosen by hand.
+const FETCH_FIXES: u32 = 1;
+
+/// Brings what earlier versions wrote down about fetched titles in line with how it is kept now. Runs once after
+/// an update, asks TMDB nothing, and gives how many titles now wait for a fetch because of it.
+///
+/// Titles fetched before the names of a cast were kept for each language say nothing about the language of their
+/// names. Their letters tell: a title whose texts are in English and whose cast is named in Cyrillic took its
+/// texts back from an earlier fetch when the language was chosen again, and its names stayed. Such a title is
+/// marked, and the next run fetches it again.
+///
+/// A film found as a Russian name spelled in Latin letters got its details in Russian, and was marked as if
+/// someone had chosen Russian for it by hand, so it stayed in Russian whatever language was chosen later.
+pub fn put_right_after_update(db: &crate::db::Db) -> Result<usize> {
+    if db.setting("fetch.fixes").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) >= FETCH_FIXES {
+        return Ok(0);
+    }
+    let mut c = db.get()?;
+    let tx = c.transaction()?;
+    let mut waiting = 0;
+    let fetched: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, meta_lang, json_extract(locks, '$.credits') FROM items WHERE meta_lang IS NOT NULL AND credits_lang IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, meta_lang, lock) in fetched {
+        let names: Vec<String> = {
+            let mut stmt = tx.prepare_cached("SELECT pe.name FROM credits cr JOIN people pe ON pe.id=cr.person_id WHERE cr.item_id=?1")?;
+            let rows = stmt.query_map([id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let names_lang = names_language(&meta_lang, &names);
+        waiting += usize::from(names_in_another_language(&meta_lang, Some(&names_lang), lock.as_deref()));
+        tx.execute("UPDATE items SET credits_lang=?2 WHERE id=?1", params![id, names_lang])?;
+    }
+    let pinned: Vec<i64> = {
+        let mut stmt =
+            tx.prepare("SELECT id FROM items WHERE meta_lang_chosen=1 AND meta_lang LIKE 'ru%' AND kind IN ('movie', 'show')")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for id in pinned {
+        // Only the look-up finds a title this way: a person who picks a language picks it in the dialog.
+        let found_by_spelling = item_info(&tx, id).is_ok_and(|info| !names_of(&info).russian.is_empty());
+        if found_by_spelling {
+            tx.execute("UPDATE items SET meta_lang_chosen=0 WHERE id=?1", [id])?;
+            waiting += 1;
+        }
+    }
+    tx.commit()?;
+    db.set_setting("fetch.fixes", &FETCH_FIXES.to_string())?;
+    Ok(waiting)
+}
+
+/// The language a cast's names are in, as far as their letters tell, given the language the title's texts are in.
+/// Names written the way that language is written are taken to be in it. TMDB leaves a name in Latin letters
+/// where nobody has written it in the language asked for, so a few Latin names among Cyrillic ones say nothing;
+/// a whole cast in Latin letters under Russian texts does.
+fn names_language(meta_lang: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        return meta_lang.to_string();
+    }
+    let all = names.join(" ");
+    if lang::written_like(meta_lang, &all) {
+        return meta_lang.to_string();
+    }
+    match lang::of_script(&all) {
+        Some(code) => lang::tmdb_tag(code),
+        None if names.len() >= 5 => lang::FALLBACK.to_string(),
+        None => meta_lang.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -834,6 +926,72 @@ mod tests {
         db.get().unwrap().execute("UPDATE items SET fetch_tried=9, fetch_note='still unsure' WHERE title='Left'", []).unwrap();
         assert_eq!(look_again_after_new_rules(&db).unwrap(), 0);
         assert_eq!(tried(&db)[0], ("Left".into(), Some(9), Some("still unsure".into())));
+    }
+
+    #[test]
+    fn letters_tell_which_language_a_cast_is_named_in() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let russian = names(&["Джонни Депп", "Кира Найтли", "Geoffrey Rush", "Гор Вербински"]);
+        let english = names(&["Johnny Depp", "Keira Knightley", "Geoffrey Rush", "Gore Verbinski", "Orlando Bloom"]);
+        assert_eq!(names_language("en-US", &russian), "ru-RU", "English texts over a cast named in Russian");
+        assert_eq!(names_language("ru-RU", &russian), "ru-RU", "a few names TMDB has only in Latin letters say nothing");
+        assert_eq!(names_language("uk-UA", &russian), "uk-UA", "Cyrillic under a language written in Cyrillic is taken as it");
+        assert_eq!(names_language("en-US", &english), "en-US");
+        assert_eq!(names_language("ru-RU", &english), "en-US", "a whole cast in Latin letters under Russian texts");
+        assert_eq!(names_language("ru-RU", &english[..2]), "ru-RU", "two names are too few to tell");
+        assert_eq!(names_language("ja-JP", &[]), "ja-JP");
+    }
+
+    #[test]
+    fn an_older_library_is_put_right_once_and_its_names_are_fetched_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
+        {
+            let conn = db.get().unwrap();
+            conn.execute_batch(
+                "INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0);
+                 INSERT INTO items(id, library_id, kind, title, sort_title, search, path, added_at, updated_at, tmdb_id, meta_lang, meta_lang_chosen) VALUES
+                   (1, 1, 'movie', 'Pirates of the Caribbean', 'p', 'p', '/m/Pirates.of.the.Caribbean.2003.mkv', 0, 0, 22, 'en-US', 0),
+                   (2, 1, 'movie', 'Heat', 'h', 'h', '/m/Heat (1995).mkv', 0, 0, 949, 'en-US', 0),
+                   (3, 1, 'movie', 'Ледниковый период 5', 'l', 'l', '/m/Lednikovyj.period.Stolknovenie.neizbezhno.2016.RUS.BDRip.avi', 0, 0, 278154, 'ru-RU', 1),
+                   (4, 1, 'movie', 'Зелёная миля', 'z', 'z', '/m/The Green Mile (1999).mkv', 0, 0, 497, 'ru-RU', 1),
+                   (5, 1, 'movie', 'Unfetched', 'u', 'u', '/m/Unfetched.mkv', 0, 0, NULL, NULL, 0),
+                   (6, 1, 'movie', 'Typed', 't', 't', '/m/Typed (2000).mkv', 0, 0, 7, 'en-US', 0);
+                 UPDATE items SET locks='{\"credits\":\"manual\"}' WHERE id=6;
+                 INSERT INTO people(id, name) VALUES(1, 'Джонни Депп'), (2, 'Кира Найтли'), (3, 'Al Pacino'), (4, 'Рэй Романо'), (5, 'Том Хэнкс');
+                 INSERT INTO credits(item_id, person_id, role) VALUES(1, 1, 'actor'), (1, 2, 'actor'), (2, 3, 'actor'), (3, 4, 'actor'), (4, 5, 'actor'), (6, 1, 'actor');",
+            )
+            .unwrap();
+        }
+        let state = |db: &crate::db::Db| -> Vec<(i64, Option<String>, bool)> {
+            let conn = db.get().unwrap();
+            let mut stmt = conn.prepare("SELECT id, credits_lang, meta_lang_chosen FROM items ORDER BY id").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            rows.flatten().collect()
+        };
+        assert_eq!(waiting(&db.get().unwrap(), "en-US").unwrap(), (1, 0), "before: nothing looks amiss");
+        // Pirates is in English with its cast in Russian; the film found by its spelled Russian name is let go of;
+        // the one someone chose Russian for (a name no look-up would spell) keeps its language.
+        assert_eq!(put_right_after_update(&db).unwrap(), 2);
+        assert_eq!(
+            state(&db),
+            [
+                (1, Some("ru-RU".into()), false),
+                (2, Some("en-US".into()), false),
+                (3, Some("ru-RU".into()), false),
+                (4, Some("ru-RU".into()), true),
+                (5, None, false),
+                (6, Some("ru-RU".into()), false),
+            ]
+        );
+        // English is chosen: Pirates for its names, the Ice Age for its texts; names someone typed never count.
+        assert_eq!(waiting(&db.get().unwrap(), "en-US").unwrap(), (1, 2));
+        // With each title in its own language the Ice Age stays Russian, as its title is.
+        assert_eq!(waiting(&db.get().unwrap(), "auto").unwrap(), (1, 1));
+        // Once: what is fetched from now on says its own language.
+        db.get().unwrap().execute("UPDATE items SET credits_lang=NULL WHERE id=2", []).unwrap();
+        assert_eq!(put_right_after_update(&db).unwrap(), 0);
+        assert_eq!(state(&db)[1], (2, None, false));
     }
 
     #[test]

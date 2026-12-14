@@ -95,11 +95,21 @@ pub fn rank(films: i64, rating_sum: f64, rated: i64, popularity: Option<f64>) ->
     (mean - 5.0).max(0.2) * fame * (films as f64).sqrt()
 }
 
+/// Someone who gets a collection: the name it goes by, TMDB's id of them where a fetch told it, and the other ways
+/// the library's credits spell their name.
+struct Top {
+    name: String,
+    tmdb: Option<i64>,
+    others: Vec<String>,
+}
+
 /// The directors or actors (`role`) who get a collection: two films or more in the library, the best ranked first, each
 /// with TMDB's id where a fetch told it. One person is one collection whatever their credits call them: films fetched
-/// in two languages credit "Hayao Miyazaki" and "Хаяо Миядзаки", and TMDB's id says they are one. The collection
-/// goes by the name most of their films give, in a tie the one in the server's script.
-fn top_people(conn: &Connection, role: &str, russian: bool) -> rusqlite::Result<Vec<(String, Option<i64>)>> {
+/// in two languages credit "Hayao Miyazaki" and "Хаяо Миядзаки", and TMDB's id says they are one. With one language
+/// chosen for titles (`language`, as Settings hold it), the collection goes by a name written the way that language
+/// is written; with each title in its own language ("auto"), by the name most of their films give, in a tie the one
+/// in Latin letters.
+fn top_people(conn: &Connection, role: &str, language: &str) -> rusqlite::Result<Vec<Top>> {
     let billing = if role == "actor" { format!("AND cr.ord < {STARRING}") } else { String::new() };
     let mut stmt = conn.prepare(&format!(
         "SELECT pe.tmdb_id, pe.id, pe.name, i.id, i.rating, pe.popularity
@@ -141,8 +151,10 @@ fn top_people(conn: &Connection, role: &str, russian: bool) -> rusqlite::Result<
             (a, b) => a.or(b),
         };
     }
-    let in_script = |name: &str| name.chars().any(|ch| matches!(ch, '\u{0400}'..='\u{04FF}')) == russian;
-    let mut ranked: Vec<(f64, String, Option<i64>)> = Vec::new();
+    let chosen = (language != crate::lang::AUTO).then_some(language);
+    // Written the way the chosen language is written; with none chosen, in Latin letters.
+    let in_script = |name: &str| crate::lang::written_like(chosen.unwrap_or(crate::lang::FALLBACK), name);
+    let mut ranked: Vec<(f64, Top)> = Vec::new();
     for (key, person) in people {
         let films = person.films.len() as i64;
         if films < PERSON_FILMS {
@@ -150,18 +162,19 @@ fn top_people(conn: &Connection, role: &str, russian: bool) -> rusqlite::Result<
         }
         let rated: Vec<f64> = person.films.values().filter_map(|r| *r).collect();
         let score = rank(films, rated.iter().sum(), rated.len() as i64, person.popularity);
-        let Some(name) = person
-            .names
-            .iter()
-            .max_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| in_script(&a.0).cmp(&in_script(&b.0))).then_with(|| b.0.cmp(&a.0)))
-            .map(|(name, _)| name.clone())
-        else {
-            continue;
-        };
-        ranked.push((score, name, (key > 0).then_some(key)));
+        let by_films = |a: &&(String, HashSet<i64>), b: &&(String, HashSet<i64>)| a.1.len().cmp(&b.1.len());
+        let by_script = |a: &&(String, HashSet<i64>), b: &&(String, HashSet<i64>)| in_script(&a.0).cmp(&in_script(&b.0));
+        let best = person.names.iter().max_by(|a, b| {
+            let first =
+                if chosen.is_some() { by_script(a, b).then_with(|| by_films(a, b)) } else { by_films(a, b).then_with(|| by_script(a, b)) };
+            first.then_with(|| b.0.cmp(&a.0))
+        });
+        let Some(name) = best.map(|(name, _)| name.clone()) else { continue };
+        let others = person.names.iter().map(|(n, _)| n.clone()).filter(|n| *n != name).collect();
+        ranked.push((score, Top { name, tmdb: (key > 0).then_some(key), others }));
     }
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(ranked.into_iter().take(TOP_PEOPLE).map(|(_, name, tmdb)| (name, tmdb)).collect())
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    Ok(ranked.into_iter().take(TOP_PEOPLE).map(|(_, top)| top).collect())
 }
 
 /// The studios that made two or more of the library's films, as one of the two studios a film names first.
@@ -235,9 +248,41 @@ fn keep_auto(conn: &Connection, kind: &str, name: &str, rule: &Rule, wanted: boo
         Some((id, true)) if !wanted => {
             conn.execute("DELETE FROM collections WHERE id=?1", [id])?;
         }
+        // Still the server's own: it goes by the name wanted now (a studio's in the language chosen since).
+        Some((id, true)) => {
+            conn.execute("UPDATE OR IGNORE collections SET name=?1 WHERE id=?2 AND name<>?1", params![name, id])?;
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// A person's collection the server made under another spelling of their name takes the spelling wanted now, and
+/// stays the collection it was: its place, what was left out of it, and what was fetched about them. Says whether
+/// someone removed their collection under any spelling, which keeps it from being made again.
+fn respell(conn: &Connection, kind: &str, field: Field, top: &Top, dismissed: &[String]) -> rusqlite::Result<bool> {
+    let q = term(field, &top.name);
+    let gone = dismissed.contains(&q) || top.others.iter().any(|other| dismissed.contains(&term(field, other)));
+    let has = |q: &str| -> rusqlite::Result<Option<(i64, bool, Option<String>)>> {
+        conn.query_row(
+            "SELECT id, auto, rule FROM collections WHERE kind=?1 AND json_extract(rule, '$.q')=?2 ORDER BY auto, id LIMIT 1",
+            params![kind, q],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+    };
+    if has(&q)?.is_some() {
+        return Ok(gone);
+    }
+    for other in &top.others {
+        let Some((id, true, rule)) = has(&term(field, other))? else { continue };
+        let mut rule =
+            rule.as_deref().and_then(Rule::parse).unwrap_or(Rule { q: String::new(), kind: Some("movie".into()), except: Vec::new() });
+        rule.q = q.clone();
+        conn.execute("UPDATE OR IGNORE collections SET name=?1, rule=?2 WHERE id=?3", params![top.name, rule.to_json(), id])?;
+        break;
+    }
+    Ok(gone)
 }
 
 /// Puts into a collection that keeps to a search what the search finds now, in order of year. A studio's, director's
@@ -273,7 +318,8 @@ fn in_year_order(conn: &Connection, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
 
 /// Makes the studios', directors' and actors' collections the library calls for, drops those it no longer does, and
 /// fills every collection that keeps to a search.
-pub fn refresh(conn: &mut Connection, russian: bool) -> rusqlite::Result<()> {
+pub fn refresh(conn: &mut Connection, language: &str) -> rusqlite::Result<()> {
+    let russian = language.starts_with("ru");
     let tx = conn.transaction()?;
     let dismissed = dismissed(&tx)?;
     // The searches of the collections made by themselves that are still wanted, of each kind.
@@ -303,17 +349,21 @@ pub fn refresh(conn: &mut Connection, russian: bool) -> rusqlite::Result<()> {
         wanted.push(("studio", rule.q));
     }
 
-    let directors = top_people(&tx, "director", russian)?;
-    for (name, _) in &directors {
-        let rule = Rule { q: term(Field::Director, name), kind: Some("movie".into()), except: Vec::new() };
-        keep_auto(&tx, "director", name, &rule, true, &dismissed)?;
+    let directors = top_people(&tx, "director", language)?;
+    for top in &directors {
+        let rule = Rule { q: term(Field::Director, &top.name), kind: Some("movie".into()), except: Vec::new() };
+        if !respell(&tx, "director", Field::Director, top, &dismissed)? {
+            keep_auto(&tx, "director", &top.name, &rule, true, &dismissed)?;
+        }
         wanted.push(("director", rule.q));
     }
     // Someone who directs and stars keeps the collection of a director.
-    let directs = |name: &str, tmdb: Option<i64>| directors.iter().any(|(n, t)| n == name || (tmdb.is_some() && *t == tmdb));
-    for (name, _) in top_people(&tx, "actor", russian)?.iter().filter(|(n, t)| !directs(n, *t)) {
-        let rule = Rule { q: term(Field::Actor, name), kind: Some("movie".into()), except: Vec::new() };
-        keep_auto(&tx, "actor", name, &rule, true, &dismissed)?;
+    let directs = |top: &Top| directors.iter().any(|d| d.name == top.name || (top.tmdb.is_some() && d.tmdb == top.tmdb));
+    for top in top_people(&tx, "actor", language)?.iter().filter(|top| !directs(top)) {
+        let rule = Rule { q: term(Field::Actor, &top.name), kind: Some("movie".into()), except: Vec::new() };
+        if !respell(&tx, "actor", Field::Actor, top, &dismissed)? {
+            keep_auto(&tx, "actor", &top.name, &rule, true, &dismissed)?;
+        }
         wanted.push(("actor", rule.q));
     }
     // Those the library no longer calls for: a studio with one film left, a person who fell out of the twenty.
@@ -374,9 +424,9 @@ impl Smart {
 }
 
 pub fn run(db: &Db) -> anyhow::Result<()> {
-    let russian = crate::lang::stored(db).starts_with("ru");
+    let language = crate::lang::stored(db);
     let mut c = db.get()?;
-    refresh(&mut c, russian)?;
+    refresh(&mut c, &language)?;
     Ok(())
 }
 
@@ -424,22 +474,55 @@ mod tests {
         film(&c, 1, "Spirited Away", 2001, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 2, "Tonari no Totoro", 1988, "Tokuma Shoten", "Хаяо Миядзаки");
         c.execute("UPDATE people SET tmdb_id=608", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(
             collections(&c),
             vec![("Hayao Miyazaki".into(), "director".into(), 2)],
-            "one collection, both films, the name in the server's script"
+            "one collection, both films; each title in its own language and a tie: the name in Latin letters"
         );
-        refresh(&mut c, true).unwrap();
+        let id: i64 = c.query_row("SELECT id FROM collections", [], |r| r.get(0)).unwrap();
+        c.execute("UPDATE collections SET rule=json_set(rule, '$.except', json_array(99)) WHERE id=?1", [id]).unwrap();
+        // Russian is chosen for titles: the collection goes by his name as Russian writes it, and stays the one it was.
+        refresh(&mut c, "ru-RU").unwrap();
         assert_eq!(collections(&c), vec![("Хаяо Миядзаки".into(), "director".into(), 2)]);
-        // The name most of the films give wins over the script.
+        let (same, rule): (i64, String) = c.query_row("SELECT id, rule FROM collections", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(same, id, "renamed, not made anew");
+        assert!(rule.contains("Хаяо Миядзаки") && rule.contains("99"), "{rule}");
+        // The language chosen decides, however many films give the other spelling…
         film(&c, 3, "Porco Rosso", 1992, "Nibariki", "Hayao Miyazaki");
         c.execute("UPDATE people SET tmdb_id=608", []).unwrap();
-        refresh(&mut c, true).unwrap();
+        refresh(&mut c, "ru-RU").unwrap();
+        assert_eq!(collections(&c), vec![("Хаяо Миядзаки".into(), "director".into(), 3)]);
+        refresh(&mut c, "en-US").unwrap();
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 3)]);
+        film(&c, 4, "Ponyo", 2008, "Toho", "Хаяо Миядзаки");
+        film(&c, 5, "The Wind Rises", 2013, "Nippon Television", "Хаяо Миядзаки");
+        c.execute("UPDATE people SET tmdb_id=608", []).unwrap();
+        refresh(&mut c, "en-US").unwrap();
+        assert_eq!(
+            collections(&c),
+            vec![("Hayao Miyazaki".into(), "director".into(), 5)],
+            "English chosen: his name in English, though most films give the Russian one"
+        );
+        // …and with each title in its own language, the name most of the films give.
+        refresh(&mut c, "auto").unwrap();
+        assert_eq!(collections(&c), vec![("Хаяо Миядзаки".into(), "director".into(), 5)]);
+        c.execute("DELETE FROM credits WHERE item_id IN (4, 5)", []).unwrap();
+        refresh(&mut c, "auto").unwrap();
+        assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 3)]);
+        assert_eq!(c.query_row("SELECT id FROM collections", [], |r| r.get::<_, i64>(0)).unwrap(), id);
+        // Removed by its owner under one spelling, it is not made again under the other.
+        dismiss(&c, "director", c.query_row("SELECT rule FROM collections", [], |r| r.get::<_, Option<String>>(0)).unwrap().as_deref())
+            .unwrap();
+        c.execute("DELETE FROM collections", []).unwrap();
+        refresh(&mut c, "ru-RU").unwrap();
+        assert_eq!(collections(&c), vec![]);
+        set_dismissed(&c, &[]).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 3)]);
         // Two people of one name without TMDB's word stay apart, as before.
         c.execute("UPDATE people SET tmdb_id=NULL", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2)]);
     }
 
@@ -450,13 +533,13 @@ mod tests {
         film(&c, 1, "Spirited Away", 2001, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 2, "Princess Mononoke", 1997, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 3, "Heat", 1995, "Warner Bros. Pictures", "Michael Mann");
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2), ("Studio Ghibli".into(), "studio".into(), 2)]);
 
         // A second film by one director makes theirs; a studio with one film makes none.
         film(&c, 4, "My Neighbor Totoro", 1988, "Studio Ghibli", "Hayao Miyazaki");
         film(&c, 5, "The Insider", 1999, "Touchstone Pictures", "Michael Mann");
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(
             collections(&c),
             vec![
@@ -477,14 +560,14 @@ mod tests {
 
         // Hidden films do not count; one deleted by its owner stays away.
         c.execute("UPDATE items SET hidden=1 WHERE id IN (4, 5)", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2), ("Studio Ghibli".into(), "studio".into(), 2)]);
         let (id, kind, rule): (i64, String, Option<String>) = c
             .query_row("SELECT id, kind, rule FROM collections WHERE kind='studio'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap();
         dismiss(&c, &kind, rule.as_deref()).unwrap();
         c.execute("DELETE FROM collections WHERE id=?1", [id]).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Hayao Miyazaki".into(), "director".into(), 2)]);
     }
 
@@ -505,7 +588,7 @@ mod tests {
             [rule(r#"actor:"Keanu Reeves""#)],
         )
         .unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c), vec![("Keanu Reeves".into(), "actor".into(), 0), ("Michael Mann".into(), "director".into(), 1)]);
 
         // A film of his comes, its credits spelling his name in Russian: the name alone does not find it…
@@ -513,7 +596,7 @@ mod tests {
         c.execute("UPDATE items SET tmdb_id=603 WHERE id=2", []).unwrap();
         c.execute("INSERT INTO people(name) VALUES('Киану Ривз')", []).unwrap();
         c.execute("INSERT INTO credits(item_id, person_id, role) SELECT 2, id, 'actor' FROM people WHERE name='Киану Ривз'", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c)[0], ("Keanu Reeves".into(), "actor".into(), 0));
         // …TMDB's list of his films does, once it is fetched.
         c.execute(
@@ -521,11 +604,11 @@ mod tests {
             [r#"[{"tmdb": 603, "title": "The Matrix", "votes": 9000}, {"tmdb": 245891, "title": "John Wick", "votes": 8000}]"#],
         )
         .unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(collections(&c)[0], ("Keanu Reeves".into(), "actor".into(), 1));
         film(&c, 3, "John Wick", 2014, "Thunder Road", "Chad Stahelski");
         c.execute("UPDATE items SET tmdb_id=245891 WHERE id=3", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         let order: Vec<i64> = {
             let mut stmt = c
                 .prepare(
@@ -560,7 +643,7 @@ mod tests {
         // Martin Scorsese plays in one of his own films, which counts for an actor's collection too.
         star(&c, 3, "Martin Scorsese", 1);
         star(&c, 2, "Martin Scorsese", 2);
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert_eq!(
             collections(&c),
             vec![("Martin Scorsese".into(), "director".into(), 2), ("Warner Bros. Pictures".into(), "studio".into(), 2),],
@@ -569,7 +652,7 @@ mod tests {
         star(&c, 3, "Robert De Niro", 0);
         star(&c, 3, "Al Pacino", 1);
         c.execute("UPDATE people SET popularity=40 WHERE name='Al Pacino'", []).unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         let now = collections(&c);
         assert!(now.contains(&("Al Pacino".into(), "actor".into(), 2)), "{now:?}");
         assert!(now.contains(&("Robert De Niro".into(), "actor".into(), 3)), "starring in two now, and in the third besides: {now:?}");
@@ -593,10 +676,10 @@ mod tests {
         let rule = Rule { q: "year:1990s".into(), kind: None, except: Vec::new() };
         c.execute("INSERT INTO collections(name, auto, created_at, kind, rule) VALUES('Nineties', 0, 0, 'custom', ?1)", [rule.to_json()])
             .unwrap();
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert!(collections(&c).contains(&("Nineties".into(), "custom".into(), 1)));
         film(&c, 3, "Princess Mononoke", 1997, "Studio Ghibli", "Hayao Miyazaki");
-        refresh(&mut c, false).unwrap();
+        refresh(&mut c, "auto").unwrap();
         assert!(collections(&c).contains(&("Nineties".into(), "custom".into(), 2)));
     }
 }

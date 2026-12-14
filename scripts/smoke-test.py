@@ -294,7 +294,9 @@ def tmdb_answer(path, query):
         d.update({
             "tagline": t[lang]["tagline"], "genres": [{"id": n, "name": g} for n, g in enumerate(t[lang]["genres"])], "backdrop_path": "/backdrop.jpg",
             "imdb_id": t["imdb"], "external_ids": {"imdb_id": t["imdb"]}, "production_companies": [{"id": STUDIO["id"], "name": "Studio"}], "networks": [{"name": "Network"}],
-            "credits": {"cast": [{"id": 1, "name": "Amy Poehler", "character": "Joy (voice)", "profile_path": None}],
+            # Like TMDB, it names a person in the language asked for where somebody wrote the name in it: her, not him.
+            "credits": {"cast": [{"id": 1, "name": "Эми Полер" if lang == "ru" else "Amy Poehler", "popularity": 30.5,
+                                  "character": "Радость (озвучка)" if lang == "ru" else "Joy (voice)", "profile_path": None}],
                         "crew": [{"id": 2, "name": "Kelsey Mann", "job": "Director"}]},
             "images": {"backdrops": [], "logos": [{"iso_639_1": "en", "file_path": "/logo-en.png"}, {"iso_639_1": "ru", "file_path": "/logo-ru.png"}]},
             "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]},
@@ -1352,6 +1354,12 @@ def main():
               and d_en2["images"]["poster"] == d_en["images"]["poster"] and d_ru["images"]["poster"] != d_en["images"]["poster"]
               and d_ru2["images"]["poster"] == d_ru["images"]["poster"] and StandIn.seen == [],
               str([(x["title"], x.get("tagline"), x["images"].get("poster")) for x in (still, d_en, d_ru, d_en2, d_ru2)]) + str(StandIn.seen[:4]))
+        cast = lambda d: [(c["name"], c.get("character")) for c in d.get("credits", []) if c["role"] == "actor"]
+        waits = call("GET", "/fetch", headers=home).get("other_language")
+        check("…and the cast with it, named and cast as that language has them: no English title over a Russian cast",
+              cast(d_en) == [("Amy Poehler", "Joy (voice)")] and cast(d_ru) == [("Эми Полер", "Радость (озвучка)")]
+              and cast(d_en2) == cast(d_en) and cast(d_ru2) == cast(d_ru) and waits == 0,
+              str([cast(x) for x in (d_en, d_ru, d_en2, d_ru2)]) + str(waits))
         sid = film.get("Побег из Шоушенка", 0)
         out = call("POST", f"/items/{sid}/fetch", {"tmdb_id": 278}, headers=home)
         d = call("GET", f"/items/{sid}", headers=home)
@@ -1809,16 +1817,20 @@ def main():
 
         print("Studios, directors and actors: pages of their own (second server)")
         subject_cards = lambda: {c["name"]: c for c in call("GET", "/collections", headers=home)["collections"] if c["kind"] in ("studio", "director", "actor")}
+        # Most of this library's films are named in Russian and each is in its own language: the actress every one
+        # of them credits goes by her name as most of them give it. Nobody wrote the director's name in Russian.
+        amy_name = "Эми Полер"
         cards = {}
         for _ in range(100):
             cards = subject_cards()
-            if {"Studio", "Kelsey Mann", "Amy Poehler"} <= set(cards):
+            if {"Studio", "Kelsey Mann", amy_name} <= set(cards):
                 break
             time.sleep(0.2)
-        check("a studio, a director and an actor with two films or more in the library get collections of their own",
-              [cards.get(n, {}).get("kind") for n in ("Studio", "Kelsey Mann", "Amy Poehler")] == ["studio", "director", "actor"]
-              and all(cards[n]["count"] >= 2 for n in ("Studio", "Kelsey Mann", "Amy Poehler")), str({n: (c["kind"], c["count"]) for n, c in cards.items()}))
-        studio_id, director_id, actor_id = (cards.get(n, {}).get("id") for n in ("Studio", "Kelsey Mann", "Amy Poehler"))
+        check("a studio, a director and an actor with two films or more in the library get collections of their own, one for an actor whatever her films call her",
+              [cards.get(n, {}).get("kind") for n in ("Studio", "Kelsey Mann", amy_name)] == ["studio", "director", "actor"]
+              and all(cards[n]["count"] >= 2 for n in ("Studio", "Kelsey Mann", amy_name)) and "Amy Poehler" not in cards,
+              str({n: (c["kind"], c["count"]) for n, c in cards.items()}))
+        studio_id, director_id, actor_id = (cards.get(n, {}).get("id") for n in ("Studio", "Kelsey Mann", amy_name))
 
         def subject_page(cid, fetch=True):
             r = call("POST", f"/collections/{cid}/fetch", headers=home) if fetch else {}
@@ -1880,8 +1892,8 @@ def main():
         parts = {p["tmdb"]: p for p in page.get("parts", [])}
         check("an actor's page is in the language of the library, with whom they played in every film",
               (who.get("name"), who.get("role"), who.get("overview")) == ("Amy Poehler", "actor", "Эми Полер — актриса и комедиантка.")
-              and parts.get(1001, {}).get("role") == "Kate" and parts.get(1001, {}).get("item") is None
-              and all(p["role"] == "Joy (voice)" for p in page.get("parts", []) if p["item"]) and r.get("ok") is True
+              and page.get("name") == amy_name and parts.get(1001, {}).get("role") == "Kate" and parts.get(1001, {}).get("item") is None
+              and all(p["role"] in ("Joy (voice)", "Радость (озвучка)") for p in page.get("parts", []) if p["item"]) and r.get("ok") is True
               and sorted(e["what"] for e in page.get("extras", [])) == ["documentary", "interview", "interview", "trailer"]
               and any(e["label"].startswith("Эми Полер") for e in page.get("extras", [])),
               str(r) + str({k: who.get(k) for k in ("name", "role", "overview")}) + str([(e["what"], e["label"]) for e in page.get("extras", [])]))
@@ -1902,9 +1914,9 @@ def main():
         print("Collections someone makes of a studio, director or actor (second server)")
         outsider = call("GET", "/collections/candidates?kind=actor")
         hint = call("GET", "/collections/candidates?kind=actor", headers=home)
-        amy = next((p for p in hint.get("library", []) if p["name"] == "Amy Poehler"), {})
+        amy = next((p for p in hint.get("library", []) if p["name"] == amy_name), {})
         check("whom one could add: the library's actors with how many films of theirs it has, each saying whether they have a collection",
-              outsider.get("http_error") in (401, 403) and amy.get("films") == cards["Amy Poehler"]["count"] and amy.get("collection") == actor_id
+              outsider.get("http_error") in (401, 403) and amy.get("films") == cards[amy_name]["count"] and amy.get("collection") == actor_id
               and hint.get("tmdb") == [] and hint.get("tmdb_note") is None, str(outsider)[:100] + str(hint)[:400])
         found = call("GET", "/collections/candidates?kind=actor&q=lindq", headers=home)
         ada = next((p for p in found.get("tmdb", []) if p["name"] == "Ada Lindqvist"), {})

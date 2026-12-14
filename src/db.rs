@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -254,6 +254,14 @@ const SCHEMA_V12: &str = r#"
 ALTER TABLE collections ADD COLUMN tmdb_id INTEGER;   -- TMDB's id of the studio or person someone chose for the collection
 "#;
 
+/// Version 13: the names of a title's cast and crew are kept for each language beside its texts, and a title says
+/// which language the names it shows were fetched in: choosing a language again puts its names back too, and a
+/// title whose names are in another language than its texts is fetched again.
+const SCHEMA_V13: &str = r#"
+ALTER TABLE texts ADD COLUMN credits TEXT;          -- JSON: [{"name", "role", "character", "tmdb", "popularity"}], in order
+ALTER TABLE items ADD COLUMN credits_lang TEXT;     -- the language its cast's and crew's names were fetched in; NULL: not known yet
+"#;
+
 /// Version 11: studios, directors and actors as subjects of collections of their own: what TMDB tells about each (a
 /// studio's history, a person's life, every film of theirs), and their pictures, theme and videos, kept in the data
 /// folder. TMDB's ids of studios, and how well known a person is, come with every fetch of a title.
@@ -457,6 +465,9 @@ impl Db {
                 }
                 if version < 12 {
                     tx.execute_batch(SCHEMA_V12)?;
+                }
+                if version < 13 {
+                    tx.execute_batch(SCHEMA_V13)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

@@ -510,6 +510,13 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         Err(e) => tracing::warn!("could not mark unplaced titles for another look: {}", e.message()),
     }
 
+    // What an earlier version wrote down about fetched titles is put in line with how it is kept now.
+    match autofetch::put_right_after_update(&db) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("{n} titles have details or names in another language than is chosen: the next fetch run gets them again"),
+        Err(e) => tracing::warn!("could not look over the titles fetched by an earlier version: {}", e.message()),
+    }
+
     // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
     {
         let app = Arc::downgrade(&app);

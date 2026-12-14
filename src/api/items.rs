@@ -754,7 +754,9 @@ fn library_candidates(conn: &Connection, role: &str, typed: &str, taken: &Taken)
         let mut stmt = conn.prepare(&format!(
             "SELECT pe.id, pe.name, pe.image IS NOT NULL, pe.tmdb_id, COUNT(DISTINCT i.id) AS films
              FROM credits cr JOIN people pe ON pe.id=cr.person_id JOIN items i ON i.id=cr.item_id
-             WHERE cr.role=?1 AND i.kind='movie' AND i.hidden=0 AND {} AND kt_fold(pe.name) LIKE ?2 ESCAPE '\\'
+             WHERE cr.role=?1 AND i.kind='movie' AND i.hidden=0 AND {}
+               AND (kt_fold(pe.name) LIKE ?2 ESCAPE '\\'
+                    OR pe.tmdb_id IN (SELECT o.tmdb_id FROM people o WHERE o.tmdb_id IS NOT NULL AND kt_fold(o.name) LIKE ?2 ESCAPE '\\'))
              GROUP BY pe.id ORDER BY films DESC, pe.popularity DESC, pe.name LIMIT ?3",
             model::not_a_copy("i")
         ))?;
@@ -769,8 +771,43 @@ fn library_candidates(conn: &Connection, role: &str, typed: &str, taken: &Taken)
                 "collection": taken.person(&name, tmdb),
             }));
         }
+        let language: String = conn
+            .query_row("SELECT value FROM settings WHERE key='tmdb.language'", [], |r| r.get(0))
+            .optional()?
+            .and_then(|v: String| crate::lang::setting(&v))
+            .unwrap_or_else(|| crate::lang::AUTO.to_string());
+        out = one_entry_a_person(out, &language);
     }
     Ok(out)
+}
+
+/// One person is offered once, whatever their films call them: films fetched in two languages credit "Amy Poehler"
+/// and "Эми Полер", and TMDB's id says they are one. Their films are counted together, under the name the language
+/// chosen for titles writes them by, or with each title in its own language, the name most of their films give.
+fn one_entry_a_person(list: Vec<Value>, language: &str) -> Vec<Value> {
+    let chosen = (language != crate::lang::AUTO).then_some(language);
+    let mut out: Vec<Value> = Vec::new();
+    for v in list {
+        let same = v["tmdb"].as_i64().and_then(|id| out.iter().position(|o| o["tmdb"].as_i64() == Some(id)));
+        let Some(at) = same else {
+            out.push(v);
+            continue;
+        };
+        // The list comes with the most films first: what is there already is the spelling most films give.
+        let o = &mut out[at];
+        let written = |x: &Value| chosen.is_some_and(|tag| crate::lang::written_like(tag, x["name"].as_str().unwrap_or("")));
+        if written(&v) && !written(o) {
+            o["name"] = v["name"].clone();
+        }
+        o["films"] = json!(o["films"].as_i64().unwrap_or(0) + v["films"].as_i64().unwrap_or(0));
+        for field in ["image", "collection"] {
+            if o[field].is_null() {
+                o[field] = v[field].clone();
+            }
+        }
+    }
+    out.sort_by_key(|o| std::cmp::Reverse(o["films"].as_i64().unwrap_or(0)));
+    out
 }
 
 /// Whoever TMDB knows by a name: those in the line of work asked for first, the best known first among them.
@@ -1533,5 +1570,29 @@ mod tests {
         assert_eq!(taken.person("Keanu Reeves", None), Some(keanu));
         assert_eq!(taken.person("Matrix", None), c.query_row("SELECT id FROM collections WHERE name='Matrix'", [], |r| r.get(0)).ok());
         assert_eq!(taken.person("Al Pacino", Some(1158)), None);
+    }
+}
+
+#[cfg(test)]
+mod people_tests {
+    use super::*;
+
+    #[test]
+    fn a_person_spelled_two_ways_is_offered_once() {
+        let list = || {
+            vec![
+                json!({ "name": "Эми Полер", "films": 10, "tmdb": 1, "image": null, "collection": 12 }),
+                json!({ "name": "Keanu Reeves", "films": 2, "tmdb": null, "image": null, "collection": null }),
+                json!({ "name": "Amy Poehler", "films": 1, "tmdb": 1, "image": "/api/v1/people/7/image", "collection": null }),
+                json!({ "name": "Keanu Reeves", "films": 1, "tmdb": null, "image": null, "collection": null }),
+            ]
+        };
+        // Each title in its own language: the name most of her films give, all her films, the face either row has.
+        let auto = one_entry_a_person(list(), "auto");
+        assert_eq!(auto.len(), 3, "two namesakes nobody told apart stay two");
+        assert_eq!(auto[0], json!({ "name": "Эми Полер", "films": 11, "tmdb": 1, "image": "/api/v1/people/7/image", "collection": 12 }));
+        // English is chosen for titles: her name as English writes it, whatever most films call her.
+        assert_eq!(one_entry_a_person(list(), "en-US")[0]["name"], "Amy Poehler");
+        assert_eq!(one_entry_a_person(list(), "ru-RU")[0]["name"], "Эми Полер");
     }
 }

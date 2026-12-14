@@ -434,7 +434,7 @@ pub struct ApplyBody {
 pub async fn apply(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Json<ApplyBody>) -> Result<Json<Value>> {
     let app2 = app.clone();
     let mut report = tokio::task::spawn_blocking(move || {
-        let mut report = fetch_into(&app2, id, b.tmdb_id, b.language.as_deref())?;
+        let mut report = fetch_into(&app2, id, b.tmdb_id, b.language.as_deref(), true)?;
         // The media a fetch also gets, if any was chosen in Settings.
         report["media_queued"] = json!(crate::autofetch::media_after_fetch(&app2, id));
         Ok::<Value, AppError>(report)
@@ -507,17 +507,62 @@ struct Texts<'a> {
     tagline: Option<&'a str>,
     genres: Option<&'a [String]>,
     set_name: Option<&'a str>,
+    /// The cast and crew as that language names them.
+    credits: Option<&'a [KeptCredit]>,
+}
+
+/// Someone a title credits, as a fetch in one language names them: kept with that language's texts, so that
+/// choosing the language again puts the names back as well.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct KeptCredit {
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub character: Option<String>,
+    #[serde(default)]
+    pub tmdb: Option<i64>,
+    #[serde(default)]
+    pub popularity: Option<f64>,
 }
 
 fn keep_texts(tx: &Connection, id: i64, language: &str, t: Texts) -> Result<()> {
     let genres = t.genres.map(serde_json::to_string).transpose()?;
+    let credits = t.credits.filter(|c| !c.is_empty()).map(serde_json::to_string).transpose()?;
     tx.execute(
-        "INSERT INTO texts(item_id, lang, title, overview, tagline, genres, set_name, saved_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO texts(item_id, lang, title, overview, tagline, genres, set_name, saved_at, credits) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(item_id, lang) DO UPDATE SET title=excluded.title, overview=excluded.overview, tagline=excluded.tagline,
-           genres=excluded.genres, set_name=excluded.set_name, saved_at=excluded.saved_at",
-        params![id, language, t.title, t.overview, t.tagline, genres, t.set_name, now()],
+           genres=excluded.genres, set_name=excluded.set_name, saved_at=excluded.saved_at, credits=COALESCE(excluded.credits, texts.credits)",
+        params![id, language, t.title, t.overview, t.tagline, genres, t.set_name, now(), credits],
     )?;
     Ok(())
+}
+
+/// Writes a title's cast and crew, in order, in place of what it had. One person is one row for each way their
+/// name is written; a row made for another spelling takes the photo the person already has here. Gives the row
+/// of each credit.
+fn set_credits(tx: &Connection, id: i64, credits: &[KeptCredit]) -> Result<Vec<i64>> {
+    tx.execute("DELETE FROM credits WHERE item_id=?1", [id])?;
+    let mut rows = Vec::with_capacity(credits.len());
+    for (ord, cr) in credits.iter().enumerate() {
+        let pid = person_id(tx, &cr.name)?;
+        tx.execute(
+            "UPDATE people SET tmdb_id=COALESCE(?1, tmdb_id), popularity=COALESCE(?2, popularity) WHERE id=?3",
+            params![cr.tmdb, cr.popularity, pid],
+        )?;
+        if cr.tmdb.is_some() {
+            tx.execute(
+                "UPDATE people SET image=(SELECT o.image FROM people o WHERE o.tmdb_id=?1 AND o.image IS NOT NULL ORDER BY o.id LIMIT 1)
+                 WHERE id=?2 AND image IS NULL",
+                params![cr.tmdb, pid],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO credits(item_id, person_id, role, character, ord) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![id, pid, cr.role, cr.character, ord as i64],
+        )?;
+        rows.push(pid);
+    }
+    Ok(rows)
 }
 
 /// Takes away the pictures an earlier fetch left that a fetch in `language` replaces: its posters and logos in
@@ -541,20 +586,28 @@ fn mark_language(tx: &Connection, image: i64, kind: &str, language: &str) -> Res
     Ok(())
 }
 
-/// Puts back what a fetch in `language` found for a title — its name, description, tagline and genres, the
-/// name of the set it is in, and the names and descriptions of its seasons and episodes — without asking TMDB.
+/// Puts back what a fetch in `language` found for a title — its name, description, tagline and genres, its cast
+/// and crew as that language names them, the name of the set it is in, and the names and descriptions of its
+/// seasons and episodes — without asking TMDB.
 /// Its posters and logos in that language come first again by themselves. Fields edited by hand stay as they
 /// are. False when the title was never fetched in that language.
 pub(crate) fn use_kept(tx: &Connection, id: i64, language: &str) -> Result<bool> {
     type Kept = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
-    let kept: Option<Kept> = tx
+    let kept: Option<(Kept, Option<String>)> = tx
         .query_row(
-            "SELECT title, overview, tagline, genres, set_name FROM texts WHERE item_id=?1 AND lang=?2",
+            "SELECT title, overview, tagline, genres, set_name, credits FROM texts WHERE item_id=?1 AND lang=?2",
             params![id, language],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?), r.get(5)?)),
         )
         .optional()?;
-    let Some((title, overview, tagline, genres, set_name)) = kept else { return Ok(false) };
+    let Some(((title, overview, tagline, genres, set_name), credits)) = kept else { return Ok(false) };
+    // The cast and crew as this language names them. A fetch from before names were kept left none: the names
+    // stay as they are then, in the language they were last fetched in, until the title is fetched again.
+    let credits: Vec<KeptCredit> = credits.and_then(|c| serde_json::from_str(&c).ok()).unwrap_or_default();
+    if !credits.is_empty() && !manual_lock(tx, id, "credits") {
+        set_credits(tx, id, &credits)?;
+        tx.execute("UPDATE items SET credits_lang=?2 WHERE id=?1", params![id, language])?;
+    }
     let no_tagline = tagline.is_none();
     write_fields(tx, id, vec![("title", title.into()), ("overview", overview.into()), ("tagline", tagline.into())])?;
     if no_tagline && !manual_lock(tx, id, "tagline") {
@@ -583,7 +636,10 @@ pub(crate) fn use_kept(tx: &Connection, id: i64, language: &str) -> Result<bool>
     Ok(true)
 }
 
-pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>) -> Result<Value> {
+/// Fetches a title's details from TMDB and writes them. `asked_language` is a language for this one fetch, where
+/// Settings would say another; `by_hand` says a person asked for it, so that it stays when everything else changes
+/// language (a language the automatic look-up found for a title is no such choice).
+pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: Option<&str>, by_hand: bool) -> Result<Value> {
     let info = item_info(&*app.db.get()?, id)?;
     let pick = language_for(app, &info, asked_language)?;
     let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(&pick.tag);
@@ -777,6 +833,16 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         }
     }
     let set_name = if movie { s(&d["belongs_to_collection"]["name"]) } else { None };
+    let named: Vec<KeptCredit> = credits
+        .iter()
+        .map(|cr| KeptCredit {
+            name: cr.name.clone(),
+            role: cr.role.to_string(),
+            character: cr.character.clone(),
+            tmdb: cr.tmdb_id,
+            popularity: cr.popularity,
+        })
+        .collect();
     keep_texts(
         &tx,
         id,
@@ -787,26 +853,18 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
             tagline: tagline.as_deref(),
             genres: Some(&genres),
             set_name: set_name.as_deref(),
+            credits: Some(&named),
         },
     )?;
     if !credits.is_empty() && !manual_lock(&tx, id, "credits") {
-        tx.execute("DELETE FROM credits WHERE item_id=?1", [id])?;
-        for (ord, cr) in credits.iter().enumerate() {
-            let pid = person_id(&tx, &cr.name)?;
+        let rows = set_credits(&tx, id, &named)?;
+        for (cr, pid) in credits.iter().zip(rows) {
             if let Some(bytes) = &cr.photo {
                 let path = people_dir.join(format!("{pid}.jpg"));
                 if std::fs::write(&path, bytes).is_ok() {
                     tx.execute("UPDATE people SET image=?1 WHERE id=?2", params![path.to_string_lossy(), pid])?;
                 }
             }
-            tx.execute(
-                "UPDATE people SET tmdb_id=COALESCE(?1, tmdb_id), popularity=COALESCE(?2, popularity) WHERE id=?3",
-                params![cr.tmdb_id, cr.popularity, pid],
-            )?;
-            tx.execute(
-                "INSERT INTO credits(item_id, person_id, role, character, ord) VALUES(?1, ?2, ?3, ?4, ?5)",
-                params![id, pid, cr.role, cr.character, ord as i64],
-            )?;
         }
         tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'tmdb') WHERE id=?1", [id])?;
     }
@@ -866,12 +924,12 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
         }
     }
     crate::scan::sync::prune_collections(&tx)?;
-    // Which language the details are in now. One asked for by hand for this
+    // Which language the details are in now, and the names with them. One asked for by hand for this
     // title is marked, so that a later automatic run does not fetch it again
     // in the language everything else has.
-    let by_hand = asked_language.map(str::trim).is_some_and(|a| !a.is_empty());
+    let by_hand = by_hand && asked_language.map(str::trim).is_some_and(|a| !a.is_empty());
     tx.execute(
-        "UPDATE items SET meta_lang=?2, fetch_tried=?3, fetch_note=NULL, meta_lang_chosen=?4 WHERE id=?1",
+        "UPDATE items SET meta_lang=?2, fetch_tried=?3, fetch_note=NULL, meta_lang_chosen=?4, credits_lang=?2 WHERE id=?1",
         params![id, pick.tag, now(), by_hand],
     )?;
     if movie {
@@ -1021,18 +1079,51 @@ mod tests {
         )
         .unwrap();
         let tx = c.transaction().unwrap();
-        for (language, title, tagline, genres, set) in [
-            ("ru-RU", "Терминатор 2: Судный день", Some("Та же марка."), vec!["Боевик".to_string()], "Терминатор (Коллекция)"),
-            ("en-US", "Terminator 2: Judgment Day", None, vec!["Action".to_string()], "The Terminator Collection"),
+        let credit = |name: &str, role: &str, tmdb: i64| KeptCredit {
+            name: name.into(),
+            role: role.into(),
+            character: (role == "actor").then(|| "T-800".to_string()),
+            tmdb: Some(tmdb),
+            popularity: Some(30.0),
+        };
+        let russian_names = vec![credit("Арнольд Шварценеггер", "actor", 1100), credit("Джеймс Кэмерон", "director", 2710)];
+        let english_names = vec![credit("Arnold Schwarzenegger", "actor", 1100), credit("James Cameron", "director", 2710)];
+        for (language, title, tagline, genres, set, names) in [
+            (
+                "ru-RU",
+                "Терминатор 2: Судный день",
+                Some("Та же марка."),
+                vec!["Боевик".to_string()],
+                "Терминатор (Коллекция)",
+                &russian_names,
+            ),
+            ("en-US", "Terminator 2: Judgment Day", None, vec!["Action".to_string()], "The Terminator Collection", &english_names),
         ] {
             keep_texts(
                 &tx,
                 7,
                 language,
-                Texts { title: Some(title), overview: Some("…"), tagline, genres: Some(&genres), set_name: Some(set) },
+                Texts {
+                    title: Some(title),
+                    overview: Some("…"),
+                    tagline,
+                    genres: Some(&genres),
+                    set_name: Some(set),
+                    credits: Some(names),
+                },
             )
             .unwrap();
         }
+        // As the Russian fetch left it: the cast named in Russian, with a photo.
+        set_credits(&tx, 7, &russian_names).unwrap();
+        tx.execute("UPDATE people SET image='/people/arnold.jpg' WHERE tmdb_id=1100", []).unwrap();
+        tx.execute("UPDATE items SET credits_lang='ru-RU' WHERE id=7", []).unwrap();
+        let cast = |tx: &Connection| -> Vec<(String, String, Option<String>, Option<String>)> {
+            let mut stmt = tx
+                .prepare("SELECT pe.name, cr.role, cr.character, pe.image FROM credits cr JOIN people pe ON pe.id=cr.person_id WHERE cr.item_id=7 ORDER BY cr.ord")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+        };
         // Posters fetched for both languages: the one in the title's language is shown.
         for (n, language) in [(1, "ru-RU"), (2, "en-US")] {
             tx.execute(
@@ -1066,12 +1157,37 @@ mod tests {
             .unwrap();
         assert_eq!(set, "The Terminator");
         assert_eq!(poster(&tx), 2);
+        // The cast is named in English with the title, each keeping their part and the photo they had.
+        assert_eq!(
+            cast(&tx),
+            vec![
+                ("Arnold Schwarzenegger".into(), "actor".into(), Some("T-800".into()), Some("/people/arnold.jpg".into())),
+                ("James Cameron".into(), "director".into(), None, None),
+            ]
+        );
+        let names_in: String = tx.query_row("SELECT credits_lang FROM items WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(names_in, "en-US");
 
         // And back, still without asking anyone; a language never fetched is not there to take.
         assert!(use_kept(&tx, 7, "ru-RU").unwrap());
         let title: String = tx.query_row("SELECT title FROM items WHERE id=7", [], |r| r.get(0)).unwrap();
         assert_eq!(title, "Терминатор 2: Судный день");
         assert_eq!(poster(&tx), 1);
+        assert_eq!(cast(&tx)[0].0, "Арнольд Шварценеггер");
         assert!(!use_kept(&tx, 7, "de-DE").unwrap());
+
+        // Texts kept by an earlier version have no names with them: the names stay, and the title says they are
+        // in another language than its texts, which is what gets it fetched again.
+        tx.execute("UPDATE texts SET credits=NULL WHERE item_id=7 AND lang='en-US'", []).unwrap();
+        assert!(use_kept(&tx, 7, "en-US").unwrap());
+        assert_eq!(cast(&tx)[0].0, "Арнольд Шварценеггер");
+        let (texts_in, names_in): (String, String) =
+            tx.query_row("SELECT meta_lang, credits_lang FROM items WHERE id=7", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((texts_in.as_str(), names_in.as_str()), ("en-US", "ru-RU"));
+        // Names someone typed are theirs: no language puts others in their place.
+        tx.execute("UPDATE items SET locks=json_set(locks, '$.credits', 'manual') WHERE id=7", []).unwrap();
+        assert!(use_kept(&tx, 7, "ru-RU").unwrap());
+        assert!(use_kept(&tx, 7, "en-US").unwrap());
+        assert_eq!(cast(&tx)[0].0, "Арнольд Шварценеггер");
     }
 }
