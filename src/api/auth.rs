@@ -204,6 +204,20 @@ pub struct AccessBody {
     home: Option<String>,
 }
 
+/// The owner's **Look up** button: which address the home's connection has, asked of the internet once (Cloudflare,
+/// then ipify). Nothing is saved; the page puts it in the field.
+pub async fn outside_lookup(State(app): State<AppState>) -> Result<Json<Value>> {
+    if app.cfg.offline {
+        return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+    }
+    let services = app.cfg.ip_lookup.clone();
+    let ip = tokio::task::spawn_blocking(move || crate::outside::look_up(&services))
+        .await
+        .map_err(|e| AppError::unavailable(e.to_string()))?
+        .map_err(|e| AppError::unavailable(format!("the home's address could not be looked up: {e}")))?;
+    Ok(Json(json!({ "address": ip.to_string() })))
+}
+
 pub async fn access_put(State(app): State<AppState>, Extension(who): Extension<Who>, Json(b): Json<AccessBody>) -> Result<Json<Value>> {
     let mut modes = app.auth.modes();
     if let Some(o) = &b.outside {

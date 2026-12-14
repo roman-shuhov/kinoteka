@@ -92,7 +92,6 @@ const SETTINGS: &[&str] = &[
     "outside.address",
     "outside.port",
     "outside.router",
-    "outside.lookup",
 ];
 
 pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
@@ -139,12 +138,8 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                     // The language of the menus: "auto" (each browser's own), "en" or "ru". Titles have their own.
                     m.insert(key.to_string(), json!(ui_language(&app.db)));
                 }
-                "outside.lookup" => {
-                    // Whether the home's address may be looked up on the internet when the router does not say.
-                    m.insert(key.to_string(), json!(crate::outside::lookup_allowed(&app.db)));
-                }
                 "outside.router" => {
-                    // Whether the router is asked for the public address ("ask", unless changed), also to forward the port ("map"), or left alone.
+                    // Whether the router is left alone ("off", unless changed), asked for the public address ("ask"), or also to forward the port ("map").
                     let choice = match crate::outside::router_setting(&app.db) {
                         crate::outside::Router::Off => "off",
                         crate::outside::Router::Ask => "ask",

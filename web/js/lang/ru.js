@@ -671,6 +671,9 @@ export default {
 
   // ── what the server says ──
   $server: {
+    "the home's address could not be looked up: {0}": 'не удалось узнать адрес дома: {0}',
+    '{0} did not answer ({1})': '{0} не ответил ({1})',
+    '{0} did not name an address the internet can reach': '{0} не назвал адрес, доступный из интернета',
     "TMDB does not know who this is yet: fetch the details of one of the collection's films first": 'TMDB пока не знает, кто это: сначала получите сведения об одном из фильмов коллекции',
     'yt-dlp is not installed on the server, so no videos can be pulled': 'На сервере не установлен yt-dlp, поэтому видео не скачать',
     'this collection has no pictures of its own': 'У этой коллекции нет своих картинок',
@@ -879,12 +882,20 @@ export default {
   '{0} video is on its way': forms('Загружается {0} видео', 'Загружаются {0} видео', 'Загружаются {0} видео'),
   'Fetch from TMDB': 'Получить с TMDB',
   'Getting videos: {0} of {1}': 'Загрузка видео: {0} из {1}',
-  'As the router says unless you type another: a name that follows the home’s address, such as one kept up to date with dynamic DNS, keeps apps in touch when the address changes while they are away.':
-    'Как говорит роутер, если не ввести другой: имя, которое следует за адресом дома (например, с динамическим DNS), сохраняет связь с приложениями, когда адрес меняется, пока их нет дома.',
-  'Looked up on the internet: the home’s address is {0}.': 'Найден через интернет: адрес дома — {0}.',
-  'Not needed while the router says.': 'Не нужно, пока роутер сообщает адрес сам.',
-  'Looking it up…': 'Узнаём…',
-  'Off: nothing on the internet is asked.': 'Выключено: в интернете ничего не спрашивается.',
-  'Look the address up on the internet when the router does not say': 'Узнавать адрес через интернет, если роутер его не сообщает',
-  'Asks Cloudflare (1.1.1.1), then ipify, which address the home’s connection has.': 'Спрашивает у Cloudflare (1.1.1.1), затем у ipify, какой адрес у домашнего подключения.',
+  // ── reaching home from outside ──
+  'Asks Cloudflare (1.1.1.1), then ipify, once, which address the home’s connection has': 'Один раз спрашивает у Cloudflare (1.1.1.1), затем у ipify, какой адрес у домашнего подключения',
+  'Your home’s address is {0}; apps learn it the next time they are home.': 'Адрес вашего дома — {0}; приложения узнают его, когда в следующий раз будут дома.',
+  'Look up': 'Узнать',
+  'Apps learn this while they are home and use it when they are not. Forward the port on your router to this server, then give its address here.':
+    'Приложения узнают это, пока они дома, и пользуются этим вне дома. Перенаправьте порт на роутере на этот сервер, затем укажите здесь его адрес.',
+  'Address from outside': 'Адрес извне',
+  'Your home’s address on the internet, or a name that follows it (dynamic DNS). Look up finds the address once; providers change it now and then, so look again if apps stop reaching home.':
+    'Адрес вашего дома в интернете или имя, которое следует за ним (динамический DNS). «Узнать» находит адрес один раз; провайдеры иногда меняют его, так что узнайте заново, если приложения перестанут достучаться до дома.',
+  'The port your router forwards to this server ({0}).': 'Порт, который роутер перенаправляет на этот сервер ({0}).',
+  'Apps are not told any address yet: type it, or press Look up.': 'Приложениям пока не сообщён адрес: введите его или нажмите «Узнать».',
+  'If your router has UPnP': 'Если на роутере есть UPnP',
+  'UPnP lets devices on your home network ask the router for things themselves, such as its address on the internet or an open port, so nothing has to be set up by hand.':
+    'UPnP позволяет устройствам домашней сети самим просить роутер о нужном — например, сообщить его адрес в интернете или открыть порт, — чтобы ничего не настраивать вручную.',
+  'Ask the router for the address, and keep it up to date': 'Спрашивать адрес у роутера и следить, чтобы он был актуален',
+  'Ask it to forward the port to this server as well': 'Просить его также перенаправить порт на этот сервер',
 };

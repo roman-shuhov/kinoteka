@@ -271,54 +271,60 @@ function accessSection(ctx, a, users, devices) {
       h('p', { class: 'hint', style: { marginTop: '.6rem' } }, t('These are start-up options (--home-nets, --trusted-proxies) and cannot be changed from the browser.'))));
 }
 
-/** How apps reach home from outside: the address they are given, the port, and what the router said. */
+/**
+ * How apps reach home from outside: first the address they are given (typed, or looked up once at a press) and the
+ * port; then, for a router with UPnP, asking the router for the address, and to forward the port too.
+ */
 function reachSection(ctx, r, listening) {
-  // Saved, then shown again at once: while the router is asked or the address looked up, the page looks again by itself.
-  const save = (body) => run(null, async () => { await api.put('/settings', body); toast(t('Saved changes')); ctx.refresh(); });
-  // What the router says is the default: shown in the field, and what is typed there goes first.
-  const learnt = r.router && r.router.public;
-  const address = h('input', { type: 'text', value: (r.addresses && r.addresses[0] && r.addresses[0] !== learnt) ? r.addresses[0] : '',
-    placeholder: learnt || t('home.example.com'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
-  const port = h('input', { type: 'number', min: '1', max: '65535', value: String(r.port), style: { maxWidth: '8rem' } });
+  // Saved, then shown again at once: while the router is asked, the page looks again by itself.
+  const save = (body, said = t('Saved changes')) => run(null, async () => { await api.put('/settings', body); toast(said); ctx.refresh(); });
   const router = r.router || {};
-  const sentence = (s) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? '' : '.');
-  const said = router.choice === 'off' ? t('The router is not asked.')
-    : router.error ? sentence(tServer(router.error))
-    : router.public && router.source === 'router' ? (router.mapped ? t`The router says the home’s address is ${router.public}, and forwards port ${router.mapped} to this server.`
-      : t`The router says the home’s address is ${router.public}.`)
-    : t('Asking the router…');
-  // Where the router does not say, the owner may let the server look the address up on the internet.
-  const lookedUp = router.lookup
-    ? (router.source === 'internet' ? t`Looked up on the internet: the home’s address is ${router.public}.`
-      : router.lookup_error ? sentence(tServer(router.lookup_error))
-        : router.source === 'router' ? t('Not needed while the router says.') : t('Looking it up…'))
-    : t('Off: nothing on the internet is asked.');
-  // While the router is asked or the address looked up, the page looks again in a moment.
-  const waiting = (router.choice !== 'off' && !router.error && !router.public) || (router.lookup && !router.source && !router.lookup_error);
-  if (waiting) ctx.later(() => ctx.refresh(), 2500);
-  const lookup = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!router.lookup,
-    onchange: (e) => save({ 'outside.lookup': e.target.checked }) }), t('Look the address up on the internet when the router does not say'));
+  const asked = router.choice === 'ask' || router.choice === 'map';
+  // What the router says stands in the field until something is typed there; what is typed goes first.
+  const learnt = asked ? router.public : null;
+  const typed = r.addresses && r.addresses[0] && r.addresses[0] !== router.public ? r.addresses[0] : '';
+  const address = h('input', { type: 'text', value: typed, placeholder: learnt || t('home.example.com'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const port = h('input', { type: 'number', min: '1', max: '65535', value: String(r.port), style: { maxWidth: '8rem' } });
+  const lookUp = h('button', { class: 'btn', type: 'button', title: t('Asks Cloudflare (1.1.1.1), then ipify, once, which address the home’s connection has'),
+    onclick: (e) => run(e.currentTarget, async () => {
+      const found = await api.post('/access/outside/lookup');
+      address.value = found.address;
+      await api.put('/settings', { 'outside.address': found.address });
+      toast(t`Your home’s address is ${found.address}; apps learn it the next time they are home.`);
+      ctx.refresh();
+    }) }, icon('search'), t('Look up'));
   const own = listening.replace(/^0\.0\.0\.0:|^\[::\]:/, '');
+
+  // The router: asked for the address, and then to forward the port too; the second needs the first.
+  const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?…]$/.test(text) ? '' : '.');
+  const said = !asked ? null
+    : router.error ? sentence(tServer(router.error))
+      : router.public ? (router.mapped ? t`The router says the home’s address is ${router.public}, and forwards port ${router.mapped} to this server.`
+        : t`The router says the home’s address is ${router.public}.`)
+        : t('Asking the router…');
+  if (asked && !router.error && !router.public) ctx.later(() => ctx.refresh(), 2500);
+  const askBox = h('input', { type: 'checkbox', checked: asked, onchange: (e) => save({ 'outside.router': e.target.checked ? 'ask' : 'off' }) });
+  const mapBox = h('input', { type: 'checkbox', checked: router.choice === 'map', disabled: !asked,
+    onchange: (e) => save({ 'outside.router': e.target.checked ? 'map' : 'ask' }) });
+
   return h('div', { class: 'reach' },
     h('h3', {}, t('Reaching home from outside')),
-    h('p', { class: 'hint' }, t('Apps learn this while they are home and use it when they are not. Forward the port on the router to this server, or let the server ask the router to.')),
-    h('div', { class: 'field' }, h('span', {}, t('The router')),
-      choiceRow(t('The router'), [['ask', t('Ask for the address')], ['map', t('Also forward the port')], ['off', t('Leave it alone')]], router.choice || 'ask',
-        (v) => save({ 'outside.router': v })),
-      h('span', { class: `hint ${router.error && router.source !== 'internet' ? 'warn' : ''}` }, said)),
-    h('div', { class: 'field' }, lookup,
-      h('span', { class: `hint ${router.lookup && router.lookup_error ? 'warn' : ''}` },
-        t('Asks Cloudflare (1.1.1.1), then ipify, which address the home’s connection has.'), ' ', lookedUp)),
+    h('p', { class: 'hint' }, t('Apps learn this while they are home and use it when they are not. Forward the port on your router to this server, then give its address here.')),
     h('form', { onsubmit: (e) => { e.preventDefault(); save({ 'outside.address': address.value.trim(), 'outside.port': port.value.trim() }); } },
       h('div', { class: 'cols' },
-        field(t('Address from outside (optional)'), address, learnt
-          ? t('As the router says unless you type another: a name that follows the home’s address, such as one kept up to date with dynamic DNS, keeps apps in touch when the address changes while they are away.')
-          : t('A name that follows the home’s address, such as one the router keeps up to date with dynamic DNS. Without one, apps use what the router says, and learn a new address the next time they are home.')),
-        field(t('Port from outside'), port, t`The port forwarded to this server (${own || listening}).`)),
+        field(t('Address from outside'), h('span', { class: 'with-button' }, address, lookUp),
+          t('Your home’s address on the internet, or a name that follows it (dynamic DNS). Look up finds the address once; providers change it now and then, so look again if apps stop reaching home.')),
+        field(t('Port from outside'), port, t`The port your router forwards to this server (${own || listening}).`)),
       h('button', { class: 'btn', type: 'submit' }, t('Save'))),
     r.addresses && r.addresses.length
       ? h('p', { class: 'status on' }, h('span', { class: 'dot' }), t`Apps are told: ${r.addresses.map((a) => `${a}:${r.port}`).join(', ')}.`)
-      : h('p', { class: 'status busy' }, h('span', { class: 'dot' }), t('Apps are not told any address yet: type one, or let the server ask the router.')),
+      : h('p', { class: 'status busy' }, h('span', { class: 'dot' }), t('Apps are not told any address yet: type it, or press Look up.')),
+    h('div', { class: 'upnp' },
+      h('h4', {}, t('If your router has UPnP')),
+      h('p', { class: 'hint' }, t('UPnP lets devices on your home network ask the router for things themselves, such as its address on the internet or an open port, so nothing has to be set up by hand.')),
+      h('label', { class: 'switch' }, askBox, t('Ask the router for the address, and keep it up to date')),
+      h('label', { class: `switch sub${asked ? '' : ' off'}` }, mapBox, t('Ask it to forward the port to this server as well')),
+      said ? h('p', { class: `hint ${router.error ? 'warn' : ''}` }, said) : null),
     h('p', { class: 'hint' }, t('The connection is encrypted with the server’s own certificate; apps trust exactly that one. Its fingerprint begins'), ' ',
       h('code', {}, r.certificate.slice(0, 16).replace(/(.{4})/g, '$1 ').trim()), '.'));
 }

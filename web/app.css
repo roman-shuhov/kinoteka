@@ -647,3 +647,12 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .narrow-only { display: none; }
 @media (max-width: 700px) { .narrow-only { display: grid; } }
 .hero-body .poster.plate img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.settings .reach .with-button { display: flex; gap: .5rem; align-items: stretch; }
+.settings .reach .with-button input { flex: 1 1 auto; min-width: 0; }
+.settings .reach .with-button .btn { flex: none; }
+.settings .reach .upnp { margin: 1.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--line); display: grid; gap: .55rem; justify-items: start; }
+.settings .reach .upnp h4 { font-size: 1rem; font-weight: 600; margin: 0; }
+.settings .reach .upnp .hint { margin: 0; }
+.settings .reach .switch.sub { margin-left: 1.8rem; }
+.settings .reach .switch.off { opacity: .5; }
+.settings .reach form { margin-top: .9rem; }

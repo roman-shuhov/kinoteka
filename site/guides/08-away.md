@@ -12,7 +12,7 @@ Out of the box only the home network gets in. Every connection is sorted by the 
 
 1. Pair the app at home. It happens by itself the first time the app opens there, and the app learns how to reach home and the fingerprint of the server's own certificate.
 2. Set **From outside the home network** to **Paired devices**.
-3. Forward the server's port (8321) on your router. Under **Settings → Access → Reaching home from outside**, the server can ask the router to do it, and find out the home's public address, if the router supports NAT-PMP (most do with UPnP on).
+3. Forward the server's port (8321) on your router, then under **Settings → Access → Reaching home from outside** give the home's address: type it, or press **Look up**. If your router has UPnP, the server can instead ask the router for the address and keep it up to date, and forward the port itself.
 4. Allow each app under **Settings → Phones and other devices**. The first app paired may go out at once; every other one waits for one tap from you.
 
 Away from home the app connects with HTTPS and trusts exactly the certificate it saw at home. No certificate authority is involved and nothing on the internet is asked. The same list shows each app, where it was last seen from, and what it watched; unpairing one cuts it off at once.

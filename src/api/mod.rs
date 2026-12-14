@@ -458,6 +458,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/sessions", get(auth::sessions))
         .route("/auth/sessions/{id}", delete(auth::session_revoke))
         .route("/access", get(auth::access_get).put(auth::access_put))
+        .route("/access/outside/lookup", post(auth::outside_lookup))
         .route("/devices", get(devices::list).post(devices::pair))
         .route("/devices/self", get(devices::this_one))
         .route("/devices/{id}", put(devices::update).delete(devices::remove))

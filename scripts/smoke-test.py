@@ -1346,7 +1346,7 @@ def main():
         check("a film added later is fetched after the scan that finds it", (new_detail.get("tmdb_id"), new_detail.get("overview")) == (150540, "Эмоции Райли."), str(new_detail)[:200])
         sets = {c["name"]: c["count"] for c in call("GET", "/collections", headers=home)["collections"]}
         check("the set TMDB keeps a film in is a collection once there are two films of it, under its plain name",
-              sets.get("Головоломка") == 2 and [c["name"] for c in new_detail.get("collections", [])] == ["Головоломка"]
+              sets.get("Головоломка") == 2 and [c["name"] for c in new_detail.get("collections", []) if c.get("kind") == "series"] == ["Головоломка"]
               and not any("Коллекция" in name or name.endswith("Collection") and name != "The Matrix Collection" for name in sets), str(sets))
         # Another language is chosen: what was fetched is fetched again in it, except where a language was chosen by hand.
         fetch_done()
@@ -1749,24 +1749,31 @@ def main():
               and cards["Kelsey Mann"].get("poster", "").endswith("/art/image") and not cards["Studio"].get("poster"),
               str(r) + str({k: who.get(k) for k in ("name", "kind", "overview", "facts")}) + str(page.get("photos")) + str(cards.get("Studio")))
 
-        print("The home's address, looked up on the internet only when allowed (second server)")
+        print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})
         before = reach()
-        check("as installed the home's address is not looked up on the internet",
-              call("GET", "/settings", headers=home).get("outside.lookup") is False and before.get("router", {}).get("lookup") is False
-              and before["router"].get("source") is None and not any(p.startswith("/ip") for p in StandIn.seen), str(before.get("router")))
-        call("PUT", "/settings", {"outside.lookup": True}, headers=home)
-        after = {}
-        for _ in range(100):
-            after = reach()
-            if after.get("router", {}).get("source") == "internet":
-                break
-            time.sleep(0.2)
+        check("as installed the router is left alone and nothing is looked up on the internet",
+              call("GET", "/settings", headers=home).get("outside.router") == "off" and before.get("router", {}).get("choice") == "off"
+              and before["router"].get("error") is None and not any(p.startswith("/ip") for p in StandIn.seen), str(before.get("router")))
+        outsider = call("POST", "/access/outside/lookup")
+        found = call("POST", "/access/outside/lookup", headers=home)
         asked_ip = [p for p in StandIn.seen if p.startswith("/ip")]
-        check("allowed, it is looked up when the router does not say, the next service asked when one fails, and apps are told it",
-              (after.get("router", {}).get("public"), after["router"].get("source")) == ("203.0.113.7", "internet") and "203.0.113.7" in after.get("addresses", [])
-              and asked_ip[:2] == ["/ip-gone", "/ip"], str(after.get("router")) + str(asked_ip))
-        call("PUT", "/settings", {"outside.lookup": False}, headers=home)
+        call("PUT", "/settings", {"outside.address": found.get("address", "")}, headers=home)
+        after = reach()
+        check("Look up asks the internet once, the next service when one fails, and what it finds is given to apps once saved",
+              outsider.get("http_error") in (401, 403) and found.get("address") == "203.0.113.7" and asked_ip == ["/ip-gone", "/ip"]
+              and after.get("addresses", [])[:1] == ["203.0.113.7"] and not any(p.startswith("/ip") for p in StandIn.seen[len(StandIn.seen) - 5:] if p not in asked_ip),
+              str(outsider)[:120] + str(found) + str(asked_ip) + str(after.get("addresses")))
+        call("PUT", "/settings", {"outside.router": "ask"}, headers=home)
+        asking = {}
+        for _ in range(60):
+            asking = reach().get("router", {})
+            if asking.get("error") or asking.get("public"):
+                break
+            time.sleep(0.25)
+        check("asked for, the router is asked, and says why when it does not answer", asking.get("choice") == "ask" and (asking.get("error") or asking.get("public")),
+              str(asking))
+        call("PUT", "/settings", {"outside.router": "off", "outside.address": ""}, headers=home)
 
         print("Deleting a title from disk (second server)")
         doomed = os.path.join(tmp, "doomed")
