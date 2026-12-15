@@ -9,7 +9,7 @@ Errors are `{"error": "message"}` with a 4xx/5xx status. Image and stream URLs i
 `GET /api/v1/ping` answers quickly and identifies a Kinoteka server:
 
 ```json
-{"product": "kinoteka", "name": "Living room", "version": "0.3.0", "id": "08a7b150aacf7a55", "api": 1}
+{"product": "kinoteka", "name": "Living room", "version": "0.4.0", "id": "08a7b150aacf7a55", "api": 1}
 ```
 
 A client that still has to sign in gets only `{"product": "kinoteka", "api": 1, "sign_in_required": true}`.
@@ -20,7 +20,7 @@ An app that cannot browse mDNS (a Roku) asks instead: it broadcasts the nine byt
 
 ```json
 {"product": "kinoteka", "name": "Living room", "id": "08a7b150aacf7a55", "address": "http://192.168.2.10:8321/",
- "code": "xu", "api": "/api/v1", "version": "0.3.0"}
+ "code": "xu", "api": "/api/v1", "version": "0.4.0"}
 ```
 
 Both stay inside one network: an app on another one types the code, or the address.

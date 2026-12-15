@@ -43,7 +43,7 @@ One JSON object on standard input:
     "library": {"id": 1, "name": "Movies", "kind": "movies"},
     "position": 0, "duration": 8160.0
   },
-  "server": {"name": "Kinoteka", "version": "0.3.0", "url": "http://127.0.0.1:8321"}
+  "server": {"name": "Kinoteka", "version": "0.4.0", "url": "http://127.0.0.1:8321"}
 }
 ```
 

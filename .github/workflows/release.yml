@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching Cargo.toml), or make a release with that tag
+# Push a tag like v0.2.0 or 0.2.0 (matching Cargo.toml), or make a release with that tag
 # on GitHub, to build static Linux binaries and attach them to the release.
 #
 # With a release key, the archives are signed update bundles that a server
@@ -17,7 +17,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "[0-9]*.[0-9]*.[0-9]*"]
 
 permissions:
   contents: write
@@ -33,7 +33,7 @@ jobs:
       - name: Check that the tag matches Cargo.toml
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($version)"; exit 1; }
+          case "$GITHUB_REF_NAME" in "v$version" | "$version") ;; *) echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($version)"; exit 1 ;; esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Is there a release key?
         id: key

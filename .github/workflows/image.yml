@@ -5,7 +5,7 @@
 # own ffmpeg), and installed with scripts/install.sh on real Docker Compose.
 # On main and on release tags the tested image is then published to GitHub's
 # registry as ghcr.io/<owner>/kinoteka: "latest" follows main, and a release
-# tag v1.2.3 also gets 1.2.3 and 1.2.
+# tag v1.2.3 (or 1.2.3) also gets 1.2.3 and 1.2.
 #
 # Optional secret KINOTEKA_TMDB_KEY, as in the release workflow: a TMDB key
 # that is built into the published image.
@@ -14,7 +14,7 @@ name: Container image
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "[0-9]*.[0-9]*.[0-9]*"]
   pull_request:
 
 permissions:
