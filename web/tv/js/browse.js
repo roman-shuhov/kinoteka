@@ -9,8 +9,9 @@
     { key: 'year', label: 'By year', order: 'desc' },
     { key: 'rating', label: 'By rating', order: 'desc' }
   ];
-  var KINDS = ['series', 'studio', 'director', 'actor', 'custom'];
-  var KIND_NAMES = { series: 'Series of films', studio: 'Studios', director: 'Directors', actor: 'Actors', custom: 'Yours' };
+  // 'shows' is no kind of collection: the TV shows stand among the collections as a group of their own.
+  var KINDS = ['series', 'shows', 'studio', 'director', 'actor', 'custom'];
+  var KIND_NAMES = { series: 'Series of films', shows: 'Shows', studio: 'Studios', director: 'Directors', actor: 'Actors', custom: 'Yours' };
   var PAGE = 120;
 
   KT.browsePage = function () {
@@ -53,8 +54,12 @@
       return { key: def.key, order: s.order || def.order, label: def.label };
     }
 
+    // The Shows tab is there once the library has a show, and not before.
+    var anyShows = KT.store.get('shows', false);
+
     function paintBar() {
       for (var id in tabs) if (tabs.hasOwnProperty(id)) KT.toggle(tabs[id], 'now', id === mode);
+      KT.toggle(tabs.shows, 'off', !anyShows);
       var titles = mode !== 'collections';
       KT.toggle(sortBtn, 'off', !titles);
       KT.toggle(lucky, 'off', !titles);
@@ -139,21 +144,28 @@
     function showCollections(keepFocus) {
       var mine = ++generation;
       KT.busy(true);
-      KT.api('GET', 'collections').then(function (answer) {
+      // A show is a collection too, of its episodes. Without the shows the collections are still worth showing.
+      var shows = [];
+      KT.api('GET', 'items?kind=show&sort=title&order=asc&limit=500').then(function (answer) {
+        shows = answer.items || [];
+      }, function () { /* the collections come without them */ }).then(function () {
+        return KT.api('GET', 'collections');
+      }).then(function (answer) {
         KT.busy(false);
         if (mine !== generation) return;
         F.slide(p.inner, 0, 0);
         var list = answer.collections || [];
-        if (!list.length) {
+        if (!list.length && !shows.length) {
           KT.put(p.inner, h('p', { 'class': 'empty' }, t('No collections yet. A series of films becomes one once the server has two of its films.')));
           if (!keepFocus) F.set(tabs[mode]);
           return;
         }
         KT.clear(p.inner);
         KT.each(KINDS, function (kind) {
-          var mineOf = KT.filter(list, function (c) { return c.kind === kind; });
+          var mineOf = kind === 'shows' ? shows : KT.filter(list, function (c) { return c.kind === kind; });
           if (!mineOf.length) return;
           var tiles = h('div', { 'class': 'grid' }, KT.map(mineOf, function (c) {
+            if (kind === 'shows') return KT.tile(c, function () { KT.nav.open(KT.detailPage(c.id)); });
             return KT.collectionTile(c, function () { KT.nav.open(KT.collectionPage(c.id)); });
           }));
           var head = h('div', { 'class': 'fold f' + (p.inner.firstChild ? '' : ' lead') }, h('i', {}), h('b', {}, t(KIND_NAMES[kind])), h('span', {}, String(mineOf.length)));
@@ -202,6 +214,18 @@
       });
     }
 
+    /** Asks whether the library has a show by now. What was so last time stands until the answer comes. */
+    function lookForShows() {
+      KT.api('GET', 'items?kind=show&limit=1').then(function (answer) {
+        var any = (answer.total || 0) > 0;
+        if (any === anyShows) return;
+        anyShows = any;
+        KT.store.set('shows', any);
+        // The tab that was open is gone with the last show: the films take its place.
+        if (!any && mode === 'shows') show('movies'); else paintBar();
+      }, function () { /* the tiles say what is wrong */ });
+    }
+
     function loadResume() {
       KT.api('GET', 'home').then(function (home) {
         // The last three titles someone sat down to: twenty minutes in, or more.
@@ -242,11 +266,13 @@
         paintBar();
         show(mode);
         loadResume();
+        lookForShows();
         // Once more when the app's own letters have arrived: they are wider than the television's.
         setTimeout(fitBar, 1500);
       },
       again: function () {
         loadResume();
+        lookForShows();
       },
       onBack: function () {
         // Back climbs to the bar first; from the bar it asks about leaving.

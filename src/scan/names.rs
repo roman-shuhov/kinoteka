@@ -99,10 +99,19 @@ fn despace(s: &str) -> String {
     let dots = s.matches('.').count();
     let spaces = s.matches(' ').count();
     if dots > spaces {
-        s.replace('.', " ")
-    } else {
-        s
+        return s.replace('.', " ");
     }
+    if dots < 2 {
+        return s;
+    }
+    // A name with spaces may still hold words joined by dots: "Chip.n.Dale 1989 720p". Initials stay as they are
+    // ("S.W.A.T. 2017", "L.A. Confidential"), and so does anything with a number in it ("AAC2.0", "5.1").
+    let joined = |word: &str| {
+        word.trim_matches('.').matches('.').count() >= 2
+            && word.split('.').any(|part| part.chars().count() > 1)
+            && !word.chars().any(|c| c.is_ascii_digit())
+    };
+    s.split(' ').map(|word| if joined(word) { word.replace('.', " ") } else { word.to_string() }).collect::<Vec<_>>().join(" ")
 }
 
 fn tidy(s: &str) -> String {
@@ -366,6 +375,49 @@ pub fn parse_movie_name(raw: &str) -> ParsedName {
     out
 }
 
+// The years a show ran: "(1992-1994)", "1993–1998", "(2019-)", "(2019 - н.в.)".
+static YEAR_SPAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\(?\b((?:19|20)\d{2})\s*[-–—]\s*(?:(?:19|20)\d{2}\b|н\.?\s?в\.?|present\b|now\b|\.\.\.|…)\s*\)?|\(\s*((?:19|20)\d{2})\s*[-–—]\s*\)",
+    )
+    .unwrap()
+});
+// A season named in a show's folder: "S01", "S01-S03", "Season 2", "Сезон 1-3", "3 сезон", "2-й сезон". Not "S01E02".
+static SEASON_MARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[ ._(\[-])((?:s\d{1,2}(?:[ ._]*-[ ._]*s?\d{1,2})?|seasons?[ ._]*\d{1,2}(?:[ ._]*-[ ._]*\d{1,2})?|сезон[ыа]?[ ._]*\d{1,2}(?:[ ._]*-[ ._]*\d{1,2})?|\d{1,2}(?:-?(?:ый|ой|ий|й))?[ ._]*сезон[а]?))(?:$|[ ._)\],-])",
+    )
+    .unwrap()
+});
+// What a folder of several seasons adds after them: "S01-S09 Complete", "Сезон 1-3. Все серии".
+static WHOLE_SHOW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:the[ ._]+)?complete(?:[ ._]+(?:series|collection))?\b|\bвсе[ ._]+(?:сезоны|серии)\b|\bполностью\b").unwrap()
+});
+
+/// The name of a show's folder. It is read like a film's, but for two things a show's folder has and a film's has
+/// not: the years the show ran, of which the first is its year (`Little Mermaid (1992-1994)`), and a season, which
+/// is no part of the name (`Darkwing.Duck.S01.WEB-DL…` is "Darkwing Duck").
+pub fn parse_show_name(raw: &str) -> ParsedName {
+    let s =
+        YEAR_SPAN.replace_all(raw, |c: &regex::Captures| format!("({})", c.get(1).or(c.get(2)).map_or("", |m| m.as_str()))).into_owned();
+    if let Some(mark) = SEASON_MARK.captures(&s).and_then(|c| c.get(1)) {
+        let (mut name, rest) = (&s[..mark.start()], WHOLE_SHOW.replace_all(&s[mark.end()..], " "));
+        let mut rest: &str = &rest;
+        // A season in brackets leaves none behind: "Шоу (2-й сезон) 2021".
+        if let (Some(open), Some(close)) = (name.trim_end().chars().last(), rest.trim_start().chars().next()) {
+            if matches!((open, close), ('(', ')') | ('[', ']')) {
+                name = &name.trim_end()[..name.trim_end().len() - 1];
+                rest = &rest.trim_start()[1..];
+            }
+        }
+        // The name stands before the season; a year or the release's tags may follow it.
+        if !tidy(&despace(name)).is_empty() {
+            return parse_movie_name(&format!("{name} {rest}"));
+        }
+    }
+    parse_movie_name(&s)
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParsedEpisode {
     pub show: Option<String>,
@@ -475,6 +527,12 @@ pub fn parse_episode(stem: &str, loose: bool) -> Option<ParsedEpisode> {
         if let Some(c) = re.captures(stem) {
             let m = c.get(1).unwrap();
             let episode: i32 = m.as_str().parse().ok()?;
+            // A number that reads as a year is an episode's only where a word says so ("Episode 2008"): a short film
+            // named "Pixar - Presto - 2008" or "16.Pixar.BURN-E.2008" ends in its year.
+            let word = stem[c.get(0).unwrap().start()..m.start()].chars().filter(|ch| ch.is_alphabetic()).count();
+            if word < 2 && m.as_str().len() == 4 && (1900..=2099).contains(&episode) {
+                continue;
+            }
             let title = if has_title { episode_title(&stem[m.end()..]) } else { None };
             return Some(ParsedEpisode { show: None, show_year: None, season: None, episode, episode_end: None, title });
         }
@@ -988,6 +1046,66 @@ mod tests {
     fn ep(stem: &str) -> (Option<String>, Option<i32>, i32, Option<i32>, Option<String>) {
         let p = parse_episode(stem, true).unwrap_or_else(|| panic!("no match for {stem}"));
         (p.show, p.season, p.episode, p.episode_end, p.title)
+    }
+
+    /// The season, the number and the title read from a name that says no show.
+    fn ep_loose(stem: &str) -> (Option<i32>, i32, Option<String>) {
+        let p = parse_episode(stem, true).unwrap_or_else(|| panic!("no match for {stem}"));
+        (p.season, p.episode, p.title)
+    }
+
+    #[test]
+    fn a_shows_folder_is_named_without_its_season_and_by_its_first_year() {
+        let show = |raw: &str| {
+            let p = parse_show_name(raw);
+            (p.title, p.year)
+        };
+        // Folders as they are on a real disk.
+        assert_eq!(show("Chip.n.Dale 1989 720p"), ("Chip n Dale".into(), Some(1989)));
+        assert_eq!(show("Darkwing.Duck.S01.WEB-DL.AAC2.0.H.264-CasStudio"), ("Darkwing Duck".into(), None));
+        assert_eq!(show("DuckTales.WEB-DL.AAC2.0.H.264-CasStudio"), ("DuckTales".into(), None));
+        assert_eq!(show("Little Mermaid (1992-1994)"), ("Little Mermaid".into(), Some(1992)));
+        assert_eq!(show("My Little Pony Make Your Mark 1080p"), ("My Little Pony Make Your Mark".into(), None));
+        assert_eq!(show("Смешарики. Новый сезон.2020. WEB-DL 1080p"), ("Смешарики. Новый сезон".into(), Some(2020)));
+        assert_eq!(show("Pokemon"), ("Pokemon".into(), None));
+        // The years a show ran, however they are written.
+        assert_eq!(show("Babylon 5 (1993–1998)"), ("Babylon 5".into(), Some(1993)));
+        assert_eq!(show("Доктор Хаус 2004-2012 BDRip"), ("Доктор Хаус".into(), Some(2004)));
+        assert_eq!(show("Severance (2022-)"), ("Severance".into(), Some(2022)));
+        assert_eq!(show("Кухня (2012 - н.в.)"), ("Кухня".into(), Some(2012)));
+        // A season, or several, in whichever words.
+        assert_eq!(show("Show Season 2 (2019) 1080p"), ("Show".into(), Some(2019)));
+        assert_eq!(show("The Office S01-S09 Complete 720p"), ("The Office".into(), None));
+        assert_eq!(show("Mr. Robot S02"), ("Mr. Robot".into(), None));
+        assert_eq!(show("Шоу 3 сезон"), ("Шоу".into(), None));
+        assert_eq!(show("Шоу. Сезон 1-3. Все серии WEB-DL"), ("Шоу".into(), None));
+        assert_eq!(show("Шоу (2-й сезон) 2021"), ("Шоу".into(), Some(2021)));
+        // What only looks like one stays: an episode's number, a word, a name that is nothing but a season.
+        assert_eq!(show("Show.S01E02.720p").0, "Show S01E02");
+        assert_eq!(show("Новый сезон"), ("Новый сезон".into(), None));
+        assert_eq!(show("Season 1").0, "Season 1");
+        // Words joined by dots in a name that has spaces as well; initials are left alone.
+        assert_eq!(parse_movie_name("Dr.Seuss.The.Lorax 2012 BDRip 1080p").title, "Dr Seuss The Lorax");
+        assert_eq!(parse_movie_name("L.A. Confidential (1997)").title, "L.A. Confidential");
+        assert_eq!(parse_movie_name("Mr. Robot and Mrs. Smith (2005)").title, "Mr. Robot and Mrs. Smith");
+    }
+
+    #[test]
+    fn a_year_at_the_end_of_a_name_is_no_episode_number() {
+        // A folder of short films, each ending in its year.
+        assert_eq!(parse_episode("Pixar - Presto - 2008", true), None);
+        assert_eq!(ep_loose("18. Pixar - Presto - 2008"), (None, 18, Some("Pixar - Presto - 2008".into())));
+        // "-E.2008" is no "E2008" either.
+        assert_eq!(ep_loose("16.Pixar.BURN-E.2008"), (None, 16, Some("Pixar BURN-E 2008".into())));
+        assert_eq!(
+            ep_loose("01.Pixar.The.Adventures.of.Andre.and.Wally.B.1984"),
+            (None, 1, Some("Pixar The Adventures of Andre and Wally B 1984".into()))
+        );
+        // A long-running show's numbers are not years.
+        assert_eq!(ep_loose("One Piece - 1054 - Title"), (None, 1054, Some("Title".into())));
+        assert_eq!(ep_loose("Show - 12 - Title"), (None, 12, Some("Title".into())));
+        // Said in words, a number is an episode whatever it looks like.
+        assert_eq!(ep_loose("Episode 2008"), (None, 2008, None));
     }
 
     #[test]

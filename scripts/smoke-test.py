@@ -502,10 +502,30 @@ def main():
               and fresh["address"] == f"http://127.0.0.1:{port}" and fresh["runs_as"], str(fresh)[:400])
         r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [os.path.join(tmp, "no-such-folder")]})
         check("a folder that is not there is refused with the reason", r.get("http_error") == 400 and "does not exist" in r["body"], str(r)[:200])
+        check("TV shows the server comes upon are added by themselves, unless someone turns that off", get("/settings").get("libraries.find_shows") is True)
 
         print("Libraries and scanning")
-        for name, kind in [("Movies", "movies"), ("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")]:
-            call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(media, kind)]})
+        # The films first, and nothing else: the shows that lie in the folder beside them become a library by
+        # themselves once the films are scanned. Then the rest by hand, the shows among them, as the setup wizard
+        # adds them a moment later: the library the server has just made is the one meant.
+        call("POST", "/libraries", {"name": "Movies", "kind": "movies", "paths": [os.path.join(media, "movies")]})
+        for _ in range(300):
+            libs = get("/libraries")["libraries"]
+            if len(libs) == 2 and all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
+                break
+            time.sleep(0.2)
+        found = [l for l in libs if l["kind"] == "shows"]
+        check("shows in a folder beside the films become a library by themselves",
+              [(l["name"], l["paths"], l["item_count"]) for l in found] == [("TV shows", [os.path.realpath(os.path.join(media, "shows"))], 2)]
+              and len(libs) == 2, str([(l["name"], l["kind"], l["paths"]) for l in libs]))
+        by_hand = {}
+        for name, kind in [("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")]:
+            by_hand[name] = call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(media, kind)]})
+        libs = get("/libraries")["libraries"]
+        check("added by hand a moment later, they are that library under the name given, not a second one",
+              by_hand["Shows"].get("id") == (found[0]["id"] if found else None)
+              and [(l["name"], l["kind"]) for l in libs] == [("Movies", "movies"), ("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")],
+              str(by_hand) + str([(l["id"], l["name"]) for l in libs]))
         for _ in range(600):
             libs = get("/libraries")["libraries"]
             if all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
@@ -567,8 +587,28 @@ def main():
         print("Images and streaming")
         st, hd, body = call("GET", f"{matrix['images']['poster'].removeprefix('/api/v1')}?w=320", raw=True)
         check("artwork is resized", st == 200 and body[:2] == b"\xff\xd8" and len(body) < 200_000)
-        st, hd, body = call("GET", f"/items/{movies['Солярис']['id']}/thumb?w=480", raw=True)
-        check("a video frame stands in for missing artwork", st == 200 and body[:2] == b"\xff\xd8")
+        # Nothing is cut out of a film or an episode to stand for it: one without artwork has no picture, and says so,
+        # so that a page writes its name on an empty card. Cutting one took a second or two a title, and a page of them
+        # held up every page asked for after it.
+        solaris, episode = movies["Солярис"], s1["children_items"][0]
+        st, hd, body = call("GET", f"/items/{solaris['id']}/thumb?w=480", raw=True)
+        check("a film without artwork has no picture, and says so", st == 404 and solaris["images"] == {"poster": None, "backdrop": None, "thumb": None, "logo": None},
+              f"{st} {solaris['images']}")
+        st, hd, body = call("GET", f"/items/{episode['id']}/thumb?w=480", raw=True)
+        check("…nor has an episode: it is not shown by its show's pictures either, only its poster is its show's",
+              st == 404 and episode["images"]["thumb"] is None and episode["images"]["poster"] == bb["images"]["poster"], f"{st} {episode['images']}")
+        st, hd, body = call("GET", f"{matrix['images']['thumb'] or '/none'}?w=480".removeprefix("/api/v1"), raw=True)
+        check("a film's wide picture is its background", matrix["images"]["thumb"] == f"/api/v1/items/{matrix['id']}/thumb"
+              and st == 200 and body[:2] == b"\xff\xd8", f"{st} {matrix['images']}")
+        st, hd, body = call("GET", f"/items/{shows['Breaking Bad']['id']}/thumb?w=480", raw=True)
+        bare = call("GET", f"/items/{shows['The Expanse']['id']}/thumb?w=480", raw=True)
+        check("a show is shown by its own artwork, and one without any by nothing", st == 200 and shows["Breaking Bad"]["images"]["thumb"]
+              and bare[0] == 404 and shows["The Expanse"]["images"]["thumb"] is None, f"{st} {bare[0]} {shows['The Expanse']['images']}")
+        st, hd, body = call("GET", f"/files/{matrix['extras'][0]['id']}/frame?w=480", raw=True)
+        check("an extra has no picture cut for it either", st == 404 and all("thumb" not in e for e in matrix["extras"]), f"{st} {list(matrix['extras'][0])}")
+        st, hd, body = call("GET", f"/items/{clip['id']}/thumb?w=320", raw=True)
+        check("a home video, which has nothing but itself to show, is shown by a frame of itself",
+              st == 200 and body[:2] == b"\xff\xd8" and clip["images"]["thumb"] and clip["images"]["backdrop"], f"{st} {clip['images']}")
         st, hd, body = call("GET", f"/items/{photos[0]['id']}/thumb?w=320", raw=True)
         check("photo thumbnails", st == 200 and len(body) > 500)
         bunny = get(f"/items/{movies['Big Buck Bunny']['id']}")["files"][0]
@@ -745,6 +785,34 @@ def main():
         check("offline mode has no live television: nothing is fetched for it",
               tv_off.get("enabled") is False and tv_off.get("watchable") is False and tv_off.get("channels") == 0
               and r.get("http_error") == 403 and "offline" in r.get("body", ""), str(tv_off)[:160] + str(r)[:160])
+
+        print("What the server has been doing")
+        ops = get("/ops")
+        kinds = {k["kind"]: k for k in ops["kinds"]}
+        check("every answer is counted by what was asked for, with its bytes and how long it was waited for",
+              ops["hour"]["requests"] == ops["total"]["requests"] > 100 and ops["hour"]["sent"] == ops["total"]["sent"] > 500_000
+              and kinds["data"]["requests"] > 50 and kinds["pictures"]["requests"] >= 3 and kinds["pictures"]["sent"] > 1000
+              and kinds["media"]["requests"] >= 5 and kinds["media"]["sent"] > 100_000
+              and sum(k["requests"] for k in ops["kinds"]) == ops["hour"]["requests"]
+              and ops["hour"]["usual_ms"] is not None and ops["hour"]["long_ms"] >= ops["hour"]["usual_ms"]
+              and ops["minutes"][-1]["ago"] == 0 and sum(m["requests"] for m in ops["minutes"]) == ops["hour"]["requests"]
+              and sum(m["sent"] for m in ops["minutes"]) == ops["hour"]["sent"], str(ops["hour"]) + str({k: (v["requests"], v["sent"]) for k, v in kinds.items()}))
+        call("GET", "/ping", headers={"Host": "attacker.example.com"}, raw=True)
+        call("GET", "/no-such-thing")
+        later = get("/ops")
+        check("what was turned away is counted, and looking at the count is not",
+              later["total"]["requests"] == ops["total"]["requests"] + 2 and get("/ops")["total"]["requests"] == later["total"]["requests"],
+              f'{ops["total"]["requests"]} then {later["total"]["requests"]}')
+        check("what failed is counted apart: a refusal is the asker's doing, not the server's", later["total"]["failed"] == 0, str(later["total"]))
+        held = [h for d in ops["disks"] for h in d["holds"]]
+        check("the disks the data and the libraries are on are told once each, with the room on them",
+              sorted(held) == ["Home videos", "Movies", "Photos", "Shows", "data"] and len(ops["disks"]) <= 2
+              and all(d["total"] >= d["free"] > 0 for d in ops["disks"])
+              and [k["what"] for k in ops["kept"]] == ["database", "artwork", "cache", "conversions"] and ops["kept"][0]["bytes"] > 10_000
+              and ops["kept"][2]["bytes"] > 0, str(ops["disks"]) + str(ops["kept"]))
+        check("…and what the machine is busy with right now",
+              ops["now"]["cores"] >= 1 and ops["now"]["scanning"] == 0 and isinstance(ops["now"]["playing"], int) and isinstance(ops["now"]["converting"], int)
+              and ops["uptime"] >= 1 and ops["version"] and ops["started_at"] > 1_700_000_000, str(ops["now"]))
 
         print("A folder that goes away (a disk unplugged, a network share offline)")
 
@@ -1484,6 +1552,9 @@ def main():
         check("a trusted proxy's X-Forwarded-For decides, and cannot be forged by the client",
               zones == ["home", "refused", "refused", "home", "refused"], str(zones))
         call("PUT", "/settings", {"tmdb.api_key": "sekret-key-123"}, headers=home)
+        # This server has the films alone for the checks that follow. The shows that lie beside them would become a
+        # library by themselves: that is switched off until it is what is being checked.
+        call("PUT", "/settings", {"libraries.find_shows": False}, headers=home)
         call("POST", "/libraries", {"name": "Movies", "kind": "movies", "paths": [os.path.join(media, "movies")]}, headers=home)
         for _ in range(600):
             libs = call("GET", "/libraries", headers=home)["libraries"]
@@ -1781,8 +1852,8 @@ def main():
         check("a search lists the films themselves", filtered["grouped"] is False and filtered["total"] == 4, str(filtered["total"]))
         part2 = [i for i in every["items"] if i["title"].endswith("Часть 2")][0]
         still = call("GET", f"/items/{part2['id']}/thumb?w=320", headers=home, raw=True)
-        check("a film without a poster has a still to show, and says which languages it can be heard in",
-              part2["images"]["poster"] is None and part2["images"]["thumb"] and still[0] == 200 and still[1].get("Content-Type") == "image/jpeg"
+        check("a film without a poster has no picture to show, and says which languages it can be heard in",
+              part2["images"]["poster"] is None and part2["images"]["thumb"] is None and still[0] == 404
               and part2["languages"] == ["ru", "en"], str(part2["images"]) + str(part2["languages"]) + str(still[0]))
         StandIn.asked.clear()
         r = call("GET", f"/items/{part2['id']}/fetch/search", headers=home)
@@ -2462,8 +2533,76 @@ def main():
         for name in ("Doomed films", "Doomed shows"):
             call("DELETE", f"/libraries/{libs[name]['id']}", headers=home)
 
-        print("The frame that stands for a film without a poster (second server)")
-        # A film that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
+        print("TV shows the server comes upon (second server)")
+        # Films in a folder with two shows among them, one in a season's folder and one lying loose; beside it a folder
+        # of shows nobody told the server about, whose name is misspelt and says nothing; more films; and a NAS's bin.
+        # This server has a library of shows already: what is found joins it, as more of its folders.
+        upon = os.path.join(tmp, "upon")
+        for rel in ["Films/Heat (1995)/Heat (1995).mkv", "Films/Alien (1979).mkv",
+                    "Films/Lost/Season 01/Lost S01E01.mkv", "Films/Lost/Season 01/Lost S01E02.mkv",
+                    "Films/The.Wire.S01E01.mkv", "Films/The.Wire.S01E02.mkv",
+                    "TW Shows/Fargo/Fargo.S01E01.mkv", "TW Shows/Fargo/Fargo.S01E02.mkv",
+                    "TW Shows/Old Show/01 - One.mkv", "TW Shows/Old Show/02 - Two.mkv", "TW Shows/Old Show/03 - Three.mkv",
+                    "More Films/Up (2009)/Up (2009).mkv", "#recycle/Gone/Gone.S01E01.mkv", "#recycle/Gone/Gone.S01E02.mkv"]:
+            os.makedirs(os.path.dirname(os.path.join(upon, rel)), exist_ok=True)
+            shutil.copyfile(clip, os.path.join(upon, rel))
+        before = scans_done()
+        shows_lib, shows_before = before["Сериалы"]["id"], before["Сериалы"]["paths"]
+
+        def upon_shows(want):
+            """Which of these folders the library of shows has, once it has just `want` of them and every scan has ended."""
+            for _ in range(300):
+                libs = call("GET", "/libraries", headers=home)["libraries"]
+                mine = [os.path.relpath(p, upon) for l in libs if l["id"] == shows_lib for p in l["paths"] if p.startswith(upon)]
+                if sorted(mine) == sorted(want) and all(l["scanned_at"] and not (l["scan"] or {}).get("running") and not (l["scan"] or {}).get("queued") for l in libs):
+                    break
+                time.sleep(0.2)
+            return sorted(mine), {l["id"]: l for l in libs}
+
+        def titles_in(kind, lib):
+            return sorted(i["title"] for i in call("GET", f"/items?kind={kind}&library={lib}&limit=200", headers=home)["items"])
+
+        upon_films = call("POST", "/libraries", {"name": "Upon films", "kind": "movies", "paths": [os.path.join(upon, "Films")]}, headers=home)["id"]
+        time.sleep(1)
+        mine, libs = upon_shows([])
+        check("switched off, nothing is added, and a show among the films is taken for films",
+              mine == [] and len(libs) == len(before) + 1 and len(titles_in("movie", upon_films)) == 6, str(mine) + str(titles_in("movie", upon_films)))
+        shows_then = titles_in("show", shows_lib)
+        call("PUT", "/settings", {"libraries.find_shows": True}, headers=home)
+        call("POST", f"/libraries/{upon_films}/scan", headers=home)
+        mine, libs = upon_shows(["Films", "TW Shows"])
+        time.sleep(1)
+        mine, libs = upon_shows(["Films", "TW Shows"])
+        joined = [p for p in libs[shows_lib]["paths"] if p not in shows_before]
+        check("shows among the films, and a folder of shows beside a library, join the library of shows there is",
+              mine == ["Films", "TW Shows"] and len(libs) == len(before) + 1 and libs[shows_lib]["name"] == "Сериалы"
+              and libs[shows_lib]["paths"][:len(shows_before)] == shows_before, str(libs[shows_lib]["paths"]))
+        check("…their shows are shows there, however they are numbered, and the films stay films",
+              sorted(set(titles_in("show", shows_lib)) - set(shows_then)) == ["Breaking Bad", "Fargo", "Lost", "Old Show", "The Expanse", "The Wire"]
+              and titles_in("movie", upon_films) == ["Alien", "Heat"], str(titles_in("show", shows_lib)) + str(titles_in("movie", upon_films)))
+        check("more films and a bin are no shows; the shows beside the first films are found on the way",
+              sorted(os.path.relpath(p, tmp) for p in joined) == sorted([os.path.join("media", "shows"), os.path.join("upon", "Films"), os.path.join("upon", "TW Shows")]),
+              str(joined))
+        # Taken out of the library again, a folder stays out: the next scan does not put it back.
+        call("PUT", f"/libraries/{shows_lib}", {"paths": [p for p in libs[shows_lib]["paths"] if not p.endswith("TW Shows")]}, headers=home)
+        call("POST", f"/libraries/{upon_films}/scan", headers=home)
+        time.sleep(1.5)
+        mine, libs = upon_shows(["Films"])
+        check("a folder of shows someone takes out of the library is not added again", mine == ["Films"] and "Fargo" not in titles_in("show", shows_lib), str(mine))
+        call("PUT", f"/libraries/{shows_lib}", {"paths": shows_before}, headers=home)
+        time.sleep(1.5)
+        mine, libs = upon_shows([])
+        time.sleep(1)
+        mine, libs = upon_shows([])
+        check("…nor the one among the films: they have their folder to themselves again",
+              mine == [] and libs[shows_lib]["paths"] == shows_before and len(titles_in("movie", upon_films)) == 6 and titles_in("show", shows_lib) == shows_then,
+              str(libs[shows_lib]["paths"]) + str(titles_in("movie", upon_films)))
+        call("PUT", "/settings", {"libraries.find_shows": False}, headers=home)
+        call("DELETE", f"/libraries/{upon_films}", headers=home)
+        scans_done()
+
+        print("The frame that stands for a home video (second server)")
+        # A video that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
         dark = os.path.join(tmp, "dark")
         os.makedirs(dark)
         subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=black:s=320x180:r=12:d=9", "-f", "lavfi", "-i", "color=c=0x1a1c1e:s=320x180:r=12:d=12",
@@ -2471,22 +2610,24 @@ def main():
                              "[1:v]noise=alls=6:allf=t[wall];[3:v]gblur=sigma=12,eq=brightness=-0.3[blur];[0:v][wall][2:v][blur]concat=n=4:v=1[v]",
                              "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-pix_fmt", "yuv420p",
                              os.path.join(dark, "Dark Start (2001).mkv")], check=True)
-        call("POST", "/libraries", {"name": "Dark", "kind": "movies", "paths": [dark]}, headers=home)
+        call("POST", "/libraries", {"name": "Dark", "kind": "homevideos", "paths": [dark]}, headers=home)
         dark_lib = scans_done()["Dark"]["id"]
-        film = call("GET", f"/items?kind=movie&library={dark_lib}", headers=home)["items"][0]
+        film = call("GET", f"/items?kind=video&library={dark_lib}", headers=home)["items"][0]
         st, hd, body = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
         # What the frame shows: how bright it is, and how much its neighbouring pixels differ.
         grey = subprocess.run(ff + ["-f", "image2pipe", "-i", "-", "-vf", "scale=96:54:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
                               input=body if st == 200 else b"", capture_output=True).stdout
         bright = sum(grey) / max(len(grey), 1)
         detail = sum(abs(grey[y * 96 + x] - grey[y * 96 + x + 1]) for y in range(54) for x in range(95)) / (54 * 95) if len(grey) == 96 * 54 else 0
-        check("the frame for a film is the best-looking of several moments, not black, a wall or a blur",
+        check("the frame for a home video is the best-looking of several moments, not black, a wall or a blur",
               st == 200 and body[:2] == b"\xff\xd8" and bright > 80 and detail > 4, f"{st} brightness {bright:.1f} detail {detail:.2f}")
         again = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
         check("…and is made once", again[0] == 200 and again[2] == body)
         call("DELETE", f"/libraries/{dark_lib}", headers=home)
         off = call("GET", "/fetch")
         check("the automatic fetch is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
+        off = call("GET", "/ops")
+        check("what the server has been doing is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
         stand_in.shutdown()
         stand_in.server_close()
         r = call("GET", f"/items/{mid}/fetch/search", headers=home)
@@ -2882,8 +3023,10 @@ def main():
         check("the account made in the wizard signs in as admin", r[0] == 200 and call("GET", "/auth/me", headers=admin3).get("can_manage") is True, str(r[0]))
         libs = call("GET", "/libraries", headers=admin3)["libraries"]
         switches = call("GET", "/access", headers=admin3)
+        # The shows that lie beside its films may have become a library of their own already, once its scan ended.
         check("…and it left a library and the chosen switches: watch freely at home, outside refused",
-              [(l["kind"], l["paths"]) for l in libs] == [("movies", [os.path.realpath(os.path.join(media, "movies"))])]
+              [(l["kind"], l["paths"]) for l in libs if l["kind"] != "shows"] == [("movies", [os.path.realpath(os.path.join(media, "movies"))])]
+              and [l["paths"] for l in libs if l["kind"] == "shows"] in ([], [[os.path.realpath(os.path.join(media, "shows"))]])
               and me["setup_needed"] is False and me["home_mode"] == "watch" and me["can_manage"] is False
               and (switches.get("home"), switches.get("outside")) == ("watch", "off"),
               str(me)[:300] + str(libs)[:200] + str(switches)[:200])

@@ -254,14 +254,79 @@ fn find_nfo(files: &[Entry], names: &[String]) -> Option<(PathBuf, i64)> {
 // ───────────────────────────── movies ─────────────────────────────
 
 pub fn walk_movies(root: &Path, out: &mut Vec<FoundItem>) {
-    visit_movie_dir(root, true, 0, out);
+    visit_movie_dir(root, true, false, 0, out);
 }
 
-fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundItem>) {
+/// The films of a folder that a library of shows has been given as well: what is a show's there, a show's folder
+/// or an episode lying loose, is left to that library.
+pub fn walk_movies_beside_shows(root: &Path, out: &mut Vec<FoundItem>) {
+    visit_movie_dir(root, true, true, 0, out);
+}
+
+/// Whether a folder holds one TV show: it has a season's folder with a video in it, or two or more videos of its
+/// own that are numbered as episodes of a season ("S01E02", "1x05", "2 сезон 5 серия"), and those are most of its
+/// videos. A film's folder is none: a film has no seasons, and one file numbered so beside the film is a part of it
+/// or an extra. Only names are looked at.
+pub fn is_show_dir(dir: &Path) -> bool {
+    let l = list_dir(dir);
+    let has_video = |sub: &Path| list_dir(sub).files.iter().any(Entry::is_video);
+    if l.dirs.iter().any(|(sub, name)| parse_season_dir(name).is_some_and(|n| n > 0) && has_video(sub)) {
+        return true;
+    }
+    let videos = l.files.iter().filter(|f| f.is_video()).count();
+    let episodes = l.files.iter().filter(|f| f.is_video() && parse_episode(&f.stem, false).is_some()).count();
+    episodes >= 2 && episodes * 2 > videos
+}
+
+/// Whether a video lying loose in a library's folder is an episode the shows walk takes: numbered as one, and named
+/// for its show ("The.Expanse.S01E02.mkv").
+fn is_loose_episode(f: &Entry) -> bool {
+    f.is_video() && parse_episode(&f.stem, false).is_some_and(|ep| ep.show.is_some())
+}
+
+/// What a folder inside a folder of media looks like, going by the names in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Looks {
+    /// One TV show, for certain: see [`is_show_dir`].
+    Show,
+    /// Videos numbered one after another: a show kept without seasons ("01 - Pilot.mkv"), or a series of films.
+    Numbered,
+    /// A film, or films.
+    Films,
+    /// No video in it.
+    Nothing,
+}
+
+pub fn looks_like(dir: &Path) -> Looks {
+    if is_show_dir(dir) {
+        return Looks::Show;
+    }
+    let l = list_dir(dir);
+    let videos: Vec<&Entry> = l.files.iter().filter(|f| f.is_video()).collect();
+    let numbered = videos.iter().filter(|f| parse_episode(&f.stem, true).is_some()).count();
+    if videos.len() >= 3 && numbered * 3 >= videos.len() * 2 {
+        Looks::Numbered
+    } else if !videos.is_empty() || l.dirs.iter().any(|(sub, _)| list_dir(sub).files.iter().any(Entry::is_video)) {
+        Looks::Films
+    } else {
+        Looks::Nothing
+    }
+}
+
+/// How many episodes lie loose in a folder, named for their shows.
+pub fn loose_episodes(dir: &Path) -> usize {
+    list_dir(dir).files.iter().filter(|f| is_loose_episode(f)).count()
+}
+
+fn visit_movie_dir(dir: &Path, is_root: bool, beside_shows: bool, depth: usize, out: &mut Vec<FoundItem>) {
     if depth > 12 {
         return;
     }
-    let l = list_dir(dir);
+    let mut l = list_dir(dir);
+    if is_root && beside_shows {
+        l.dirs.retain(|(sub, _)| !is_show_dir(sub));
+        l.files.retain(|f| !is_loose_episode(f));
+    }
     let mut mains: Vec<&Entry> = Vec::new();
     let mut tagged: Vec<(&Entry, String, &'static str)> = Vec::new();
     for f in l.files.iter().filter(|f| f.is_video()) {
@@ -279,7 +344,7 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         let mut films: Vec<usize> = Vec::new();
         for (sub, _) in &l.dirs {
             let before = out.len();
-            visit_movie_dir(sub, false, depth + 1, out);
+            visit_movie_dir(sub, false, false, depth + 1, out);
             if out.len() == before + 1 && out[before].kind == "movie" && out[before].key == path_str(sub) {
                 films.push(before);
             }
@@ -347,7 +412,7 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
             } else if is_subs_dir(sub_name) {
                 extra_subs.extend(list_dir(sub).files.into_iter().filter(|f| is_subtitle_ext(&f.ext)));
             } else {
-                visit_movie_dir(sub, false, depth + 1, out);
+                visit_movie_dir(sub, false, false, depth + 1, out);
             }
         }
 
@@ -419,7 +484,7 @@ fn visit_movie_dir(dir: &Path, is_root: bool, depth: usize, out: &mut Vec<FoundI
         for (sub, sub_name) in &l.dirs {
             let skip = extra_type_for_dir(sub_name).is_some() || music_type_for_dir(sub_name).is_some();
             if !skip && !is_sample_dir(sub_name) && !is_subs_dir(sub_name) {
-                visit_movie_dir(sub, false, depth + 1, out);
+                visit_movie_dir(sub, false, false, depth + 1, out);
             }
         }
     }
@@ -566,10 +631,23 @@ impl ShowBuilder {
 }
 
 pub fn walk_shows(root: &Path, out: &mut Vec<FoundItem>) {
+    visit_shows_dir(root, false, out);
+}
+
+/// The shows of a folder that a library of films has been given as well: only what is a show's there is taken, a
+/// show's folder or an episode lying loose. The films are that library's.
+pub fn walk_shows_beside_movies(root: &Path, out: &mut Vec<FoundItem>) {
+    visit_shows_dir(root, true, out);
+}
+
+fn visit_shows_dir(root: &Path, beside_movies: bool, out: &mut Vec<FoundItem>) {
     let l = list_dir(root);
     let mut shows: Vec<(String, ParsedName, ShowBuilder)> = Vec::new();
     for (dir, dir_name) in &l.dirs {
-        let name = parse_movie_name(dir_name);
+        if beside_movies && !is_show_dir(dir) {
+            continue;
+        }
+        let name = parse_show_name(dir_name);
         let mut b = ShowBuilder::new(path_str(dir));
         b.visit(dir, None, None, 0);
         shows.push((norm_title(&name.title), name, b));
@@ -705,6 +783,108 @@ mod tests {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, b"x").unwrap();
+    }
+
+    /// Every video a walk took, in whatever title, season or episode it stands.
+    fn videos_of(items: &[FoundItem]) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in items {
+            out.extend(i.files.iter().map(|f| path_str(&f.path)));
+            out.extend(videos_of(&i.children));
+        }
+        out
+    }
+
+    #[test]
+    fn films_and_shows_in_one_folder_are_each_taken_by_their_own_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        let all = [
+            "Heat (1995)/Heat (1995).mkv",
+            "Kill Bill/Kill Bill Vol. 1 (2003).mkv",
+            "Kill Bill/Kill Bill Vol. 2 (2004).mkv",
+            "Alien.1979.1080p.mkv",
+            // One file named like an episode beside a film makes no show of the folder: both stay with the films.
+            "Odd (2001)/Odd (2001).mkv",
+            "Odd (2001)/Odd.S01E01.mkv",
+            // Shows: with seasons' folders and plain numbers, with episodes named for the season, and loose.
+            "Breaking Bad/Season 01/01 - Pilot.mkv",
+            "Breaking Bad/Season 01/02 - Cat's in the Bag.mkv",
+            "The Wire/The.Wire.S01E01.mkv",
+            "The Wire/The.Wire.S01E02.mkv",
+            "The Wire/The.Wire.S01E03.mkv",
+            "The.Expanse.S01E01.Dulcinea.mkv",
+            "The.Expanse.S01E02.The.Big.Empty.mkv",
+        ];
+        for f in all {
+            touch(r, f);
+        }
+        assert!(is_show_dir(&r.join("Breaking Bad")) && is_show_dir(&r.join("The Wire")));
+        assert!(!is_show_dir(&r.join("Heat (1995)")) && !is_show_dir(&r.join("Kill Bill")) && !is_show_dir(&r.join("Odd (2001)")));
+        // A folder of specials alone, or a season's folder with nothing in it, makes no show.
+        touch(r, "Extras/Specials/Making of.mkv");
+        fs::create_dir_all(r.join("Empty/Season 1")).unwrap();
+        assert!(!is_show_dir(&r.join("Extras")) && !is_show_dir(&r.join("Empty")));
+        fs::remove_dir_all(r.join("Extras")).unwrap();
+        fs::remove_dir_all(r.join("Empty")).unwrap();
+
+        let (mut films, mut shows) = (Vec::new(), Vec::new());
+        walk_movies_beside_shows(r, &mut films);
+        walk_shows_beside_movies(r, &mut shows);
+        let mut film_titles: Vec<&str> = films.iter().map(|f| f.name.title.as_str()).collect();
+        film_titles.sort();
+        assert_eq!(film_titles, ["Alien", "Heat", "Kill Bill Vol. 1", "Kill Bill Vol. 2", "Odd", "Odd S01E01"]);
+        assert!(films.iter().all(|f| f.kind == "movie"));
+        let mut show_titles: Vec<&str> = shows.iter().map(|s| s.name.title.as_str()).collect();
+        show_titles.sort();
+        assert_eq!(show_titles, ["Breaking Bad", "The Expanse", "The Wire"]);
+        assert!(shows.iter().all(|s| s.kind == "show"));
+
+        // Between them they take every video, and none twice.
+        let mut taken = videos_of(&films);
+        taken.extend(videos_of(&shows));
+        taken.sort();
+        let mut there: Vec<String> = all.iter().map(|f| path_str(&r.join(f))).collect();
+        there.sort();
+        assert_eq!(taken, there);
+
+        // Alone in the folder, a library of films takes all of it, as it always did.
+        let mut films = Vec::new();
+        walk_movies(r, &mut films);
+        let mut taken = videos_of(&films);
+        taken.sort();
+        assert_eq!(taken, there);
+    }
+
+    #[test]
+    fn what_a_folder_of_media_looks_like() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for f in [
+            "Show/Season 2/a.mkv",
+            "Numbered/01 - Pilot.mkv",
+            "Numbered/02 - Second.mkv",
+            "Numbered/03 - Third.mkv",
+            "Film (2000)/Film (2000).mkv",
+            "Saga/One (2001)/One (2001).mkv",
+            "Two/01 - a.mkv",
+            "Two/02 - b.mkv",
+            "Art/poster.jpg",
+            "Loose.Show.S01E01.mkv",
+            "Loose.Show.S01E02.mkv",
+            "S01E03.mkv",
+            "Film.mkv",
+        ] {
+            touch(r, f);
+        }
+        let looks = |name: &str| looks_like(&r.join(name));
+        assert_eq!(looks("Show"), Looks::Show);
+        assert_eq!(looks("Numbered"), Looks::Numbered);
+        // Two numbered videos are as likely a film in two parts.
+        assert_eq!((looks("Film (2000)"), looks("Saga"), looks("Two")), (Looks::Films, Looks::Films, Looks::Films));
+        assert_eq!(looks("Art"), Looks::Nothing);
+        // Loose episodes are those that name their show: the shows walk can place no others.
+        assert_eq!(loose_episodes(r), 2);
     }
 
     #[test]

@@ -84,6 +84,12 @@ function librariesSection(ctx, libraries, settings) {
       toast(e.target.checked ? t('Titles can now be deleted from disk') : t('Deleting from disk is off'));
       ctx.refresh();
     }) }), t('Let titles be deleted from disk'));
+  // On as installed: someone who starts keeping shows should not have to tell the server so.
+  const finding = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: settings['libraries.find_shows'] !== false,
+    onchange: (e) => run(null, async () => {
+      await api.put('/settings', { 'libraries.find_shows': e.target.checked });
+      toast(e.target.checked ? t('TV shows the server finds are added by themselves') : t('TV shows are no longer added by themselves'));
+    }) }), t('Add TV shows the server finds'));
   const scanLine = (l) => {
     const s = l.scan;
     if (s && s.running) return h('span', {}, `${tServer(s.phase)}${s.total ? t` — ${s.done} of ${s.total}` : ''}`, s.total ? h('div', { class: 'meter' }, h('i', { style: { width: `${(s.done / s.total) * 100}%` } })) : null);
@@ -105,6 +111,8 @@ function librariesSection(ctx, libraries, settings) {
         }
       } }, t('Remove'))))) : null,
     h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, t('Add a library')),
+    h('div', { class: 'field', style: { marginTop: '1.4rem' } }, finding,
+      h('span', { class: 'hint' }, t('After a scan, a folder of shows next to a library’s folder joins your TV shows library, or becomes one, and so do shows kept in your films folder: the films stay films. A folder you take out of the TV shows library is not added again.'))),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
       h('span', { class: 'hint' }, t('Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.'))),
     hiddenTitles(ctx));
@@ -977,7 +985,9 @@ export async function settingsView(ctx) {
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
-  return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
+  return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings')),
+    // What the server is doing: requests, data sent, how long answers take, room on the disks.
+    h('a', { class: 'btn', href: '#/settings/ops' }, t('Ops'))),
     h('div', { class: 'settings' },
       librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),

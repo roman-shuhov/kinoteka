@@ -180,11 +180,11 @@ def record(lib, out, datadir):
     media = out / "media"
     (media / "i").mkdir(); (media / "s").mkdir(); (media / "v").mkdir()
     fetched = {}
-    IMAGE = re.compile(r"^/api/v1/(images/\d+|items/\d+/thumb|collections/\d+/art/[\w-]+|people/\d+/image|files/\d+/frame)$")
+    IMAGE = re.compile(r"^/api/v1/(images/\d+|items/\d+/thumb|collections/\d+/art/[\w-]+|people/\d+/image)$")
     def image(path, key):
         if path in fetched:
             return fetched[path]
-        wide = key in ("backdrop", "thumb") or "/thumb" in path or "/frame" in path or path.endswith("/backdrop")
+        wide = key in ("backdrop", "thumb") or "/thumb" in path or path.endswith("/backdrop")
         payload, ctype = call("GET", path[len("/api/v1"):] + f"?w={1280 if wide else 780}", raw=True)
         ext = ".png" if "png" in ctype else ".webp" if "webp" in ctype else ".jpg"
         name = re.sub(r"[^a-z0-9]+", "-", path[len("/api/v1/"):].lower()).strip("-") + ext
@@ -258,6 +258,12 @@ def record(lib, out, datadir):
     setup.update({"runs_as": "kinoteka", "container": True})
     access = rec.get("/access") or {}
     access["gateways"] = ["192.168.1.1"]
+    # What the server has been doing, asked last so that this recording's own asking is in it; with the disks of
+    # such a home: a small one the server and its data are on, and the share the films are on.
+    ops = keep("/ops")
+    names = [l["name"] for l in rec["/libraries"]["libraries"]]
+    ops["disks"] = [{"path": str(datadir), "holds": ["data"], "total": 118_000_000_000, "free": 61_400_000_000},
+                    {"path": str(lib), "holds": names, "total": 3_600_000_000_000, "free": 1_420_000_000_000}]
     router = {"checked_at": int(time.time()), "choice": "ask", "error": None, "mapped": None, "public": "203.0.113.45"}
     for outside in (access.get("from_outside"), (rec.get("/devices") or {}).get("outside")):
         if outside:

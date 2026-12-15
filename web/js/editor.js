@@ -186,7 +186,9 @@ export function artwork(item) {
             }, h('img', { src: `${i.url}?w=320`, alt: '', loading: 'lazy' })),
             h('figcaption', {}, SOURCE[i.source] || i.source,
               i.source !== 'local' ? h('button', { type: 'button', onclick: () => run(null, async () => { await api.del(`/images/${i.id}`); render(); }) }, t('Remove')) : null))))
-            : h('p', { class: 'hint', style: { color: 'var(--ink-3)' } }, kind === 'backdrop' ? t('None yet. A frame from the video is used until you add one.') : t('None yet.')));
+            : h('p', { class: 'hint', style: { color: 'var(--ink-3)' } },
+              // Only a home video is shown by a frame of itself; a film or an episode without artwork is shown by its name.
+              kind === 'backdrop' && item.kind === 'video' ? t('None yet. A frame from the video is used until you add one.') : t('None yet.')));
       };
       body.replaceChildren(group('poster', t('Posters')), group('backdrop', t('Backgrounds'), 'backdrops'), group('logo', t('Logos'), 'backdrops'));
     }

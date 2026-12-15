@@ -137,7 +137,7 @@
       var goOn = nextEpisode(list);
       var grid = h('div', { 'class': 'grid wides fg' }, KT.map(list, function (e) {
         var tile = KT.wide({
-          image: e.images && (e.images.thumb || e.images.poster), title: episodeName(e),
+          image: e.images && e.images.thumb, title: episodeName(e),
           sub: KT.runtime(e.duration), state: e.state, seen: e.state && e.state.played
         }, function () {
           var begun = e.state && e.state.position > 30 && !e.state.played;
@@ -178,7 +178,7 @@
       }
       if (d.extras && d.extras.length) {
         below.appendChild(KT.row(t('Extras'), KT.map(d.extras, function (f) {
-          var tile = KT.wide({ image: f.thumb, title: f.label || f.extra_label || t('Extra'), sub: [f.extra_label, KT.runtime(f.duration) || KT.clock(f.duration)].join('  ·  ') },
+          var tile = KT.wide({ title: f.label || f.extra_label || t('Extra'), sub: [f.extra_label, KT.runtime(f.duration) || KT.clock(f.duration)].join('  ·  ') },
             function () { KT.play(d.id, { file: f.id, extra: true, title: (f.label || f.extra_label || '') + ' · ' + d.title }); });
           tile._id = 'x' + f.id;
           return tile;

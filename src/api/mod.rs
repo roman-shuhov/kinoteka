@@ -58,6 +58,8 @@ pub struct App {
     pub cast: Arc<crate::cast::Cast>,
     /// What goes out of each film a browser or an app plays itself.
     pub plays: crate::flow::Plays,
+    /// Every answer counted, for the owner's page of what the server is doing.
+    pub ops: Arc<crate::ops::Ops>,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
     /// Live television: playlists and their guides, the channels being watched, and recordings.
@@ -238,7 +240,6 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/calendar/key"
         | "/fetch/progress"
         | "/files/{id}/stream"
-        | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
         | "/hls/{sid}/{file}"
         | "/plays/{id}"
@@ -496,7 +497,6 @@ fn media_only_allows(app: &App, pattern: &str, path: &str) -> bool {
             check(crate::devices::item_is_media)
         }
         "/api/v1/files/{id}/stream"
-        | "/api/v1/files/{id}/frame"
         | "/api/v1/files/{id}/playback"
         | "/api/v1/files/{id}/keep"
         | "/api/v1/files/{id}/subtitles/{track}" => check(crate::devices::file_is_media),
@@ -588,7 +588,6 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}/hide", post(items::hide).delete(items::unhide))
         .route("/search/suggest", get(items::suggest))
         .route("/files/{id}/stream", get(play::stream))
-        .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))
         .route("/files/{id}/keep", post(play::keep))
         .route("/files/{id}/subtitles/{track}", get(play::subtitle))
@@ -630,6 +629,7 @@ pub fn router(state: AppState) -> Router {
         .route("/update/check", post(system::update_check))
         .route("/update/apply", post(system::update_apply))
         .route("/update/upload", post(system::update_upload).layer(DefaultBodyLimit::max(512 * MB)))
+        .route("/ops", get(system::ops))
         .fallback(api_not_found);
 
     Router::new()
@@ -640,7 +640,23 @@ pub fn router(state: AppState) -> Router {
         .route("/tv/hello", get(tv_hello))
         .fallback(static_handler)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
+        // Outermost, so that what the guard turns away is counted too.
+        .layer(middleware::from_fn_with_state(state.clone(), count))
         .with_state(state)
+}
+
+/// Counts every answer for the owner's page of what the server is doing: one more of its kind, how long it was
+/// waited for, and its bytes as they leave. The page's own asking is left out, so that looking does not add.
+async fn count(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if path == "/api/v1/ops" {
+        return next.run(req).await;
+    }
+    let kind = crate::ops::Kind::of(path);
+    let started = std::time::Instant::now();
+    let res = next.run(req).await;
+    app.ops.answered(kind, res.status().as_u16(), started.elapsed());
+    crate::ops::counted(res, &app.ops, kind)
 }
 
 #[cfg(test)]

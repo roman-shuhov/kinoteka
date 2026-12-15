@@ -34,6 +34,17 @@ pub fn load_library(conn: &Connection, id: i64) -> Result<Option<LibraryRow>> {
         .optional()?)
 }
 
+/// The folders of every library of one kind.
+pub fn folders_of_kind(conn: &Connection, kind: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT paths FROM libraries WHERE kind=?1")?;
+    let rows = stmt.query_map([kind], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for paths in rows {
+        out.extend(serde_json::from_str::<Vec<String>>(&paths?).unwrap_or_default());
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ItemRef {
     pub id: i64,

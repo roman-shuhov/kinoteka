@@ -267,7 +267,11 @@ def main():
         tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
         tv.press("ArrowRight", 2); tv.press("Enter"); tv.wait(900)
         groups = tv.js("KT.map(document.querySelectorAll('.group .fold b'), function (b) { return b.textContent; })")
-        check("collections come by kind", groups == ["Series of films", "Studios", "Directors", "Actors"], groups)
+        check("collections come by kind, the shows among them as a group of their own", groups == ["Series of films", "Shows", "Studios", "Directors", "Actors"], groups)
+        shows = tv.js("KT.map(document.querySelectorAll('.group')[1].querySelectorAll('.tile .name'), function (n) { return n.textContent; })")
+        check("each show stands there as a tile", sorted(shows) == ["Breaking Bad", "The Expanse"], shows)
+        check("the Shows tab is there, between Movies and Collections, as the library has shows",
+              tv.js("KT.map(document.querySelectorAll('.bar .tab'), function (t) { return t.textContent + (t.classList.contains('off') ? ' (off)' : ''); })") == ["Movies", "Shows", "Collections"])
         tv.press("ArrowDown"); tv.press("Enter"); tv.wait(300)
         check("a kind folds away", tv.js("document.querySelector('.group').classList.contains('folded')") and tv.js("document.querySelector('.group .grid').offsetHeight") == 0)
         tv.reload()

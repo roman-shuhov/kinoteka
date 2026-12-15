@@ -174,14 +174,25 @@ function progressBar(it) {
   return h('span', { class: 'progress' }, h('i', { style: { width: `${Math.min(100, (s.position / s.duration) * 100)}%` } }));
 }
 
-/** What stands where a poster would: a still from the film itself with its name on it. */
+/**
+ * What stands where a poster would: the title on an empty card, and over the title's wide picture when it has one
+ * (a film with a background but no poster, a home video). Nothing is cut out of a film to fill the card.
+ */
 export function noPoster(it, title = it.title, sizes = '(max-width: 700px) 30vw, 13vw') {
   if (!it.images || !it.images.thumb) return h('div', { class: 'blank' }, title);
   const still = img(it.images.thumb, { widths: [320, 480, 780], sizes });
   const card = h('div', { class: 'blank still' }, still, h('span', {}, title));
-  // No still to be had (the file is out of reach): the plain index card, as before.
+  // The picture does not come (the file is out of reach): the plain index card.
   still.addEventListener('error', () => { still.remove(); card.classList.remove('still'); });
   return card;
+}
+
+/** The picture of a wide card, or its title on an empty card where it has none or the picture does not come. */
+export function wideArt(url, title, opts) {
+  if (!url) return h('div', { class: 'blank' }, title);
+  const picture = img(url, opts);
+  picture.addEventListener('error', () => picture.replaceWith(h('div', { class: 'blank' }, title)));
+  return picture;
 }
 
 const languageName = (() => {
@@ -237,8 +248,9 @@ export function wideCard(it, opts = {}) {
     : it.kind === 'episode' ? `${fmt.episode(it)}  ${it.title}`
       : it.kind === 'album' ? tn(it.children, '{0} item', '{0} items')
         : it.taken_at ? fmt.date(it.taken_at) : (it.year || '');
+  // `opts.image` set to null: a card that has no picture of its own, an extra of a film say.
   const art = h('div', { class: 'art' },
-    img(opts.image || it.images.thumb, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
+    wideArt(opts.image !== undefined ? opts.image : it.images.thumb, title, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
     opts.play ? h('span', { class: 'play-hint' }, icon('play')) : null,
     it.duration && it.kind !== 'album' ? h('span', { class: 'dur' }, fmt.clock(it.duration)) : null,
     progressBar(it), playedMark(it));

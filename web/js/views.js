@@ -1,7 +1,7 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
@@ -470,8 +470,8 @@ function hero(item, { kicker, body, wide, art }) {
   return h('div', { class: 'hero' },
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
-      art || (posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
-        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw'))),
+      art || h('div', { class: `poster ${wide ? 'wide' : ''}` },
+        posterUrl ? img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }) : noPoster(item, item.title, '18vw')),
       h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
 }
 
@@ -488,7 +488,7 @@ function extrasSection(item, ctx) {
   if (!item.extras.length) return null;
   return h('section', { class: 'section flush' }, h('h2', {}, t('Extras')),
     h('div', { class: 'scroller' }, item.extras.map((f) => wideCard({ ...item, kind: 'video', duration: f.duration, state: null, unplayed: null }, {
-      title: f.label || f.extra_label, sub: f.extra_label, image: f.thumb, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
+      title: f.label || f.extra_label, sub: f.extra_label, image: null, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
     }))));
 }
 
@@ -655,7 +655,7 @@ function showPage(ctx, show, wantedSeason) {
     tabs.replaceChildren(...seasons.map((s) => h('button', { type: 'button', 'aria-pressed': String(s.id === season.id), onclick: () => showSeason(s) }, s.title)));
     const d = await api.get(`/items/${season.id}`);
     list.replaceChildren(...(d.children_items || []).map((e) => h('a', { class: 'episode', href: `#/item/${e.id}`, onclick: (ev) => { ev.preventDefault(); play(e, { onClose: ctx.refresh }); } },
-      h('div', { class: 'art' }, img(e.images.thumb, { widths: [320, 480], sizes: '24vw' }),
+      h('div', { class: 'art' }, wideArt(e.images.thumb, e.title, { widths: [320, 480], sizes: '24vw' }),
         e.state && !e.state.played && e.state.duration && e.state.position > 20 ? h('span', { class: 'progress' }, h('i', { style: { width: `${(e.state.position / e.state.duration) * 100}%` } })) : null,
         e.state && e.state.played ? h('span', { class: 'mark done', title: t('Watched') }, icon('check')) : null),
       h('div', {}, h('h3', {}, h('span', { class: 'n' }, e.index_end ? `${e.index}–${e.index_end}` : String(e.index)), e.title), e.overview ? h('p', {}, e.overview) : null),
@@ -712,15 +712,19 @@ export async function personView(ctx, id) {
 // ───────────────────────────── collections ─────────────────────────────
 
 export async function collectionsView(ctx) {
-  const { collections } = await api.get('/collections');
+  // A TV show is a collection too, of its episodes: the shows stand here as a group of their own.
+  const [{ collections }, shows] = await Promise.all([
+    api.get('/collections'),
+    api.get(`/items${api.query({ kind: 'show', sort: 'title', limit: 500 })}`).then((r) => r.items, () => []),
+  ]);
   const page = h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length))),
+    h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length + shows.length))),
       who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
         const id = await newCollection();
         if (id) ctx.go(`#/collection/${id}`);
       } }, icon('plus'), t('New collection')) : null));
-  const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['actor', t('Actors'), 'user'],
-    ['custom', t('Yours'), 'stack']];
+  const groups = [['series', t('Series'), 'stack'], ['shows', t('TV shows'), 'show'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'],
+    ['actor', t('Actors'), 'user'], ['custom', t('Yours'), 'stack']];
   // A group folds at its name, and stays folded in this browser: folded ones gather at the top, out of the way.
   const folded = new Set(prefs.get('collections.folded', '').split(',').filter(Boolean));
   const stack = h('div', { class: 'folded-stack' });
@@ -731,7 +735,7 @@ export async function collectionsView(ctx) {
     page.append(stack, ...shelves.filter((s) => !folded.has(s.dataset.kind)));
   };
   for (const [kind, label, glyph] of groups) {
-    const list = collections.filter((c) => (c.kind || 'series') === kind);
+    const list = kind === 'shows' ? shows : collections.filter((c) => (c.kind || 'series') === kind);
     // Whoever may manage adds a studio, director or actor of their own choosing: the greyed card at the end does.
     const adds = who.can_manage && ABOUT_SOMEONE.includes(kind);
     if (!list.length && !adds) continue;
@@ -746,11 +750,13 @@ export async function collectionsView(ctx) {
     } }, icon('chevron'), icon(glyph), label, h('span', { class: 'count' }, String(list.length)));
     const shelf = h('section', { class: `shelf${folded.has(kind) ? ' folded' : ''}`, 'data-kind': kind },
       h('h2', {}, fold, adds ? addHeadButton(kind, ctx.refresh) : null),
-      h('div', { class: 'grid' }, list.map(collectionCard), adds ? addCard(kind, ctx.refresh) : null));
+      h('div', { class: 'grid' },
+        kind === 'shows' ? list.map((show) => posterCard(show)) : list.map(collectionCard),
+        adds ? addCard(kind, ctx.refresh) : null));
     shelves.push(shelf);
   }
   place();
-  if (!collections.length) {
+  if (!collections.length && !shows.length) {
     page.append(h('p', { class: 'lede' }, who.can_manage
       ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, an actor’s, or your own picks and searches. Series, studios, directors and actors appear by themselves once their films are fetched.')
       : t('Collections group titles that belong together. There are none yet.')));

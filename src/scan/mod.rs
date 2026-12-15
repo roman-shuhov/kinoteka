@@ -320,6 +320,18 @@ impl Scanner {
         // anything; under the others everything known stays, and the library
         // says why. A disk that is unplugged or a network share that is
         // offline shows up as one of the three.
+        // A folder given to a library of films and to one of shows is shared between them: each takes what is its
+        // own there, so that a show kept among the films is a show and not a handful of films.
+        let shared: Vec<String> = match lib.kind.as_str() {
+            "movies" => sync::folders_of_kind(&*self.db.get()?, "shows")?,
+            // A library of shows found among films keeps to the shows there even when the films library is gone.
+            "shows" => {
+                let mut folders = sync::folders_of_kind(&*self.db.get()?, "movies")?;
+                folders.extend(crate::autolib::among_films(&self.db));
+                folders
+            }
+            _ => Vec::new(),
+        };
         let mut found = Vec::new();
         let mut roots_ok = Vec::new();
         let mut missing = Vec::new();
@@ -334,10 +346,12 @@ impl Scanner {
             }
             let before = found.len();
             walk::take_read_errors();
-            match lib.kind.as_str() {
-                "movies" => walk::walk_movies(path, &mut found),
-                "shows" => walk::walk_shows(path, &mut found),
-                "photos" => walk::walk_personal(path, true, &mut found),
+            match (lib.kind.as_str(), shared.contains(p)) {
+                ("movies", false) => walk::walk_movies(path, &mut found),
+                ("movies", true) => walk::walk_movies_beside_shows(path, &mut found),
+                ("shows", false) => walk::walk_shows(path, &mut found),
+                ("shows", true) => walk::walk_shows_beside_movies(path, &mut found),
+                ("photos", _) => walk::walk_personal(path, true, &mut found),
                 _ => walk::walk_personal(path, false, &mut found),
             }
             let errors = walk::take_read_errors();

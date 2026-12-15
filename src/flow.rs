@@ -227,6 +227,11 @@ impl Plays {
     pub fn end(&self, id: &str) {
         self.map.lock().unwrap().remove(id);
     }
+
+    /// How many films are going out at this moment: those of which something left in the last seconds.
+    pub fn going_out(&self) -> usize {
+        self.map.lock().unwrap().values().filter(|p| p.flow.kbps() > 0).count()
+    }
 }
 
 #[cfg(test)]
