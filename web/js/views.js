@@ -2,7 +2,7 @@
 
 import { api } from './api.js';
 import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
-import { playItem, playError } from './player.js';
+import { playItem, playError, autoVersion } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
@@ -407,16 +407,79 @@ function playButtons(item, ctx, target) {
   const s = what.state;
   const inProgress = s && !s.played && s.position > 20;
   const done = () => ctx.refresh();
+  // A film in more than one version: the play button plays the one this device takes best, and a small arrow on
+  // its right lists them all, to play another.
+  const versions = what === item && (item.files || []).length > 1 ? item.files : null;
+  const primary = (label, opts) => {
+    const go = h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { ...opts, onClose: done }) }, icon('play'), label);
+    return versions ? versionSplit(go, versions, (fileId) => play(what, { ...opts, fileId, onClose: done })) : go;
+  };
   const out = [];
   if (inProgress) {
-    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { onClose: done }) }, icon('play'), t`Resume from ${fmt.clock(s.position)}`),
+    out.push(primary(t`Resume from ${fmt.clock(s.position)}`, {}),
       h('button', { class: 'btn', type: 'button', onclick: () => play(what, { start: 0, onClose: done }) }, t('Start over')));
   } else {
     const label = what !== item ? t`Play ${fmt.episode(what)}` : t('Play');
-    out.push(h('button', { class: 'btn primary', type: 'button', onclick: () => play(what, { start: 0, onClose: done }) }, icon('play'), label));
+    out.push(primary(label, { start: 0 }));
   }
   out.push(tvButton(what, done));
   return out;
+}
+
+/** What each version of a film is called: its own label or its picture's height, told apart by size where two match. */
+function versionNames(files) {
+  const names = files.map((f) => f.label || (f.video ? `${f.video.height}p` : t('Version')));
+  return (f) => {
+    const n = files.indexOf(f);
+    return names.indexOf(names[n]) !== names.lastIndexOf(names[n]) ? `${names[n]}, ${fmt.bytes(f.size)}` : names[n];
+  };
+}
+
+/**
+ * A play button with a small arrow on its right. The button plays the version `autoVersion` picks; the arrow
+ * lists the versions by their picture, and the one pressed plays.
+ */
+function versionSplit(go, files, playFile) {
+  const name = versionNames(files);
+  const auto = autoVersion(files);
+  const about = (f) => [f.video ? `${f.video.codec.toUpperCase()}${f.video.hdr ? ' HDR' : ''}` : null, fmt.bytes(f.size)].filter(Boolean).join(' · ');
+  const arrow = h('button', { class: 'btn primary split-arrow', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+    'aria-label': t('Choose a version'), title: t('Choose a version'), onclick: () => (menu ? close() : open()) }, icon('chevron'));
+  const wrap = h('span', { class: 'split' }, go, arrow);
+  let menu = null;
+  const away = (e) => { if (!wrap.contains(e.target)) close(); };
+  const keys = (e) => {
+    if (!menu) return;
+    const items = [...menu.querySelectorAll('button')];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { close(); arrow.focus(); } else if (e.key === 'ArrowDown') items[(at + 1) % items.length].focus();
+    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length].focus();
+    else if (e.key !== 'Tab') return;
+    if (e.key === 'Tab') { close(); return; }
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  function close() {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+    arrow.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', away, true);
+    document.removeEventListener('keydown', keys, true);
+  }
+  function open() {
+    const entry = (label, small, fn) => h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); fn(); } },
+      h('span', { class: 'grow' }, label), small ? h('small', {}, small) : null);
+    menu = h('div', { class: 'drop-menu', role: 'menu', 'aria-label': t('Versions') },
+      entry(t`Automatic (${name(auto)})`, null, () => go.click()),
+      files.map((f) => entry(name(f), about(f), () => playFile(f.id))));
+    wrap.append(menu);
+    arrow.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', keys, true);
+    menu.querySelector('button').focus();
+  }
+  return wrap;
 }
 
 /**
@@ -492,8 +555,9 @@ function extrasSection(item, ctx) {
     }))));
 }
 
-function fileSection(item) {
+function fileSection(item, ctx) {
   if (!item.files.length) return null;
+  const name = versionNames(item.files);
   const rows = [];
   for (const f of item.files) {
     const v = f.video;
@@ -504,26 +568,12 @@ function fileSection(item) {
     rows.push([t('Size'), `${fmt.bytes(f.size)}${f.container ? `, ${f.container.toUpperCase()}` : ''}${f.duration ? `, ${fmt.duration(f.duration)}` : ''}`]);
   }
   return h('section', { class: 'section' }, h('h2', {}, item.files.length > 1 ? t('Files') : t('File')),
-    h('table', { class: 'spec' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))));
-}
-
-/**
- * The versions of a film: its own files, and the files of its other copies
- * in the library, which the lists leave out so that the film shows once.
- */
-function versionsSection(item, ctx) {
-  if (item.files.length < 2) return null;
-  const plain = (f) => f.label || (f.video ? `${f.video.height}p` : t('Version'));
-  // Two that would be called the same are told apart by their size.
-  const names = item.files.map(plain);
-  const label = (f, n) => (names.indexOf(names[n]) !== names.lastIndexOf(names[n]) ? `${names[n]}, ${fmt.bytes(f.size)}` : names[n]);
-  return h('section', { class: 'section' }, h('h2', {}, t('Versions')),
-    h('div', { class: 'btn-row' }, item.files.map((f, n) => h('button', { class: 'btn', type: 'button', title: f.path, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }) },
-      icon('play'), label(f, n)))),
-    // Another copy of the film is a title of its own on disk, and can go from there where deleting is switched on.
-    who.can_delete && item.files.some((f) => f.copy_item) ? h('div', { class: 'btn-row', style: { marginTop: '.6rem' } }, item.files.map((f, n) => (f.copy_item
-      ? h('button', { class: 'btn small danger', type: 'button', title: f.path, onclick: async () => { if (await deleteFromDisk({ id: f.copy_item, title: `${item.title} (${label(f, n)})` })) ctx.refresh(); } },
-        t`Delete the ${label(f, n)} copy…`) : null))) : null);
+    h('table', { class: 'spec' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v))))),
+    // A version that is another copy of the film is a title of its own on disk, and can go from there where
+    // deleting is switched on.
+    ctx && who.can_delete && item.files.some((f) => f.copy_item) ? h('div', { class: 'btn-row', style: { marginTop: '.6rem' } }, item.files.map((f) => (f.copy_item
+      ? h('button', { class: 'btn small danger', type: 'button', title: f.path, onclick: async () => { if (await deleteFromDisk({ id: f.copy_item, title: `${item.title} (${name(f)})` })) ctx.refresh(); } },
+        t`Delete the ${name(f)} copy…`) : null))) : null);
 }
 
 /** Music of a title, and its theme played softly when this device wants that. */
@@ -634,11 +684,11 @@ function titlePage(ctx, item) {
         collectionLinks(item),
       ],
     }),
-    versionsSection(item, ctx), extrasSection(item, ctx), music(item, ctx), peopleSection(item));
+    extrasSection(item, ctx), music(item, ctx), peopleSection(item));
   if (episode && item.next) {
     page.append(h('section', { class: 'section flush' }, h('h2', {}, t('Next episode')), h('div', { class: 'scroller' }, wideCard(item.next))));
   }
-  page.append(fileSection(item) || '');
+  page.append(fileSection(item, ctx) || '');
   return page;
 }
 

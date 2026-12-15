@@ -50,14 +50,34 @@ export function capabilities() {
 let current = null; // only one player at a time
 
 /**
+ * The version of a film this browser takes best when nobody chose one: the largest whose picture goes untouched,
+ * as the file it is or repackaged, so that nothing has to be converted for it; failing that, the first, as before.
+ */
+export function autoVersion(files) {
+  const c = capabilities();
+  const untouched = (f) => {
+    const v = f.video;
+    if (!v || (v.hdr && !c.hdr) || ((v.bit_depth || 8) > 8 && !c.ten_bit)) return false;
+    const sound = !(f.audio || []).length || f.audio.some((a) => c.audio.includes(a.codec));
+    const opens = c.containers.includes(f.container) && c.video.includes(v.codec) && sound;
+    // H.264 in Matroska: the server passes its picture on in another wrapping (Settings, Playback, Repackaging).
+    const repackaged = f.container === 'mkv' && v.codec === 'h264' && c.video.includes('h264') && (v.bit_depth || 8) <= 8 && !v.hdr;
+    return opens || repackaged;
+  };
+  const fit = (files || []).filter(untouched).sort((a, b) => b.video.height - a.video.height);
+  return fit[0] || (files || [])[0];
+}
+
+/**
  * Plays an item. `opts.start` is a position in seconds; without it playback
- * resumes where it stopped. `opts.fileId` picks a version or an extra.
+ * resumes where it stopped. `opts.fileId` picks a version or an extra; without it a film in several versions plays
+ * the one `autoVersion` picks, on a television the first.
  * `opts.tv`, a television from /cast, plays it there instead: the player opens as its remote.
  */
 export async function playItem(item, opts = {}) {
   if (current) return;
   let detail = item.files ? item : await api.get(`/items/${item.id}`);
-  let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId)) || detail.files[0];
+  let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId)) || (opts.tv ? detail.files[0] : autoVersion(detail.files));
   if (!file) throw new Error(t('There is no playable file for this item.'));
   const isExtra = file.role !== 'main';
   let start = opts.start;
@@ -91,7 +111,8 @@ export async function playItem(item, opts = {}) {
   const time = h('span', { class: 'time' }, '0:00');
   const playBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Play'), onclick: () => toggle() }, icon('play'));
   const nextBtn = h('button', { class: 'text-btn', type: 'button', hidden: true, onclick: () => playNext() }, icon('skip'), h('span', { class: 'hide-narrow' }, t('Next episode')));
-  const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu() }, icon('gear'), h('span', { class: 'hide-narrow' }, t('Audio and subtitles')));
+  const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Audio, subtitles and quality'),
+    title: t('Audio, subtitles and quality'), onclick: () => toggleMenu() }, icon('gear'));
   // Lists the televisions the server knows, and AirPlay where the browser has it.
   const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Play on a television'), title: t('Play on a television'), onclick: () => toggleTvMenu() }, icon('tv'));
   const onTvText = h('span', {});
@@ -99,6 +120,8 @@ export async function playItem(item, opts = {}) {
   // A few numbers in a corner of the picture, for whoever asked for them. It takes no presses and sits clear of
   // the middle and of the subtitles: the picture stays the picture.
   const statsBox = h('div', { class: 'p-stats', hidden: true });
+  // What became of the subtitles asked for, while they are on their way or if they never come.
+  const subNote = h('div', { class: 'sub-note', role: 'status', hidden: true });
   const root = h('div', { class: 'player' },
     video,
     h('div', { class: 'chrome' },
@@ -120,7 +143,7 @@ export async function playItem(item, opts = {}) {
           tvBtn,
           optionsBtn,
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Full screen'), onclick: () => fullscreen() }, icon('full'))))),
-    statsBox);
+    statsBox, subNote);
   // ── television ──
   function closeMenu() {
     if (st.menu) { st.menu.remove(); st.menu = null; }
@@ -459,6 +482,33 @@ export async function playItem(item, opts = {}) {
 
   function applySubtitle() {
     for (const el of video.querySelectorAll('track')) el.track.mode = el.dataset.id === st.sub ? 'showing' : 'disabled';
+    watchSubtitle();
+  }
+
+  // Subtitles inside a film are read out of the whole file the first time they are asked for: for a large film on a
+  // network drive that takes minutes, and a player that shows nothing meanwhile looks broken. So the picture says
+  // that they are on their way, and says so too if they never come.
+  let subTimer = 0;
+  function watchSubtitle() {
+    clearTimeout(subTimer);
+    const el = [...video.querySelectorAll('track')].find((x) => x.dataset.id === st.sub);
+    const say = (text) => { subNote.textContent = text; subNote.hidden = !text; };
+    if (!el || el.readyState === 2) { say(''); return; }
+    const failed = () => {
+      clearTimeout(subTimer);
+      if (st.sub !== el.dataset.id) return;
+      say(t('These subtitles could not be loaded.'));
+      subTimer = setTimeout(() => say(''), 10000);
+    };
+    if (el.readyState === 3) { failed(); return; }
+    say('');
+    // Words already at hand come at once: only a wait worth mentioning is mentioned.
+    subTimer = setTimeout(() => {
+      say(t('Loading subtitles…'));
+      subTimer = setTimeout(() => say(t('Loading subtitles: the first time, the server reads them out of the whole film, which takes minutes for a large one on a network drive.')), 4000);
+    }, 700);
+    el.addEventListener('load', () => { if (st.sub === el.dataset.id) { clearTimeout(subTimer); say(''); } }, { once: true });
+    el.addEventListener('error', failed, { once: true });
   }
 
   // ── controls ──
@@ -543,19 +593,25 @@ export async function playItem(item, opts = {}) {
     const info = st.info || (st.tv ? { audio: file.audio || [], subtitles: file.subtitles || [], qualities: [] } : null);
     optionsBtn.setAttribute('aria-expanded', String(open && !!info));
     if (!open || !info) return;
-    const item = (label, checked, fn, disabled, small) =>
-      h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked), disabled, onclick: () => { toggleMenu(false); fn(); optionsBtn.focus(); } },
-        h('span', { class: 'grow' }, label), small ? h('small', { class: 'roomy' }, small) : null);
-    const sections = [];
+    const item = (label, checked, fn, disabled, small, hint) =>
+      h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked), disabled, title: hint || label, onclick: () => { toggleMenu(false); fn(); optionsBtn.focus(); } },
+        h('span', { class: 'grow' }, label), small ? h('small', {}, small) : null);
+    // Each choice is a column of its own under its icon, side by side, so that all of them are in sight at once.
+    const column = (key, glyph, name, note, items) => h('div', { class: 'col', role: 'group', 'aria-label': name, 'data-section': key },
+      h('h3', { title: note ? `${name}: ${note}` : name }, icon(glyph), h('span', { class: 'sr-only' }, name), note ? h('small', {}, note) : null),
+      h('div', { class: 'picks' }, items));
+    const columns = [];
     if (info.audio.length > 1) {
-      sections.push(h('h3', {}, t('Audio')), info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); })));
+      columns.push(column('audio', 'sound', t('Audio'), null,
+        info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
     }
     // A television takes subtitles with the film: changing them hands it over again, from where it is.
     const subtitle = (id) => { st.sub = id; if (st.tv) castTo(st.tv, tvPosition()); else applySubtitle(); };
-    sections.push(h('h3', {}, t('Subtitles')), item(t('Off'), st.sub === null, () => subtitle(null)),
-      info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported)));
-    // Each quality with what it sends in a second, and the most the whole film comes to in it: what to weigh
-    // against a narrow line, or a metered one.
+    columns.push(column('subtitles', 'subtitles', t('Subtitles'), null, [item(t('Off'), st.sub === null, () => subtitle(null)),
+      ...info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported))]));
+    // Each quality with what it sends in a second; and, on pointing at it, the most the whole film comes to in it:
+    // what to weigh against a narrow line, or a metered one.
+    const rate = (rates, i) => (rates && rates[i] ? fmt.rate(rates[i]) : '');
     const about = (rates, i) => (rates && rates[i] ? [fmt.rate(rates[i]), upTo(rates[i], st.duration)].filter(Boolean).join(' · ') : '');
     if (st.tv) {
       // A television is handed the film again in the quality chosen, from where it is.
@@ -563,20 +619,20 @@ export async function playItem(item, opts = {}) {
       const now = !tv.transcode ? t('original file') : tv.transcode.copy ? t('original picture, repackaged') : t`converting to ${tv.transcode.height}p`;
       const choose = (q) => { st.tvQuality = q; castTo(tv, tvPosition()); };
       if (tv.qualities.length) {
-        sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), tv.quality === 'auto', () => choose('auto')),
-          tv.qualities.map((q, i) => item(`${q}p`, tv.quality === String(q), () => choose(String(q)), false, about(tv.rates, i))));
+        columns.push(column('quality', 'quality', t('Quality'), now, [item(t('Automatic'), tv.quality === 'auto', () => choose('auto')),
+          ...tv.qualities.map((q, i) => item(`${q}p`, tv.quality === String(q), () => choose(String(q)), false, rate(tv.rates, i), `${q}p: ${about(tv.rates, i)}`))]));
       }
     } else if (info.qualities.length) {
       const now = info.method !== 'hls' ? t('original file') : info.transcode.copy ? t('original picture, repackaged') : t`converting to ${info.transcode.height}p`;
-      sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
-        info.qualities.map((q, i) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); }, false, about(info.quality_kbps, i))));
+      columns.push(column('quality', 'quality', t('Quality'), now, [item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
+        ...info.qualities.map((q, i) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); }, false,
+          rate(info.quality_kbps, i), `${q}p: ${about(info.quality_kbps, i)}`))]));
     }
-    if (!st.tv) {
-      sections.push(h('h3', {}, t('How it travels')),
-        h('button', { type: 'button', role: 'menuitemcheckbox', 'aria-checked': String(st.stats), onclick: () => { toggleMenu(false); toggleStats(); optionsBtn.focus(); } },
-          h('span', { class: 'grow' }, t('Show the numbers in the corner'))));
-    }
-    st.menu = h('div', { class: 'menu', role: 'menu', 'data-kind': 'options' }, sections);
+    // How the film travels, in numbers in the corner of the picture: one icon switches them on and off.
+    const numbers = st.tv ? null : h('button', { type: 'button', class: 'numbers', role: 'menuitemcheckbox', 'aria-checked': String(st.stats),
+      'aria-label': t('Show the numbers in the corner'), title: t('Show the numbers in the corner'),
+      onclick: () => { toggleMenu(false); toggleStats(); optionsBtn.focus(); } }, icon('numbers'));
+    st.menu = h('div', { class: 'menu', role: 'menu', 'data-kind': 'options', 'aria-label': t('Audio, subtitles and quality') }, h('div', { class: 'cols' }, columns), numbers);
     root.querySelector('.chrome').append(st.menu);
     paintStats();
     const checked = st.menu.querySelector('[aria-checked="true"]') || st.menu.querySelector('button');
@@ -708,7 +764,7 @@ export async function playItem(item, opts = {}) {
     report('stop');
     st.started = false;
     detail = await api.get(`/items/${next.id}`);
-    file = detail.files[0];
+    file = tv ? detail.files[0] : autoVersion(detail.files);
     st.audio = null;
     describe();
     if (file && tv) castTo(tv, 0);

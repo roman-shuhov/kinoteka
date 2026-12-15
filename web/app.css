@@ -110,6 +110,18 @@ main { min-height: 70vh; padding-bottom: calc(4rem + env(safe-area-inset-bottom)
 .btn[disabled] { opacity: .5; cursor: default; }
 .btn.small { min-height: 2.1rem; padding: .25rem .8rem; font-size: .875rem; }
 .btn-row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+/* A play button with an arrow on its right for a film's other versions, and the list the arrow opens. */
+.split { position: relative; display: inline-flex; }
+.split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: .45rem .5rem; margin-left: 1px; }
+.split > .split-arrow svg { width: 1.1rem; height: 1.1rem; }
+.drop-menu { position: absolute; left: 0; top: calc(100% + .35rem); z-index: 20; min-width: 100%; display: grid; padding: .3rem;
+  background: rgb(11 22 18 / .97); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / .45); }
+.drop-menu button { display: flex; align-items: baseline; gap: .8rem; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px;
+  padding: .45rem .7rem; color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
+.drop-menu button:hover, .drop-menu button:focus-visible { background: var(--raise); }
+.drop-menu button .grow { flex: 1; }
+.drop-menu button small { color: var(--ink-3); font-size: .8rem; }
 
 .field { display: grid; gap: .3rem; margin-bottom: .9rem; align-content: start; }
 .field > span, .field > label { color: var(--ink-2); font-size: .875rem; }
@@ -332,6 +344,26 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .player .menu button small { color: var(--ink-3); font-size: .8rem; text-align: right; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player .menu button small.roomy { max-width: 75%; font-variant-numeric: tabular-nums; }
 .player .menu .note { color: var(--ink-3); font-size: .875rem; padding: .4rem .7rem .6rem; }
+.player .sub-note { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(6.4rem + env(safe-area-inset-bottom)); max-width: min(34rem, calc(100vw - 2rem));
+  padding: .45rem .85rem; border-radius: 10px; background: rgb(11 22 18 / .86); color: var(--ink-2); font-size: .85rem; text-align: center; pointer-events: none; }
+/* The panel of choices: a column each for sound, subtitles and quality, side by side under their icons, all in
+   sight at once. A list only scrolls by itself when it is longer than the screen is tall. */
+.player .menu[data-kind="options"] { width: auto; max-width: calc(100vw - 2rem); max-height: calc(100dvh - 7rem); overflow: hidden;
+  display: flex; align-items: flex-start; gap: .15rem; padding: .3rem; }
+.player .menu[data-kind="options"] .cols { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .1rem .25rem; min-width: 0; }
+.player .menu[data-kind="options"] .col { display: flex; flex-direction: column; min-width: 6.5rem; max-width: 13rem; max-height: calc(100dvh - 8rem); min-height: 0; }
+.player .menu[data-kind="options"] h3 { display: flex; align-items: center; gap: .4rem; padding: .3rem .45rem .2rem; color: var(--ink-2); }
+.player .menu[data-kind="options"] h3 small { font-size: .72rem; line-height: 1.15; color: var(--ink-3); }
+.player .menu[data-kind="options"] svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.player .menu[data-kind="options"] .picks { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.player .menu[data-kind="options"] button { font-size: .8125rem; line-height: 1.25; padding: .28rem .45rem; gap: .4rem; border-radius: 6px; }
+.player .menu[data-kind="options"] button::before { width: .38rem; height: .38rem; }
+.player .menu[data-kind="options"] button .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .menu[data-kind="options"] button small { font-size: .72rem; max-width: none; }
+.player .menu[data-kind="options"] .numbers { width: auto; padding: .35rem; color: var(--ink-3); }
+.player .menu[data-kind="options"] .numbers::before { display: none; }
+.player .menu[data-kind="options"] .numbers[aria-checked="true"] { color: var(--brass); }
+@media (max-width: 34rem) { .player .menu[data-kind="options"] .col { max-width: 10.5rem; } }
 .player .p-mid .tv-card { display: grid; justify-items: center; gap: .55rem; text-align: center; padding: 1.4rem 1.6rem; border-radius: 16px; background: rgb(11 22 18 / .82); max-width: min(30rem, 90vw); }
 .player .p-mid .tv-card > svg { width: 3rem; height: 3rem; fill: none; stroke: var(--brass); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .player .p-mid .tv-card b { font-size: 1.25rem; font-weight: 500; }

@@ -218,7 +218,12 @@ export default {
   // ── player ──
   Position: 'Позиция',
   'Next episode': 'Следующая серия',
-  'Audio and subtitles': 'Звук и субтитры',
+  'Audio, subtitles and quality': 'Звук, субтитры и качество',
+  'Choose a version': 'Выбрать версию',
+  'Loading subtitles…': 'Загружаются субтитры…',
+  'Loading subtitles: the first time, the server reads them out of the whole film, which takes minutes for a large one on a network drive.': 'Загружаются субтитры: в первый раз сервер читает их из всего фильма, а для большого фильма на сетевом диске это минуты.',
+  'These subtitles could not be loaded.': 'Эти субтитры не загрузились.',
+  'Automatic ({0})': 'Автоматически ({0})',
   'Close player': 'Закрыть плеер',
   'Back 10 seconds': 'Назад на 10 секунд',
   'Forward 10 seconds': 'Вперёд на 10 секунд',

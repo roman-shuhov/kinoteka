@@ -209,7 +209,7 @@ Movies/
 
 ### Two copies of one film
 
-Two films in one library that TMDB knows as the same film are two copies of it, wherever they lie: a 1080p file and a 4K one, or a film kept both in its series' folder and beside it. The library shows the film once, by the copy with the largest file, and that film's page lists the other copies under **Versions**, each playable, told apart by resolution and size. With deleting from disk switched on (see [Deleting from disk](#deleting-from-disk)), a copy can be deleted from there. Copies are only recognised once both are fetched: before that, nothing says they are the same film.
+Two films in one library that TMDB knows as the same film are two copies of it, wherever they lie: a 1080p file and a 4K one, or a film kept both in its series' folder and beside it. The library shows the film once, by the copy with the largest file, and on that film's page the small arrow beside the play button lists every copy, each playable, told apart by resolution and size. The play button itself picks one: in a browser, the largest whose picture plays without converting (the file as it is, or H.264 in Matroska repackaged), otherwise the first. With deleting from disk switched on (see [Deleting from disk](#deleting-from-disk)), a copy can be deleted from the page's **Files** section. Copies are only recognised once both are fetched: before that, nothing says they are the same film.
 
 ### Names that are not in English
 
