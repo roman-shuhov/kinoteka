@@ -90,7 +90,9 @@
       }
       if (playable()) {
         var st = d.state;
-        var file = version || mains()[0];
+        // The version chosen, or the one this television takes best.
+        var auto = KT.autoVersion(mains());
+        var file = version || auto;
         if (!file) {
           actions.appendChild(h('p', { 'class': 'note' }, t('This title has no file to play.')));
         } else if (st && st.position > 30 && !st.played) {
@@ -100,11 +102,12 @@
           add('main', t('Play'), function () { KT.play(d.id, { resume: false, file: file.id }); }, 'primary first');
         }
         if (mains().length > 1) {
-          add('version', t('Version: {0}', (file && (file.label || (file.video && file.video.height + 'p'))) || ''), function () {
-            KT.pick(t('Version'), KT.map(mains(), function (f) {
-              return { label: f.label || (f.video ? f.video.height + 'p' : f.container), note: f.video ? f.video.codec.toUpperCase() : '', value: f, on: f === file };
-            })).then(function (f) {
-              if (f) { version = f; paintActions(); }
+          var named = function (f) { return (f && (f.label || (f.video ? f.video.height + 'p' : f.container))) || ''; };
+          add('version', t('Version: {0}', named(file)), function () {
+            KT.pick(t('Version'), [{ label: t('Automatic ({0})', named(auto)), note: '', value: 'auto', on: !version }].concat(KT.map(mains(), function (f) {
+              return { label: named(f), note: f.video ? f.video.codec.toUpperCase() : '', value: f, on: f === version };
+            }))).then(function (f) {
+              if (f) { version = f === 'auto' ? null : f; paintActions(); }
             });
           });
         }

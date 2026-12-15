@@ -38,6 +38,24 @@
     if (tv || can('video/x-matroska')) containers.push('mkv');
     return { containers: containers, video: video, audio: audio, ten_bit: ten, hdr: tv && ten, max_height: tv && hevc ? 2160 : 1080 };
   };
+  /** The version of a film this television takes best when nobody chose one: the largest whose picture goes untouched,
+   *  as the file it is or repackaged by the server (H.264 in Matroska), so that nothing has to be converted for it;
+   *  failing that, the first, as before. The web player's rule (web/js/player.js, autoVersion), with the set's limits. */
+  KT.autoVersion = function (files) {
+    var c = KT.caps(), list = files || [], best = null;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i], v = f.video, tracks = f.audio || [];
+      if (!v || !v.codec || !v.height) continue;
+      var depth = v.bit_depth || 8;
+      if ((v.hdr && !c.hdr) || (depth > 8 && !c.ten_bit) || v.height > c.max_height) continue;
+      var sound = !tracks.length;
+      for (var j = 0; j < tracks.length; j++) if (c.audio.indexOf(tracks[j].codec) >= 0) sound = true;
+      var opens = c.containers.indexOf(f.container) >= 0 && c.video.indexOf(v.codec) >= 0 && sound;
+      var repackaged = f.container === 'mkv' && v.codec === 'h264' && c.video.indexOf('h264') >= 0 && depth <= 8 && !v.hdr;
+      if ((opens || repackaged) && (!best || v.height > best.video.height)) best = f;
+    }
+    return best || list[0] || null;
+  };
   /** Whether this browser plays the server's converted stream (HLS) by itself, as LG's and Samsung's own do. */
   function playsHls() {
     return can('application/vnd.apple.mpegurl') || can('application/x-mpegURL');
@@ -102,7 +120,8 @@
     KT.api('GET', 'items/' + itemId).then(function (d) {
       KT.busy(false);
       var files = (d.files || []).concat(d.extras || []);
-      var file = options.file ? KT.find(files, function (f) { return f.id === options.file; }) : KT.find(d.files || [], function (f) { return f.role === 'main'; });
+      var file = options.file ? KT.find(files, function (f) { return f.id === options.file; })
+        : KT.autoVersion(KT.filter(d.files || [], function (f) { return f.role === 'main'; }));
       if (!file) {
         KT.say(t('This title has no file to play.'));
         return;
