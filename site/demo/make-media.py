@@ -18,13 +18,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from media import MEDIA, fits  # noqa: E402
+from media import BUDGET, MEDIA, ceilings, fits, share  # noqa: E402
 
 API = os.environ.get("COMMONS_API", "https://commons.wikimedia.org/w/api.php")
 # Wikimedia asks every program that fetches from it to say what it is and how to reach whoever runs it.
 UA = "kinotk-media/1.0 (https://kinotk.com; https://github.com/roman-shuhov/kinoteka)"
 # Goes up when films are to be converted differently: every film is then made again, under a new name.
-PROFILE = 1
+PROFILE = 2
 # A run of the workflow may last six hours; no film is begun after this many minutes of it.
 STOP_AFTER = float(os.environ.get("STOP_AFTER_MINUTES", "300"))
 STARTED = time.time()
@@ -122,14 +122,18 @@ def probe(path):
     }
 
 
-def convert(src, out, entry):
+def convert(src, out, entry, seconds):
     """H.264 (High, 4.1) and stereo AAC in MP4 with its index in front: what every browser, phone and television plays
-    as it is. Never made taller than the source."""
+    as it is. Never made taller than the source, and never larger than the film's share of the host (media.ceilings)."""
+    video, sound = ceilings(entry, seconds)
+    if video < 250:
+        raise RuntimeError(f"its share of the host ({share(entry) / 1e6:.0f} MB) leaves {video} kbit/s for the picture")
     scale = f"scale=-2:min({entry['height']}\\,ih):flags=lanczos,setsar=1,format=yuv420p"
-    sound = ["-map", "0:a:0?"] if entry.get("audio", True) else ["-an"]
-    run("ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", src, "-map", "0:v:0", *sound, "-vf", scale,
-        "-c:v", "libx264", "-preset", entry.get("preset", "medium"), "-crf", entry["crf"], "-profile:v", "high", "-level:v", "4.1",
-        "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-movflags", "+faststart", "-map_metadata", "-1", out)
+    audio = ["-map", "0:a:0?", "-c:a", "aac", "-b:a", f"{sound}k", "-ac", "2"] if sound else ["-an"]
+    run("ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", src, "-map", "0:v:0", "-vf", scale,
+        "-c:v", "libx264", "-preset", entry.get("preset", "slow"), "-crf", entry["crf"],
+        "-maxrate", f"{video}k", "-bufsize", f"{2 * video}k", "-profile:v", "high", "-level:v", "4.1",
+        *audio, "-movflags", "+faststart", "-map_metadata", "-1", out)
 
 
 def shard_of(i, n):
@@ -187,6 +191,20 @@ def main():
         say("notice", f"media.json lists {len(films)} of the {len(MEDIA)} films; missing: {', '.join(e['key'] for e in MEDIA if e['key'] not in films) or 'none'}")
         if wrong:
             say("warning", f"left out of media.json, as the file each was made from is not that film (a run takes it off the host): {'; '.join(wrong)}")
+        # What no film's meta names any more (a film made another way, a run stopped between the film and its meta)
+        # goes, and what the host keeps is weighed against the budget.
+        kept = {m["path"] for m in films.values()} | {m["path"] for e in MEDIA if (m := meta(e["key"])) and m.get("path")}
+        stored = gone = 0
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+            for o in page.get("Contents", []):
+                if re.match(r"v\d+/", o["Key"]) and o["Key"] not in kept:
+                    s3.delete_object(Bucket=bucket, Key=o["Key"])
+                    gone += o["Size"]
+                else:
+                    stored += o["Size"]
+        if gone:
+            say("notice", f"{gone / 1e6:.0f} MB of films no meta names any more were taken off the host")
+        say("warning" if stored > BUDGET else "notice", f"the host keeps {stored / 1e9:.2f} GB, of {BUDGET / 1e9:.0f} GB allowed (R2 is free up to 10 GB)")
         return
 
     work = Path(tempfile.mkdtemp(prefix="kinotk-media-"))
@@ -206,9 +224,9 @@ def main():
                 say("warning", f"{name}: no file on Commons fits ({entry.get('commons') or entry['search']}); the search found: {seen}")
                 failed += 1
                 # What was kept under this name before is not this film any more (or never was): it goes.
-                if s3 is not None and meta(name):
+                if s3 is not None and (old := meta(name)):
                     s3.delete_object(Bucket=bucket, Key=f"meta/{name}.json")
-                    s3.delete_object(Bucket=bucket, Key=f"v{PROFILE}/{name}")
+                    s3.delete_object(Bucket=bucket, Key=old.get("path") or f"v{PROFILE}/{name}")
                     say("notice", f"{name}: what was kept under this name is taken off the host")
                 continue
             pick = source(f, entry["height"])
@@ -233,10 +251,12 @@ def main():
                 print(f"fetching {line}", flush=True)
                 with urllib.request.urlopen(urllib.request.Request(pick["src"], headers={"User-Agent": UA}), timeout=120) as r, open(src, "wb") as w:
                     shutil.copyfileobj(r, w, 4 << 20)
-                convert(src, out, entry)
+                convert(src, out, entry, f["duration"])
                 shape = probe(out)
                 if abs(shape["duration"] - f["duration"]) > max(3, f["duration"] * 0.02):
                     raise RuntimeError(f"the converted film is {shape['duration']:.0f} s long, the source {f['duration']:.0f} s")
+                if shape["size"] > share(entry):
+                    raise RuntimeError(f"the converted film is {shape['size'] / 1e6:.0f} MB, more than its share of the host ({share(entry) / 1e6:.0f} MB)")
                 s3.upload_file(str(out), bucket, path, ExtraArgs={
                     "ContentType": "video/mp4", "CacheControl": "public, max-age=31536000, immutable",
                     "Metadata": {"source": urllib.parse.quote(f["title"]), "sha1": f["sha1"], "profile": str(PROFILE)}})
@@ -245,6 +265,9 @@ def main():
                          "license": f["license"] or entry["license"]}
                 s3.put_object(Bucket=bucket, Key=f"meta/{name}.json", Body=json.dumps(about, ensure_ascii=False).encode(),
                               ContentType="application/json; charset=utf-8", CacheControl="no-cache")
+                # The film as it was made before (another way of converting, or another file) goes: the host keeps one.
+                if have and have.get("path") and have["path"] != path:
+                    s3.delete_object(Bucket=bucket, Key=have["path"])
                 made += 1
                 say("notice", f'kept {line}: {shape["width"]}x{shape["height"]}, {shape["size"] / 1e6:.0f} MB')
             except Exception as e:  # noqa: BLE001 — the next film is tried all the same

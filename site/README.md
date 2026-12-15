@@ -60,6 +60,11 @@ storage is what its terms allow video from). The media workflow puts them there 
 film kept there gets a stand-in of the same shape in the library, `demo.json` names it, and both the web demo and the
 demo server send players to the host for it. Without the host, every film plays its stand-in reel.
 
+Everything on the host fits in 9 GB, so that it stays within R2's free 10 GB: `media.py` gives each film a share by
+its length and kind, and its bitrate is held down to it (Blender's films at most 3.2 Mbit/s in 1080p, the old films
+0.82 Mbit/s in 720p, with 128 or 96 kbit/s of sound). The listing takes off the host what no film names any more and
+says how much it keeps.
+
 ## Building
 
 ```sh

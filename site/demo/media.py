@@ -12,12 +12,40 @@ Commons, or else `search`, the words it is looked for by, and `title`, the film'
 must have in its name word for word, with every word of `also`; `minutes`, how long it is, which a file found must be
 within a sixth of; `height`, the picture's height on the host at most; `crf` and `preset`, x264's quality and speed for it;
 `audio`, False to leave the sound out; `credit`, the line its licence asks for, shown with the film.
+
+Everything the host keeps must fit in BUDGET, so that it stays within R2's free 10 GB: every film gets a share of it by
+its length and kind (`share`), and its picture's bitrate is held down so that the file cannot be larger (`ceilings`).
 """
 
 import re
 import unicodedata
 
 BLENDER = "Blender Foundation | studio.blender.org"
+
+# Bytes the host may keep: R2's free 10 GB, less a gigabyte for a film kept twice while it is being replaced.
+BUDGET = 9_000_000_000
+
+
+def rates(entry):
+    """The most a film's picture and sound may take, in kbit/s: Blender's films in 1080p, the old ones in 720p."""
+    video = 3200 if entry["height"] >= 1080 else 820
+    sound = 0 if entry.get("audio", True) is False else (128 if entry["height"] >= 1080 else 96)
+    return video, sound
+
+
+def share(entry):
+    """The bytes of BUDGET this film may take: shared out by length and bitrate, so that all of them fit together."""
+    weight = lambda e: e["minutes"] * sum(rates(e))  # noqa: E731
+    return BUDGET * weight(entry) / sum(weight(e) for e in MEDIA)
+
+
+def ceilings(entry, seconds):
+    """The picture's and the sound's bitrate for a film this many seconds long, in kbit/s, such that the file stays
+    within its share: the picture is held under its ceiling with a buffer of two seconds of it, and 2% is left for
+    the container."""
+    video, sound = rates(entry)
+    room = share(entry) / 1.02 - sound * 125 * seconds
+    return max(0, min(video, int(room / (125 * (seconds + 2))))), sound
 
 
 def plain(text):
@@ -63,25 +91,25 @@ MEDIA = [
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
 
     # ── Films whose makers died more than seventy years ago ──
-    dict(key="films/trip-to-the-moon.mp4", search="Le Voyage dans la Lune 1902 Méliès", title=["Voyage dans la Lune", "Trip to the Moon"], minutes=13, height=720, crf=23, preset="faster",
+    dict(key="films/trip-to-the-moon.mp4", search="Le Voyage dans la Lune 1902 Méliès", title=["Voyage dans la Lune", "Trip to the Moon"], minutes=13, height=720, crf=23,
          credit="Georges Méliès, 1902. Public domain.", license="Public domain"),
     # From a recent restoration: its new score is left out, and the film plays silent, as it was made.
-    dict(key="films/caligari.mp4", commons="File:Das Cabinet des Dr. Caligari.webm", minutes=75, height=720, crf=24, preset="faster",
+    dict(key="films/caligari.mp4", commons="File:Das Cabinet des Dr. Caligari.webm", minutes=75, height=720, crf=24,
          audio=False, credit="Robert Wiene, 1920. Public domain.", license="Public domain"),
-    dict(key="films/nosferatu.mp4", search="Nosferatu 1922 Murnau", title="Nosferatu", minutes=90, height=720, crf=24, preset="faster",
+    dict(key="films/nosferatu.mp4", search="Nosferatu 1922 Murnau", title="Nosferatu", minutes=90, height=720, crf=24,
          credit="F. W. Murnau, 1922. Public domain.", license="Public domain"),
-    dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", title="Sunrise", minutes=94, height=720, crf=24, preset="faster",
+    dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", title="Sunrise", minutes=94, height=720, crf=24,
          credit="F. W. Murnau, 1927. Public domain.", license="Public domain"),
-    dict(key="films/movie-camera.mp4", search="Man with a Movie Camera 1929 Vertov", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24, preset="faster",
+    dict(key="films/movie-camera.mp4", search="Man with a Movie Camera 1929 Vertov", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24,
          credit="Dziga Vertov, 1929. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", title=["Juve contre Fantômas", "Juve Against Fantômas"], minutes=61, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", title=["Juve contre Fantômas", "Juve Against Fantômas"], minutes=61, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
 ] + [
-    dict(key=f"shows/les-vampires-{n}.mp4", search=f"Les Vampires {title}", title="Les Vampires", also=[title], minutes=minutes, height=720, crf=24, preset="faster",
+    dict(key=f"shows/les-vampires-{n}.mp4", search=f"Les Vampires {title}", title="Les Vampires", also=[title], minutes=minutes, height=720, crf=24,
          credit="Louis Feuillade, 1915–1916. Public domain.", license="Public domain")
     for n, (title, minutes) in enumerate([
         ("La Tête coupée", 32), ("La Bague qui tue", 16), ("Le Cryptogramme rouge", 40), ("Le Spectre", 31),

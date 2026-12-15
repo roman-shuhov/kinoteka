@@ -1,7 +1,8 @@
 # The demo's real films: fetched from Wikimedia Commons, converted once into what every player plays as it is, and
 # kept on kinotk.com's media host (Cloudflare R2, https://media.kinotk.com) with media.json, which the site's build
 # reads (site/demo/make-media.py; the films are listed in site/demo/media.py). A film is made again only when its
-# file on Commons or the way films are converted changes. Needs the secrets KINOTK_R2_ACCESS_KEY_ID,
+# file on Commons or the way films are converted changes. All of it fits in 9 GB, within R2's free 10 GB (media.py's
+# BUDGET: each film's bitrate is held to its share). Needs the secrets KINOTK_R2_ACCESS_KEY_ID,
 # KINOTK_R2_SECRET_ACCESS_KEY and KINOTK_R2_ENDPOINT (an R2 token that may read and write the kinotk-media bucket);
 # without them it only says which file each film would come from.
 name: Demo films
