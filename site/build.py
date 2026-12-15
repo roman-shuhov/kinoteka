@@ -140,6 +140,51 @@ GUIDE_PAGE = """<!doctype html>
   <div class="wrap foot-row">
     <p><a class="wordmark" href="/">Kinoteka</a></p>
     <p>Open source under the MIT license, <a href="https://github.com/roman-shuhov/kinoteka">on GitHub</a>. Something wrong in this guide? <a href="https://github.com/roman-shuhov/kinoteka/issues">Tell us there</a>.</p>
+    <p><a href="/support/">Support</a> · <a href="/privacy/">Privacy</a></p>
+  </div>
+</footer>
+<script src="/site.js" defer></script>
+</body>
+</html>
+"""
+
+# A page of its own (site/pages/slug.md, as a guide is written): support and privacy, which the stores link to.
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{title}: Kinoteka</title>
+<meta name="description" content="{summary}">
+<meta name="theme-color" content="#0b1612">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="/" aria-label="Kinoteka, home">Kinoteka</a>
+    <nav aria-label="Site">
+      <a href="/demo/">Demo</a>
+      <a href="/guides/docker/">Guides</a>
+      <a href="https://github.com/roman-shuhov/kinoteka">GitHub</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap guide">
+  <main id="main" class="doc">
+    <h1>{title}</h1>
+    <p class="summary">{summary}</p>
+{body}
+  </main>
+</div>
+<footer class="foot">
+  <div class="wrap foot-row">
+    <p><a class="wordmark" href="/">Kinoteka</a></p>
+    <p>Open source under the MIT license, <a href="https://github.com/roman-shuhov/kinoteka">on GitHub</a>. The apps are published by <a href="https://termit.group">TermiT LLC</a>.</p>
+    <p><a href="/support/">Support</a> · <a href="/privacy/">Privacy</a></p>
   </div>
 </footer>
 <script src="/site.js" defer></script>
@@ -156,6 +201,17 @@ def guides():
         meta = dict(line.split(": ", 1) for line in head.strip().splitlines())
         out.append({"slug": path.stem.split("-", 1)[1], "title": meta["title"], "summary": meta["summary"], "body": body})
     return out
+
+def write_pages(dist):
+    """site/pages/slug.md at /slug/: written as a guide is, a title and a summary, then Markdown."""
+    import html, markdown
+    for path in sorted((SITE / "pages").glob("*.md")):
+        head, body = path.read_text(encoding="utf-8").split("\n---\n", 1)
+        meta = dict(line.split(": ", 1) for line in head.strip().splitlines())
+        page = PAGE.format(title=html.escape(meta["title"]), summary=html.escape(meta["summary"]),
+                           body=markdown.markdown(body, extensions=["fenced_code", "tables"]))
+        (dist / path.stem).mkdir(parents=True, exist_ok=True)
+        (dist / path.stem / "index.html").write_text(page, encoding="utf-8")
 
 def write_guides(dist, all_guides):
     import html, markdown
@@ -257,6 +313,7 @@ def main():
     (DIST / "img").mkdir(exist_ok=True)
     all_guides = guides()
     write_guides(DIST, all_guides)
+    write_pages(DIST)
     import html as _html
     index = (DIST / "index.html").read_text(encoding="utf-8")
     index = index.replace("<!-- shelf -->", shelf(DIST))
