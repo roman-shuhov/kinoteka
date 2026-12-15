@@ -772,6 +772,8 @@ export default {
   'Title, year, actor, director… or @': 'Название, год, актёр, режиссёр… или @',
   Rating: 'Рейтинг',
   Added: 'Добавлено',
+  'Best known': 'Известные',
+  Date: 'Дата',
   'Movies or shows': 'Фильмы или сериалы',
   ascending: 'по возрастанию',
   descending: 'по убыванию',

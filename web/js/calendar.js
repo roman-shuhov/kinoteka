@@ -1,7 +1,7 @@
 // The release calendar: a year as a ring of its months, zoomed out to its decade and to every decade of film, or in to
 // a month's weeks and a week's days. Each part of the ring says how many films came out then (TMDB's count, rough)
 // and how many of them are in the library; a month, a week or a day lists its films, the library's first and TMDB's
-// best known after them, dimmed. Films still to come are in it too.
+// best known after them, dimmed, in the order chosen: best known, rating, date or title. Films still to come are in it too.
 
 import { api } from './api.js';
 import { h, icon, posterCard, dialog } from './ui.js';
@@ -15,6 +15,10 @@ const COUNTRIES = ['US', 'GB', 'CA', 'AU', 'IE', 'NZ', 'DE', 'AT', 'CH', 'FR', '
   'PL', 'CZ', 'HU', 'RO', 'BG', 'GR', 'UA', 'BY', 'RU', 'KZ', 'GE', 'TR', 'IL', 'AE', 'IN', 'CN', 'HK', 'TW', 'JP', 'KR', 'TH', 'ID',
   'PH', 'SG', 'MY', 'BR', 'MX', 'AR', 'CL', 'CO', 'ZA', 'EG', 'NG'];
 const DEFAULT_COUNTRY = 'US';
+/** The orders a list of films can be put in: what each is called, drawn with, and which way it starts. */
+const ORDERS = { known: ['Best known', 'known', 'desc'], rating: ['Rating', 'star', 'desc'], date: ['Date', 'calendar', 'asc'], title: ['Title', 'az', 'asc'] };
+/** Fewer votes than this say little about a film: by rating, such films come after the others. */
+const FEW_VOTES = 10;
 /** Where the calendar was narrowed to last, in this browser. */
 const kept = {
   get(key, fallback) { try { return localStorage.getItem(`calendar.${key}`) ?? fallback; } catch { return fallback; } },
@@ -241,9 +245,12 @@ function fromQuery(query) {
   const wanted = query.get('pick');
   const person = (role) => (/^\d+$/.test(query.get(role) || '') ? { id: Number(query.get(role)), name: query.get(`${role}_name`) || '' } : null);
   const country = query.has('country') ? query.get('country') : kept.get('country', DEFAULT_COUNTRY);
+  const sort = ORDERS[kept.get('sort', '')] ? kept.get('sort', '') : 'known';
   return {
     period: p,
     picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list),
+    sort,
+    order: ['asc', 'desc'].includes(kept.get('order', '')) ? kept.get('order', '') : ORDERS[sort][2],
     filters: { country: country === 'any' || COUNTRIES.includes(country) ? country : DEFAULT_COUNTRY, actor: person('actor'), director: person('director'), q: query.get('q') || '' },
   };
 }
@@ -299,6 +306,45 @@ function filterBar(state, change) {
   return h('div', { class: 'cal-filters' },
     h('label', { class: 'cal-country' }, h('span', {}, t('Released in')), country),
     person('actor'), person('director'), h('label', { class: 'cal-words' }, icon('search'), words), hint);
+}
+
+/** The order of a list, one press each: best known, rating, date, title; pressed again, it turns round. */
+function orderBar(state, change) {
+  return h('div', { class: 'pills cal-sort', role: 'group', 'aria-label': t('Sort by') }, Object.keys(ORDERS).map((key) => {
+    const [name, glyph, first] = ORDERS[key];
+    const on = state.sort === key;
+    const order = on ? state.order : first;
+    const label = on ? `${t(name)}, ${order === 'asc' ? t('ascending') : t('descending')}` : t`Sort by ${t(name).toLowerCase()}`;
+    return h('button', { type: 'button', class: 'pill', 'aria-pressed': String(on), title: label, 'aria-label': label,
+      onclick: () => change(on ? { order: order === 'asc' ? 'desc' : 'asc' } : { sort: key, order: first }) },
+    icon(glyph), h('span', { class: 'pill-label' }, t(name)), on ? icon(order === 'asc' ? 'up' : 'down') : null);
+  }));
+}
+
+/**
+ * Films in the order chosen. TMDB's come best known first and the library's in the order they came out, and each
+ * stays so where the order chosen says nothing about it. By rating, films nobody rated come last either way, and
+ * among TMDB's a rating from a handful of votes comes after the others.
+ */
+function inOrder(list, sort, order, own = false) {
+  const way = order === 'asc' ? 1 : -1;
+  const byTitle = (a, b) => a.title.localeCompare(b.title, lang(), { numeric: true, sensitivity: 'base' });
+  const out = list.slice();
+  if (sort === 'title') {
+    out.sort((a, b) => way * byTitle(a, b));
+  } else if (sort === 'rating') {
+    const group = (f) => (!f.rating ? 2 : !own && (f.votes || 0) < FEW_VOTES ? 1 : 0);
+    out.sort((a, b) => group(a) - group(b) || way * ((a.rating || 0) - (b.rating || 0)) || byTitle(a, b));
+  } else if (sort === 'date') {
+    if (own) {
+      if (order === 'desc') out.reverse();
+    } else {
+      out.sort((a, b) => Number(!a.date) - Number(!b.date) || way * (a.date || '').localeCompare(b.date || '') || byTitle(a, b));
+    }
+  } else if (!own && order === 'asc') {
+    out.reverse();
+  }
+  return out;
 }
 
 /** A window that finds an actor or a director by name: the library's first, TMDB's after them. */
@@ -473,23 +519,37 @@ export async function calendarView(ctx) {
     if (mine !== shown) return;
     const owned = new Set(answer.own.map((it) => it.id));
     const others = answer.films.filter((f) => !f.item || !owned.has(f.item));
-    const out = [head];
-    if (answer.own.length) {
-      out.push(h('section', { class: 'section flush' }, h('h3', {}, t('In your library'), h('span', { class: 'count' }, String(answer.own.length))),
-        h('div', { class: 'grid' }, answer.own.map((it) => posterCard(it, { score: it.rating })))));
-    }
-    if (others.length) {
-      out.push(h('section', { class: 'section flush' },
-        h('h3', {}, future ? t('Coming out then') : t('Out then'), h('span', { class: 'count' }, answer.count && answer.count > others.length
-          ? (listed(state.filters) ? t('the {0} best known of {1}', others.length, number(answer.count)) : t('the {0} best known of about {1}', others.length, number(answer.count)))
-          : String(others.length))),
-        h('div', { class: 'grid' }, others.map((f) => filmCard(f)))));
-    }
-    if (!answer.own.length && !others.length) {
-      if (answer.tmdb_note) out.push(h('p', { class: 'hint' }, t('TMDB could not be asked ({0}), and none of your films came out then.', tServer(answer.tmdb_note))));
-      else if (!answer.count) out.push(h('p', { class: 'hint' }, t('No films came out then.')));
-    }
-    panel.replaceChildren(...out);
+    /** The lists, in the order chosen: drawn again from the same answer when the order changes. */
+    const fill = () => {
+      const out = [head];
+      if (answer.own.length + others.length > 1) {
+        out.push(orderBar(state, (change) => {
+          Object.assign(state, change);
+          kept.set('sort', state.sort);
+          kept.set('order', state.order);
+          fill();
+          // The pill pressed was drawn again: the keyboard stays on it.
+          panel.querySelector('.cal-sort [aria-pressed="true"]')?.focus();
+        }));
+      }
+      if (answer.own.length) {
+        out.push(h('section', { class: 'section flush' }, h('h3', {}, t('In your library'), h('span', { class: 'count' }, String(answer.own.length))),
+          h('div', { class: 'grid' }, inOrder(answer.own, state.sort, state.order, true).map((it) => posterCard(it, { score: it.rating })))));
+      }
+      if (others.length) {
+        out.push(h('section', { class: 'section flush' },
+          h('h3', {}, future ? t('Coming out then') : t('Out then'), h('span', { class: 'count' }, answer.count && answer.count > others.length
+            ? (listed(state.filters) ? t('the {0} best known of {1}', others.length, number(answer.count)) : t('the {0} best known of about {1}', others.length, number(answer.count)))
+            : String(others.length))),
+          h('div', { class: 'grid' }, inOrder(others, state.sort, state.order).map((f) => filmCard(f)))));
+      }
+      if (!answer.own.length && !others.length) {
+        if (answer.tmdb_note) out.push(h('p', { class: 'hint' }, t('TMDB could not be asked ({0}), and none of your films came out then.', tServer(answer.tmdb_note))));
+        else if (!answer.count) out.push(h('p', { class: 'hint' }, t('No films came out then.')));
+      }
+      panel.replaceChildren(...out);
+    };
+    fill();
   }
 
   ctx.cleanup(() => { drawn += 1; shown += 1; });
