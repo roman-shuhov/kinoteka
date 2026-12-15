@@ -633,6 +633,9 @@ pub fn audio_list(f: &FileRow) -> Vec<serde_json::Value> {
 
 pub fn file_json(f: &FileRow) -> serde_json::Value {
     let p = f.probe.as_ref();
+    // What can be asked for instead of the file as it is, and what each sends in a second at most: a page offers
+    // them before anything plays, for watching here, on a television, or for keeping.
+    let qualities = p.and_then(|p| p.video.as_ref()).map(|v| crate::media::decide::quality_options(v.height)).unwrap_or_default();
     json!({
         "id": f.id,
         "role": f.role,
@@ -648,6 +651,8 @@ pub fn file_json(f: &FileRow) -> serde_json::Value {
         "duration": p.map(|p| p.duration),
         "bitrate": p.map(|p| p.bitrate),
         "video": p.and_then(|p| p.video.clone()),
+        "quality_kbps": crate::media::decide::quality_rates(&qualities),
+        "qualities": qualities,
         "audio": audio_list(f),
         "subtitles": subtitle_list(f),
         "chapters": p.map(|p| p.chapters.clone()).unwrap_or_default(),
@@ -712,9 +717,27 @@ pub fn images_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_jso
 
 /// Records playback progress; returns true when this call marked the item played.
 pub fn save_progress(conn: &Connection, item: i64, position: f64, duration: f64, finished: bool) -> rusqlite::Result<bool> {
-    let now = crate::util::now();
-    let was_played: bool =
-        conn.query_row("SELECT played FROM playstate WHERE item_id=?1", [item], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0) != 0;
+    Ok(save_progress_at(conn, item, position, duration, finished, None)? == Some(true))
+}
+
+/// Records playback progress that happened at `at` (now, when none is given): a film watched with no way to the
+/// server is told of afterwards. Nothing when the title has been watched or marked since then: what is newer
+/// stands. Otherwise whether this call marked the item played.
+pub fn save_progress_at(
+    conn: &Connection,
+    item: i64,
+    position: f64,
+    duration: f64,
+    finished: bool,
+    at: Option<i64>,
+) -> rusqlite::Result<Option<bool>> {
+    let now = at.map_or_else(crate::util::now, |at| at.min(crate::util::now()));
+    let before: Option<(i64, i64)> =
+        conn.query_row("SELECT played, updated_at FROM playstate WHERE item_id=?1", [item], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if at.is_some() && before.is_some_and(|(_, updated)| updated > now) {
+        return Ok(None);
+    }
+    let was_played = before.is_some_and(|(played, _)| played != 0);
     let done =
         finished || (duration > 60.0 && position >= duration * 0.92) || (duration > 0.0 && duration <= 60.0 && position >= duration - 3.0);
     if done {
@@ -731,7 +754,7 @@ pub fn save_progress(conn: &Connection, item: i64, position: f64, duration: f64,
             params![item, position, duration, now],
         )?;
     }
-    Ok(done && !was_played)
+    Ok(Some(done && !was_played))
 }
 
 /// Marks an item (and everything below it) as played or not.
@@ -771,6 +794,29 @@ mod tests {
     fn titles(c: &Connection, text: &str) -> Vec<String> {
         let q = ItemQuery { kind: Some("movie".into()), q: Some(text.into()), ..Default::default() };
         query_items(c, &q).unwrap().items.into_iter().map(|i| i.title).collect()
+    }
+
+    #[test]
+    fn what_was_watched_away_from_the_server_is_told_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0)", []).unwrap();
+        let id = film(&c, "Heat", 1995, "");
+        let place = |c: &Connection| -> (f64, i64) {
+            c.query_row("SELECT position, updated_at FROM playstate WHERE item_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let now = crate::util::now();
+        // An hour ago, on a plane: nothing newer is known, so it stands, with when it happened.
+        assert_eq!(save_progress_at(&c, id, 600.0, 6000.0, false, Some(now - 3600)).unwrap(), Some(false));
+        assert_eq!(place(&c), (600.0, now - 3600));
+        // Watched further at home since: what the phone tells of an earlier evening is left aside.
+        assert!(!save_progress(&c, id, 900.0, 6000.0, false).unwrap());
+        assert_eq!(save_progress_at(&c, id, 700.0, 6000.0, false, Some(now - 1800)).unwrap(), None);
+        assert_eq!(place(&c).0, 900.0);
+        // A clock that runs ahead is no way to win: its time counts as now.
+        assert_eq!(save_progress_at(&c, id, 5900.0, 6000.0, false, Some(now + 86_400)).unwrap(), Some(true));
+        assert!(place(&c).1 <= crate::util::now());
     }
 
     #[test]

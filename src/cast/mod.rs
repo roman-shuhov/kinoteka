@@ -26,7 +26,7 @@ pub mod wire;
 use crate::api::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::Flow;
-use crate::media::decide::{asked_height, decide, quality_options, quality_rates, source_told, Caps, Method, PlayRequest};
+use crate::media::decide::{asked_height, decide, quality_options, quality_rates, source_told, Caps, Method, PlayRequest, ORIGINAL};
 use crate::media::hls::HlsManager;
 use crate::model;
 use link::{Cmd, Link, Media, State, Status, TextTrack, HLS};
@@ -124,6 +124,8 @@ struct Now {
     qualities: Vec<u32>,
     /// The conversion as a player is told of it; `None` when the file goes as it is.
     transcode: Option<Value>,
+    /// What tells this picture of the film from another: a conversion's own word, or `original`.
+    variant: String,
     /// The film's own picture.
     source: Option<Value>,
     /// The file's own size.
@@ -142,6 +144,7 @@ impl Now {
             "qualities": self.qualities,
             "quality_kbps": quality_rates(&self.qualities),
             "transcode": self.transcode,
+            "variant": self.variant,
             "source": self.source,
             "flow": crate::flow::told(&self.flow, self.session.as_deref(), hls, self.bytes),
         })
@@ -593,17 +596,17 @@ async fn prepare(
     let ask =
         PlayRequest { caps: Some(tv_caps()), audio, quality: quality.map(|h| h.to_string()), force_transcode: false, start: Some(start) };
     let decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
-    let (session, mime, duration, transcode) = match decision.method {
-        Method::Direct => (None, mime_of(&file.path), probe.duration, None),
+    let (session, mime, duration, transcode, variant) = match decision.method {
+        Method::Direct => (None, mime_of(&file.path), probe.duration, None, ORIGINAL.to_string()),
         Method::Transcode(spec) => {
             if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
                 return Err(AppError::unavailable(
                     "this film needs converting for a television, but ffmpeg with H.264 encoding is not available on the server",
                 ));
             }
-            let (duration, told) = (spec.duration, spec.describe());
+            let (duration, told, variant) = (spec.duration, spec.describe(), spec.variant(file.id, file.size));
             let s = app.hls.create(file.item_id, file.id, *spec, start).await;
-            (Some(s.id.clone()), HLS, duration, Some(told))
+            (Some(s.id.clone()), HLS, duration, Some(told), variant)
         }
     };
     let key = crate::util::random_hex(16);
@@ -639,6 +642,7 @@ async fn prepare(
         quality,
         qualities,
         transcode,
+        variant,
         source: source_told(&probe, file.size),
         bytes: file.size,
         flow,
