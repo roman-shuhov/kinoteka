@@ -12,9 +12,14 @@
 //!   the two takes what is its own there (see `scan::walk`), so a show kept
 //!   among the films is a show, and not a handful of films.
 //!
+//! Shows that are found join the library of shows there is, as one more of
+//! its folders: there is one Shows tab, however many places the shows are kept
+//! in. Without one, they become one.
+//!
 //! Only shows are added so: films, photos and home videos stay what the owner
-//! chose. A library of shows the owner removes is not added again, and the
-//! setting [`SETTING`] turns the whole of it off.
+//! chose. A folder of shows the owner takes away again, with its library or
+//! out of it, is not added again, and the setting [`SETTING`] turns the whole
+//! of it off.
 
 use crate::db::Db;
 use crate::error::Result;
@@ -206,18 +211,18 @@ pub fn forget(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// A library of shows this module made of folders that are all among `paths`. Someone adding their shows by hand
-/// a moment after the server came upon them (the setup wizard does, one library after another) means that library,
-/// and gets it under their own name instead of a second one over the same folder.
-pub fn made_of(db: &Db, conn: &rusqlite::Connection, paths: &[String]) -> rusqlite::Result<Option<i64>> {
+/// A library of shows this module made that has one of `paths` among its folders, with those folders. Someone
+/// adding their shows by hand a moment after the server came upon them (the setup wizard does, one library after
+/// another) means that library, and gets it under their own name instead of a second one over the same folder.
+pub fn made_of(db: &Db, conn: &rusqlite::Connection, paths: &[String]) -> rusqlite::Result<Option<(i64, Vec<String>)>> {
     for id in made_here(db) {
         let theirs: Option<String> =
             rusqlite::OptionalExtension::optional(
                 conn.query_row("SELECT paths FROM libraries WHERE id=?1 AND kind='shows'", [id], |r| r.get(0)),
             )?;
         let theirs: Vec<String> = theirs.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default();
-        if !theirs.is_empty() && theirs.iter().all(|p| paths.contains(p)) {
-            return Ok(Some(id));
+        if theirs.iter().any(|p| paths.contains(p)) {
+            return Ok(Some((id, theirs)));
         }
     }
     Ok(None)
@@ -263,16 +268,20 @@ fn name_for(taken: &[String], folder: &str, russian: bool) -> String {
     (2..).map(|n| format!("{usual} {n}")).find(|name| free(name)).unwrap_or_else(|| usual.to_string())
 }
 
-/// A library this module made.
+/// A folder of shows that was given to a library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Added {
+    /// The library of shows it is in now, and that library's name.
     pub id: i64,
     pub name: String,
     pub found: Found,
+    /// It joined a library that was there; otherwise the library was made for it.
+    pub joined: bool,
 }
 
-/// Looks, after a scan of `scanned`, and makes a library of shows of each folder found. The caller has them
-/// scanned, and the films library they were found among scanned again, so that it lets go of them.
+/// Looks, after a scan of `scanned`, and gives each folder of shows found to the library of shows: the first there
+/// is, or one made for them. The caller has that library scanned, and the films library the shows were found among
+/// scanned again, so that it lets go of them.
 pub fn add_found(db: &Db, scanned: i64) -> Result<Vec<Added>> {
     if !enabled(db) {
         return Ok(Vec::new());
@@ -294,27 +303,43 @@ pub fn add_found(db: &Db, scanned: i64) -> Result<Vec<Added>> {
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    let russian = crate::api::system::ui_language(db) == "ru";
     let c = db.get()?;
-    let mut names: Vec<String> = {
-        let mut stmt = c.prepare("SELECT name FROM libraries")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
+    // The library the shows go to: its id, its name and its folders.
+    let mut home: Option<(i64, String, Vec<String>)> = match libraries.iter().find(|l| l.kind == "shows") {
+        Some(l) => Some((l.id, c.query_row("SELECT name FROM libraries WHERE id=?1", [l.id], |r| r.get(0))?, l.paths.clone())),
+        None => None,
     };
+    let mut made = None;
     let mut added = Vec::new();
     for f in found {
-        let folder = Path::new(&f.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = name_for(&names, &folder, russian);
-        c.execute(
-            "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, 'shows', ?2, ?3)",
-            params![name, serde_json::to_string(&[&f.path])?, crate::util::now()],
-        )?;
-        names.push(name.clone());
-        added.push(Added { id: c.last_insert_rowid(), name, found: f });
+        let joined = home.is_some();
+        let (id, name, paths) = match home.as_mut() {
+            Some(home) => home,
+            None => {
+                let names: Vec<String> = {
+                    let mut stmt = c.prepare("SELECT name FROM libraries")?;
+                    let rows = stmt.query_map([], |r| r.get(0))?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                let folder = Path::new(&f.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = name_for(&names, &folder, crate::api::system::ui_language(db) == "ru");
+                c.execute(
+                    "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, 'shows', '[]', ?2)",
+                    params![name, crate::util::now()],
+                )?;
+                made = Some(c.last_insert_rowid());
+                home.insert((c.last_insert_rowid(), name, Vec::new()))
+            }
+        };
+        paths.push(f.path.clone());
+        c.execute("UPDATE libraries SET paths=?1 WHERE id=?2", params![serde_json::to_string(&paths)?, *id])?;
+        added.push(Added { id: *id, name: name.clone(), found: f, joined });
     }
-    let mut made = made_here(db);
-    made.extend(added.iter().map(|a| a.id));
-    db.set_setting(MADE_HERE, &serde_json::to_string(&made)?)?;
+    if let Some(id) = made {
+        let mut all = made_here(db);
+        all.push(id);
+        db.set_setting(MADE_HERE, &serde_json::to_string(&all)?)?;
+    }
     let mut among = among_films(db);
     let before = among.len();
     for a in added.iter().filter(|a| a.found.among.is_some()) {
@@ -443,10 +468,13 @@ mod tests {
     }
 
     #[test]
-    fn found_shows_become_a_library_once_and_a_removed_one_stays_away() {
+    fn found_shows_become_a_library_or_join_the_one_there_is_and_what_is_removed_stays_away() {
         let tmp = tempfile::tempdir().unwrap();
         let r = tmp.path().join("video");
-        touch(&r, &["Movies/Heat (1995)/Heat (1995).mkv", "TV/Lost/Season 1/Lost.S01E01.mkv"]);
+        touch(
+            &r,
+            &["Movies/Heat (1995)/Heat (1995).mkv", "TV/Lost/Season 1/Lost.S01E01.mkv", "Anime/Akira Show/Season 1/Akira.S01E01.mkv"],
+        );
         let db = Db::open(&tmp.path().join("k.db")).unwrap();
         let films = lib(1, "movies", &r.join("Movies"));
         db.get()
@@ -456,35 +484,53 @@ mod tests {
                 [serde_json::to_string(&films.paths).unwrap()],
             )
             .unwrap();
-        let tv = fs::canonicalize(r.join("TV")).unwrap().to_string_lossy().into_owned();
+        let real = |name: &str| fs::canonicalize(r.join(name)).unwrap().to_string_lossy().into_owned();
+        let (tv, anime) = (real("TV"), real("Anime"));
+        let stored = |id: i64| -> (String, String, Vec<String>) {
+            let (kind, name, paths): (String, String, String) = db
+                .get()
+                .unwrap()
+                .query_row("SELECT kind, name, paths FROM libraries WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            (kind, name, serde_json::from_str(&paths).unwrap())
+        };
 
         db.set_setting(SETTING, "0").unwrap();
         assert_eq!(add_found(&db, 1).unwrap(), [], "switched off, nothing is added");
         db.set_setting(SETTING, "1").unwrap();
+        // No library of shows yet: one is made for the first folder found, and the second joins it.
         let added = add_found(&db, 1).unwrap();
-        assert_eq!(added.len(), 1);
-        assert_eq!((added[0].name.as_str(), &added[0].found), ("TV shows", &Found { path: tv.clone(), among: None }));
-        let stored: (String, String) = db
-            .get()
-            .unwrap()
-            .query_row("SELECT kind, paths FROM libraries WHERE id=?1", [added[0].id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap();
-        assert_eq!(stored, ("shows".to_string(), serde_json::to_string(&[&tv]).unwrap()));
-        assert_eq!(add_found(&db, 1).unwrap(), [], "what is a library already is not found again");
+        assert_eq!(
+            added.iter().map(|a| (a.found.path.as_str(), a.joined)).collect::<Vec<_>>(),
+            [(anime.as_str(), false), (tv.as_str(), true)]
+        );
+        let id = added[0].id;
+        assert!(added.iter().all(|a| a.id == id && a.name == "TV shows"));
+        assert_eq!(stored(id), ("shows".to_string(), "TV shows".to_string(), vec![anime.clone(), tv.clone()]));
+        assert_eq!(add_found(&db, 1).unwrap(), [], "what is in a library already is not found again");
+
         // Someone who adds these shows by hand means the library just made; of other folders, or once it is theirs, none.
         let c = db.get().unwrap();
-        assert_eq!(made_of(&db, &c, std::slice::from_ref(&tv)).unwrap(), Some(added[0].id));
-        assert_eq!(made_of(&db, &c, &[tv.clone(), "/elsewhere".to_string()]).unwrap(), Some(added[0].id));
+        assert_eq!(made_of(&db, &c, std::slice::from_ref(&tv)).unwrap(), Some((id, vec![anime.clone(), tv.clone()])));
         assert_eq!(made_of(&db, &c, &["/elsewhere".to_string()]).unwrap(), None);
-        forget(&db, added[0].id).unwrap();
+        forget(&db, id).unwrap();
         assert_eq!(made_of(&db, &c, std::slice::from_ref(&tv)).unwrap(), None);
         drop(c);
 
-        // The owner removes it: it stays away, until they make a library of the folder themselves and remove that.
-        db.get().unwrap().execute("DELETE FROM libraries WHERE id=?1", [added[0].id]).unwrap();
-        leave_alone(&db, std::slice::from_ref(&tv)).unwrap();
+        // The owner takes one folder out of the library: it stays out. What they take up again themselves and then
+        // drop with the whole library stays away as well.
+        db.get()
+            .unwrap()
+            .execute("UPDATE libraries SET paths=?1 WHERE id=?2", params![serde_json::to_string(&[&tv]).unwrap(), id])
+            .unwrap();
+        leave_alone(&db, std::slice::from_ref(&anime)).unwrap();
         assert_eq!(add_found(&db, 1).unwrap(), []);
-        taken_up(&db, std::slice::from_ref(&tv)).unwrap();
-        assert_eq!(add_found(&db, 1).unwrap().len(), 1);
+        taken_up(&db, std::slice::from_ref(&anime)).unwrap();
+        let again = add_found(&db, 1).unwrap();
+        assert_eq!(again.iter().map(|a| (a.id, a.found.path.as_str(), a.joined)).collect::<Vec<_>>(), [(id, anime.as_str(), true)]);
+        assert_eq!(stored(id).2, [tv.clone(), anime.clone()]);
+        db.get().unwrap().execute("DELETE FROM libraries WHERE id=?1", [id]).unwrap();
+        leave_alone(&db, &[tv, anime]).unwrap();
+        assert_eq!(add_found(&db, 1).unwrap(), []);
     }
 }

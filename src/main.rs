@@ -534,17 +534,14 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
                             app.scanner.rewatch();
                         }
                         for a in added {
+                            let how = if a.joined { "they join the library" } else { "they are the library" };
                             match a.found.among {
                                 Some(films) => {
-                                    tracing::info!(
-                                        "found TV shows among the films in {}: they are the library \"{}\" now",
-                                        a.found.path,
-                                        a.name
-                                    );
+                                    tracing::info!("found TV shows among the films in {}: {how} \"{}\" now", a.found.path, a.name);
                                     // The films library lets go of what it took for films.
                                     app.scanner.request(films);
                                 }
-                                None => tracing::info!("found TV shows in {}: added as the library \"{}\"", a.found.path, a.name),
+                                None => tracing::info!("found TV shows in {}: {how} \"{}\" now", a.found.path, a.name),
                             }
                             app.scanner.request(a.id);
                         }

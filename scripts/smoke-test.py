@@ -503,8 +503,27 @@ def main():
         check("TV shows the server comes upon are added by themselves, unless someone turns that off", get("/settings").get("libraries.find_shows") is True)
 
         print("Libraries and scanning")
-        for name, kind in [("Movies", "movies"), ("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")]:
-            call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(media, kind)]})
+        # The films first, and nothing else: the shows that lie in the folder beside them become a library by
+        # themselves once the films are scanned. Then the rest by hand, the shows among them, as the setup wizard
+        # adds them a moment later: the library the server has just made is the one meant.
+        call("POST", "/libraries", {"name": "Movies", "kind": "movies", "paths": [os.path.join(media, "movies")]})
+        for _ in range(300):
+            libs = get("/libraries")["libraries"]
+            if len(libs) == 2 and all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
+                break
+            time.sleep(0.2)
+        found = [l for l in libs if l["kind"] == "shows"]
+        check("shows in a folder beside the films become a library by themselves",
+              [(l["name"], l["paths"], l["item_count"]) for l in found] == [("TV shows", [os.path.realpath(os.path.join(media, "shows"))], 2)]
+              and len(libs) == 2, str([(l["name"], l["kind"], l["paths"]) for l in libs]))
+        by_hand = {}
+        for name, kind in [("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")]:
+            by_hand[name] = call("POST", "/libraries", {"name": name, "kind": kind, "paths": [os.path.join(media, kind)]})
+        libs = get("/libraries")["libraries"]
+        check("added by hand a moment later, they are that library under the name given, not a second one",
+              by_hand["Shows"].get("id") == (found[0]["id"] if found else None)
+              and [(l["name"], l["kind"]) for l in libs] == [("Movies", "movies"), ("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")],
+              str(by_hand) + str([(l["id"], l["name"]) for l in libs]))
         for _ in range(600):
             libs = get("/libraries")["libraries"]
             if all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
@@ -2505,6 +2524,7 @@ def main():
         print("TV shows the server comes upon (second server)")
         # Films in a folder with two shows among them, one in a season's folder and one lying loose; beside it a folder
         # of shows nobody told the server about, whose name is misspelt and says nothing; more films; and a NAS's bin.
+        # This server has a library of shows already: what is found joins it, as more of its folders.
         upon = os.path.join(tmp, "upon")
         for rel in ["Films/Heat (1995)/Heat (1995).mkv", "Films/Alien (1979).mkv",
                     "Films/Lost/Season 01/Lost S01E01.mkv", "Films/Lost/Season 01/Lost S01E02.mkv",
@@ -2514,62 +2534,59 @@ def main():
                     "More Films/Up (2009)/Up (2009).mkv", "#recycle/Gone/Gone.S01E01.mkv", "#recycle/Gone/Gone.S01E02.mkv"]:
             os.makedirs(os.path.dirname(os.path.join(upon, rel)), exist_ok=True)
             shutil.copyfile(clip, os.path.join(upon, rel))
-        before = {l["id"] for l in scans_done().values()}
+        before = scans_done()
+        shows_lib, shows_before = before["Сериалы"]["id"], before["Сериалы"]["paths"]
 
-        def upon_libs(want=None):
-            """The libraries on these folders once every scan has ended, and what was added since this part began."""
+        def upon_shows(want):
+            """Which of these folders the library of shows has, once it has just `want` of them and every scan has ended."""
             for _ in range(300):
                 libs = call("GET", "/libraries", headers=home)["libraries"]
-                mine = {os.path.relpath(l["paths"][0], upon): l for l in libs if l["paths"][0].startswith(upon) and l["kind"] == "shows"}
-                if (want is None or set(mine) == want) and all(l["scanned_at"] and not (l["scan"] or {}).get("running") and not (l["scan"] or {}).get("queued") for l in libs):
+                mine = [os.path.relpath(p, upon) for l in libs if l["id"] == shows_lib for p in l["paths"] if p.startswith(upon)]
+                if sorted(mine) == sorted(want) and all(l["scanned_at"] and not (l["scan"] or {}).get("running") and not (l["scan"] or {}).get("queued") for l in libs):
                     break
                 time.sleep(0.2)
-            return mine, [l for l in libs if l["id"] not in before]
+            return sorted(mine), {l["id"]: l for l in libs}
 
         def titles_in(kind, lib):
             return sorted(i["title"] for i in call("GET", f"/items?kind={kind}&library={lib}&limit=200", headers=home)["items"])
 
         upon_films = call("POST", "/libraries", {"name": "Upon films", "kind": "movies", "paths": [os.path.join(upon, "Films")]}, headers=home)["id"]
-        before.add(upon_films)
         time.sleep(1)
-        mine, added = upon_libs()
+        mine, libs = upon_shows([])
         check("switched off, nothing is added, and a show among the films is taken for films",
-              mine == {} and added == [] and len(titles_in("movie", upon_films)) == 6, str(sorted(mine)) + str(titles_in("movie", upon_films)))
+              mine == [] and len(libs) == len(before) + 1 and len(titles_in("movie", upon_films)) == 6, str(mine) + str(titles_in("movie", upon_films)))
+        shows_then = titles_in("show", shows_lib)
         call("PUT", "/settings", {"libraries.find_shows": True}, headers=home)
         call("POST", f"/libraries/{upon_films}/scan", headers=home)
-        mine, added = upon_libs({"Films", "TW Shows"})
+        mine, libs = upon_shows(["Films", "TW Shows"])
         time.sleep(1)
-        mine, added = upon_libs({"Films", "TW Shows"})
-        among, beside = mine.get("Films", {}), mine.get("TW Shows", {})
-        check("shows among the films become a library of the same folder, and the films stay films",
-              among.get("name") == "TV shows" and titles_in("show", among.get("id")) == ["Lost", "The Wire"] and len(titles_in("episode", among.get("id"))) == 4
-              and titles_in("movie", upon_films) == ["Alien", "Heat"], str(among)[:200] + str(titles_in("movie", upon_films)))
-        check("a folder of shows beside a library becomes one too, whatever it is called and however its shows are numbered",
-              beside.get("name") == "TW Shows" and titles_in("show", beside.get("id")) == ["Fargo", "Old Show"] and len(titles_in("episode", beside.get("id"))) == 5,
-              str(beside)[:200])
-        elsewhere = sorted(os.path.relpath(l["paths"][0], tmp) for l in added if not l["paths"][0].startswith(upon))
+        mine, libs = upon_shows(["Films", "TW Shows"])
+        joined = [p for p in libs[shows_lib]["paths"] if p not in shows_before]
+        check("shows among the films, and a folder of shows beside a library, join the library of shows there is",
+              mine == ["Films", "TW Shows"] and len(libs) == len(before) + 1 and libs[shows_lib]["name"] == "Сериалы"
+              and libs[shows_lib]["paths"][:len(shows_before)] == shows_before, str(libs[shows_lib]["paths"]))
+        check("…their shows are shows there, however they are numbered, and the films stay films",
+              sorted(set(titles_in("show", shows_lib)) - set(shows_then)) == ["Breaking Bad", "Fargo", "Lost", "Old Show", "The Expanse", "The Wire"]
+              and titles_in("movie", upon_films) == ["Alien", "Heat"], str(titles_in("show", shows_lib)) + str(titles_in("movie", upon_films)))
         check("more films and a bin are no shows; the shows beside the first films are found on the way",
-              set(mine) == {"Films", "TW Shows"} and all(l["kind"] == "shows" for l in added) and elsewhere == [os.path.join("media", "shows")], str(elsewhere) + str(sorted(mine)))
-        # Someone adds the same shows by hand a moment later, as the setup wizard does: the library that was made is meant.
-        by_hand = call("POST", "/libraries", {"name": "My shows", "kind": "shows", "paths": [os.path.join(upon, "TW Shows")]}, headers=home)
-        mine, added = upon_libs({"Films", "TW Shows"})
-        check("added by hand, shows the server has just found are that library under the name given, not a second one",
-              by_hand.get("id") == beside.get("id") and mine["TW Shows"]["name"] == "My shows" and mine["TW Shows"]["item_count"] == 2, str(by_hand) + str(mine.get("TW Shows"))[:200])
-        call("DELETE", f"/libraries/{beside['id']}", headers=home)
+              sorted(os.path.relpath(p, tmp) for p in joined) == sorted([os.path.join("media", "shows"), os.path.join("upon", "Films"), os.path.join("upon", "TW Shows")]),
+              str(joined))
+        # Taken out of the library again, a folder stays out: the next scan does not put it back.
+        call("PUT", f"/libraries/{shows_lib}", {"paths": [p for p in libs[shows_lib]["paths"] if not p.endswith("TW Shows")]}, headers=home)
         call("POST", f"/libraries/{upon_films}/scan", headers=home)
         time.sleep(1.5)
-        mine, added = upon_libs({"Films"})
-        check("a library of shows someone removes is not added again", set(mine) == {"Films"}, str(sorted(mine)))
-        call("DELETE", f"/libraries/{among['id']}", headers=home)
+        mine, libs = upon_shows(["Films"])
+        check("a folder of shows someone takes out of the library is not added again", mine == ["Films"] and "Fargo" not in titles_in("show", shows_lib), str(mine))
+        call("PUT", f"/libraries/{shows_lib}", {"paths": shows_before}, headers=home)
         time.sleep(1.5)
-        mine, added = upon_libs(set())
+        mine, libs = upon_shows([])
         time.sleep(1)
-        mine, added = upon_libs(set())
-        check("…nor the one among the films: they have their folder to themselves again", mine == {} and len(titles_in("movie", upon_films)) == 6,
-              str(sorted(mine)) + str(titles_in("movie", upon_films)))
+        mine, libs = upon_shows([])
+        check("…nor the one among the films: they have their folder to themselves again",
+              mine == [] and libs[shows_lib]["paths"] == shows_before and len(titles_in("movie", upon_films)) == 6 and titles_in("show", shows_lib) == shows_then,
+              str(libs[shows_lib]["paths"]) + str(titles_in("movie", upon_films)))
         call("PUT", "/settings", {"libraries.find_shows": False}, headers=home)
-        for l in added + [{"id": upon_films}]:
-            call("DELETE", f"/libraries/{l['id']}", headers=home)
+        call("DELETE", f"/libraries/{upon_films}", headers=home)
         scans_done()
 
         print("The frame that stands for a home video (second server)")
@@ -2652,8 +2669,10 @@ def main():
         check("the account made in the wizard signs in as admin", r[0] == 200 and call("GET", "/auth/me", headers=admin3).get("can_manage") is True, str(r[0]))
         libs = call("GET", "/libraries", headers=admin3)["libraries"]
         switches = call("GET", "/access", headers=admin3)
+        # The shows that lie beside its films may have become a library of their own already, once its scan ended.
         check("…and it left a library and the chosen switches: watch freely at home, outside refused",
-              [(l["kind"], l["paths"]) for l in libs] == [("movies", [os.path.realpath(os.path.join(media, "movies"))])]
+              [(l["kind"], l["paths"]) for l in libs if l["kind"] != "shows"] == [("movies", [os.path.realpath(os.path.join(media, "movies"))])]
+              and [l["paths"] for l in libs if l["kind"] == "shows"] in ([], [[os.path.realpath(os.path.join(media, "shows"))]])
               and me["setup_needed"] is False and me["home_mode"] == "watch" and me["can_manage"] is False
               and (switches.get("home"), switches.get("outside")) == ("watch", "off"),
               str(me)[:300] + str(libs)[:200] + str(switches)[:200])

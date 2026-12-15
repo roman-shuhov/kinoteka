@@ -115,18 +115,21 @@ pub async fn create(State(app): State<AppState>, Json(body): Json<LibraryBody>) 
         // The server may have come upon these very shows a moment ago and made a library of them: that library is
         // meant, and takes the name and folders asked for, instead of a second one over the same folder.
         let found = if kind == "shows" { crate::autolib::made_of(&app.db, &c, &paths)? } else { None };
-        let id = match found {
-            Some(id) => {
-                c.execute("UPDATE libraries SET name=?1, paths=?2 WHERE id=?3", params![name, serde_json::to_string(&paths)?, id])?;
+        let (id, paths) = match found {
+            Some((id, theirs)) => {
+                // With the folders asked for first, and whatever else it had found after them.
+                let mut all = paths.clone();
+                all.extend(theirs.into_iter().filter(|p| !paths.contains(p)));
+                c.execute("UPDATE libraries SET name=?1, paths=?2 WHERE id=?3", params![name, serde_json::to_string(&all)?, id])?;
                 crate::autolib::forget(&app.db, id)?;
-                id
+                (id, all)
             }
             None => {
                 c.execute(
                     "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, ?2, ?3, ?4)",
                     params![name, kind, serde_json::to_string(&paths)?, now()],
                 )?;
-                c.last_insert_rowid()
+                (c.last_insert_rowid(), paths)
             }
         };
         Ok((id, sharing(&c, id, &kind, &paths)?))
@@ -159,6 +162,13 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
                 }
             }
             crate::autolib::taken_up(&app.db, &paths)?;
+            if lib.kind == "shows" {
+                // A folder taken out of a library of shows is not put back into one by the server.
+                let dropped: Vec<String> = lib.paths.iter().filter(|p| !paths.contains(p)).cloned().collect();
+                if !dropped.is_empty() {
+                    crate::autolib::leave_alone(&app.db, &dropped)?;
+                }
+            }
         }
         // Named or pointed elsewhere by the owner, it is theirs.
         crate::autolib::forget(&app.db, id)?;

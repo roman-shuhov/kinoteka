@@ -265,10 +265,10 @@ export default {
   'Deleting from disk is off': 'Удаление с диска выключено',
   'Let titles be deleted from disk': 'Разрешить удалять фильмы с диска',
   'Add TV shows the server finds': 'Добавлять найденные сериалы',
-  'TV shows the server finds get a library of their own': 'Найденные сериалы получат свою библиотеку',
+  'TV shows the server finds are added by themselves': 'Найденные сериалы добавляются сами',
   'TV shows are no longer added by themselves': 'Сериалы больше не добавляются сами',
-  'After a scan, a folder of shows next to a library’s folder becomes a library of TV shows, and so do shows kept in your films folder: the films stay films. A shows library you remove is not added again.':
-    'После сканирования папка с сериалами рядом с папкой библиотеки становится библиотекой сериалов; так же и сериалы, лежащие в папке с фильмами: фильмы остаются фильмами. Удалённая библиотека сериалов заново не добавляется.',
+  'After a scan, a folder of shows next to a library’s folder joins your TV shows library, or becomes one, and so do shows kept in your films folder: the films stay films. A folder you take out of the TV shows library is not added again.':
+    'После сканирования папка с сериалами рядом с папкой библиотеки попадает в библиотеку сериалов или становится ею; так же и сериалы, лежащие в папке с фильмами: фильмы остаются фильмами. Папка, убранная из библиотеки сериалов, заново не добавляется.',
   ' — {0} of {1}': ' — {0} из {1}',
   'Waiting to be scanned': 'Ждёт сканирования',
   'Scanned {0}': 'Просканировано {0}',

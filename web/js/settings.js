@@ -88,7 +88,7 @@ function librariesSection(ctx, libraries, settings) {
   const finding = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: settings['libraries.find_shows'] !== false,
     onchange: (e) => run(null, async () => {
       await api.put('/settings', { 'libraries.find_shows': e.target.checked });
-      toast(e.target.checked ? t('TV shows the server finds get a library of their own') : t('TV shows are no longer added by themselves'));
+      toast(e.target.checked ? t('TV shows the server finds are added by themselves') : t('TV shows are no longer added by themselves'));
     }) }), t('Add TV shows the server finds'));
   const scanLine = (l) => {
     const s = l.scan;
@@ -112,7 +112,7 @@ function librariesSection(ctx, libraries, settings) {
       } }, t('Remove'))))) : null,
     h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, t('Add a library')),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, finding,
-      h('span', { class: 'hint' }, t('After a scan, a folder of shows next to a library’s folder becomes a library of TV shows, and so do shows kept in your films folder: the films stay films. A shows library you remove is not added again.'))),
+      h('span', { class: 'hint' }, t('After a scan, a folder of shows next to a library’s folder joins your TV shows library, or becomes one, and so do shows kept in your films folder: the films stay films. A folder you take out of the TV shows library is not added again.'))),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
       h('span', { class: 'hint' }, t('Off, nothing in Kinoteka can remove a file of yours. On, the More menu of a film, show, episode, video or photo has “Delete from disk…”, which shows its files and deletes them for good. The server has to be allowed to: a media folder mounted read-only, as the container example mounts it, stays untouched.'))),
     hiddenTitles(ctx));
