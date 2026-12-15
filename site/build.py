@@ -19,6 +19,8 @@ DIST = SITE / "dist"
 FONTS = ["bebas-neue", "playfair-display", "unifrakturmaguntia", "limelight", "poiret-one", "abril-fatface", "russo-one",
          "oswald", "rye", "cormorant-garamond", "syne"]
 BUNNY = "https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.mp4"
+# The demo's media host: the real films the demo plays, and media.json, which says which they are (make-media.py).
+MEDIA = __import__("os").environ.get("KINOTK_MEDIA", "").strip().rstrip("/")
 
 def sh(*cmd, **kw):
     print("+", " ".join(str(c) for c in cmd), flush=True)
@@ -42,9 +44,25 @@ def poster_fonts():
                 shutil.copy(f, dest / f.name)
         shutil.rmtree(tmp / "package")
 
+def hosted():
+    """What the media host keeps now, as build/media.json. Says whether that differs from what the library was made
+    with: a film newly kept there needs a stand-in of its own shape."""
+    if not MEDIA:
+        return False
+    try:
+        with urllib.request.urlopen(MEDIA + "/media.json", timeout=30) as r:
+            now = r.read()
+    except Exception as e:  # noqa: BLE001 — no host yet, or none reachable: the stand-ins stay as they are
+        print(f"+ no media.json from {MEDIA} ({e}); every film plays its stand-in", flush=True)
+        return False
+    (BUILD / "media.json").write_bytes(now)
+    used = BUILD / "library" / ".media.json"
+    return not used.exists() or used.read_bytes() != now
+
 def demo(again):
     BUILD.mkdir(exist_ok=True)
     poster_fonts()
+    again = hosted() or again
     bunny = BUILD / "big_buck_bunny.mp4"
     if not bunny.exists():
         print("+ download", BUNNY, flush=True)
@@ -149,6 +167,42 @@ def write_guides(dist, all_guides):
         (dist / "guides" / g["slug"]).mkdir(parents=True, exist_ok=True)
         (dist / "guides" / g["slug"] / "index.html").write_text(page, encoding="utf-8")
 
+# Plain drawings of the screens each app is for, on a 24 × 24 grid, in the page's own line: no company's mark.
+APP_ICONS = {
+    "phone-tablet": '<rect x="2.5" y="3" width="13" height="18" rx="2"/><rect x="12.5" y="8" width="9" height="13" rx="1.8"/><path d="M8 18h2M16 18.5h1"/>',
+    "phone": '<rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><path d="M10.5 18.5h3"/>',
+    "tv-remote": '<rect x="2" y="4" width="16" height="11" rx="1.6"/><path d="M7 19h6M10 15v4"/><rect x="19.2" y="11" width="3" height="9" rx="1.2"/>',
+    "box": '<rect x="3" y="12" width="13" height="5.5" rx="1.6"/><path d="M5.5 17.5v1.5M13.5 17.5v1.5"/><rect x="18" y="6" width="3.4" height="13" rx="1.4"/><circle cx="19.7" cy="9" r=".7"/>',
+    "tv": '<rect x="2" y="4" width="20" height="12.5" rx="1.6"/><path d="M8 20.5h8M12 16.5v4"/>',
+}
+
+def qr_svg(url):
+    """A QR code of an address, dark on light (which every phone's camera reads), as SVG to put in the page."""
+    import io, segno
+    code = segno.make(url, error="m")
+    out = io.BytesIO()
+    code.save(out, kind="svg", scale=1, border=2, dark="#0b1612", light="#f1e9d6", xmldecl=False, svgns=True, nl=False)
+    side = code.symbol_size(scale=1, border=2)[0]
+    svg = out.getvalue().decode()
+    return svg.replace(f'width="{side}" height="{side}"', f'viewBox="0 0 {side} {side}" shape-rendering="crispEdges" aria-hidden="true"', 1)
+
+def apps():
+    """The apps beside the demo (site/apps.json): an app in a store links there, with its QR code for a phone to scan;
+    one that is not out yet says that it is coming."""
+    import html, json
+    out = []
+    for app in json.loads((SITE / "apps.json").read_text(encoding="utf-8")):
+        icon = f'<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true">{APP_ICONS[app["icon"]]}</svg>'
+        name = html.escape(app["name"])
+        if app.get("store"):
+            store = html.escape(app["store"], quote=True)
+            out.append(f'          <li class="app"><a href="{store}">{icon}<span class="app-name">{name}</span>'
+                       f'<span class="app-state">{html.escape(app["where"])}</span></a>'
+                       f'<span class="qr" title="Scan with a phone">{qr_svg(app["store"])}</span></li>')
+        else:
+            out.append(f'          <li class="app soon">{icon}<span class="app-name">{name}</span><span class="app-state">Coming soon</span></li>')
+    return "\n".join(out)
+
 def shelf(dist):
     """The landing page's shelf: the demo's films and shows by year, each opening its page in the demo."""
     import html, json
@@ -205,6 +259,7 @@ def main():
     import html as _html
     index = (DIST / "index.html").read_text(encoding="utf-8")
     index = index.replace("<!-- shelf -->", shelf(DIST))
+    index = index.replace("<!-- apps -->", apps())
     index = index.replace("<!-- guides -->", "\n".join(
         f'      <li><a href="/guides/{g["slug"]}/"><b>{_html.escape(g["title"])}</b><span>{_html.escape(g["summary"])}</span></a></li>' for g in all_guides))
     index = pictures(DIST, index)

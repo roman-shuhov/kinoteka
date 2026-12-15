@@ -5,6 +5,12 @@ subtitles and a trailer. The server then scans it like any other library (see re
 Each video is a stand-in reel as long as the film: a countdown leader, then a card that says what the film is and
 that the demo plays this reel in its place. Big Buck Bunny (CC BY 3.0, Blender Foundation) plays its real first
 minute. Usage: make-library.py <build folder> [path to big_buck_bunny.mp4]
+
+A film the demo's media host keeps (its `media` in the catalog, listed in <build folder>/media.json, which
+make-media.py writes and build.py fetches) gets a stand-in of the real film's length, picture size and sound, so
+that the server tells of it what a player gets from the host. The library's demo.json says which they are, and how
+the demo was set up: its libraries, its collections and what the household has watched. A demo server
+(`kinoteka --demo`) and the recording (record.py) are both set up from it.
 """
 import json, math, shutil, subprocess, sys, wave, struct, random
 from pathlib import Path
@@ -12,7 +18,7 @@ from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from catalog import FILMS, SHOWS, MISSING_PARTS  # noqa: E402
+from catalog import FILMS, SHOWS, MISSING_PARTS, CUSTOM  # noqa: E402
 
 W, H = 960, 540
 FPS = 24
@@ -148,7 +154,7 @@ def encode_leader(build):
     shutil.rmtree(frames)
     return out
 
-def reel(build, card_png, seconds, out, size=(W, H)):
+def reel(build, card_png, seconds, out, size=(W, H), channels=1):
     """Leader, then the card fading in, then the card for the rest of the film; sound over the first twenty seconds."""
     w, h = size
     tmp = build / "tmp"
@@ -178,10 +184,10 @@ def reel(build, card_png, seconds, out, size=(W, H)):
         pieces.append("d.mp4")
     (tmp / "list.txt").write_text("".join(f"file '{tmp / n}'\n" for n in ["a.mp4", "b.mp4"] + pieces))
     run("ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(tmp / "list.txt"), "-c", "copy", str(tmp / "v.mp4"))
-    sound = build / "projector.m4a"
+    sound = build / f"projector-{channels}.m4a"
     if not sound.exists():
         projector_wav(tmp / "p.wav", 20)
-        run("ffmpeg", "-y", "-i", str(tmp / "p.wav"), "-c:a", "aac", "-b:a", "64k", "-ac", "1", str(sound))
+        run("ffmpeg", "-y", "-i", str(tmp / "p.wav"), "-c:a", "aac", "-b:a", "64k", "-ac", str(channels), str(sound))
     run("ffmpeg", "-y", "-i", str(tmp / "v.mp4"), "-i", str(sound), "-map", "0:v", "-map", "1:a", "-c", "copy",
         "-metadata:s:a:0", "language=eng", "-movflags", "+faststart", str(out))
 
@@ -221,10 +227,52 @@ def srt(lines):
         out.append(f"{i + 1}\n{ts(a)} --> {ts(b)}\n{text}\n")
     return "\n".join(out)
 
+def hosted():
+    """What the media host keeps, by key: each film's length, picture size and sound (make-media.py's media.json)."""
+    path = Path(sys.argv[1]).resolve() / "media.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("films", {})
+
+def stand_in(build, card, key, seconds, out, size, media, kept):
+    """The film's reel; for a film the host keeps, one of the real film's length, size and sound."""
+    real = media.get(key) if key else None
+    if real:
+        reel(build, card, real["duration"], out, (real["width"], real["height"]), channels=min(2, max(1, real.get("channels") or 1)))
+        kept[out.relative_to(LIB).as_posix()] = key
+    else:
+        reel(build, card, seconds, out, size)
+
+LIB = None
+
+def plan(media_map):
+    """demo.json: how the demo is set up, for the demo server and the recording alike."""
+    by_slug = {f["slug"]: f["title"] for f in FILMS}
+    collections = []
+    for c in CUSTOM:
+        if c.get("rule"):
+            collections.append({"name": c["name"], "overview": c["overview"], "rule": c["rule"]})
+        else:
+            collections.append({"name": c["name"], "overview": c["overview"], "items": [by_slug[s] for s in c["items"]]})
+    return {
+        "name": "Kinoteka demo",
+        "id": "kinoteka-demo",
+        "libraries": [{"name": "Films", "kind": "movies", "path": "Movies"}, {"name": "Shows", "kind": "shows", "path": "Shows"}],
+        "collections": collections,
+        # What the household has watched: some films through, some begun (the last most recently), a show two episodes in.
+        "watched": [f["title"] for f in FILMS if f.get("watched")],
+        "progress": [{"title": f["title"], "fraction": f["progress"]} for f in FILMS if f.get("progress")],
+        "episodes": [{"show": s["title"], "through": s["watched_through"]} for s in SHOWS if s.get("watched_through")],
+        "media": media_map,
+    }
+
 def main():
+    global LIB
     build = Path(sys.argv[1]).resolve()
     bbb = Path(sys.argv[2]) if len(sys.argv) > 2 else None
     lib = build / "library"
+    LIB = lib
+    media, kept = hosted(), {}
     if lib.exists():
         shutil.rmtree(lib)
     (lib / "Movies").mkdir(parents=True)
@@ -264,10 +312,10 @@ def main():
         names = [f"{base} - {v}" for v in f["versions"]] if f.get("versions") else [base]
         for i, name in enumerate(names):
             out = folder / f"{name}.mp4"
-            if f.get("clip") == "bbb":
+            if f.get("clip") == "bbb" and not media.get(f.get("media")):
                 bunny(build, bbb, card, seconds, out)
             else:
-                reel(build, card, seconds, out, (W, H) if i == 0 else (640, 360))
+                stand_in(build, card, f.get("media") if i == 0 else None, seconds, out, (W, H) if i == 0 else (640, 360), media, kept)
             for lang in f.get("subtitles", []):
                 (folder / f"{name}.{lang}.srt").write_text(srt(SUBS[lang]), encoding="utf-8")
         if f.get("trailer"):
@@ -283,10 +331,16 @@ def main():
         shutil.copy(art / f"{s['slug']}-backdrop.jpg", folder / "fanart.jpg")
         for n, ep in enumerate(s["episodes"], 1):
             name = f"{s['title']} - S01E{n:02d} - {ep[0]}"
-            reel(build, art / f"{s['slug']}-{n}-card.png", ep[2] * 60, folder / "Season 01" / f"{name}.mp4")
+            key = (s.get("media") or [None] * n)[n - 1] if len(s.get("media") or []) >= n else None
+            stand_in(build, art / f"{s['slug']}-{n}-card.png", key, ep[2] * 60, folder / "Season 01" / f"{name}.mp4", (W, H), media, kept)
             (folder / "Season 01" / f"{name}.nfo").write_text(nfo_episode(s, n, ep), encoding="utf-8")
         print("show", s["title"], flush=True)
     shutil.rmtree(build / "tmp", ignore_errors=True)
+    (lib / "demo.json").write_text(json.dumps(plan(kept), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    # What the host said it keeps when the library was made, for build.py to tell when that changes.
+    if (build / "media.json").exists():
+        shutil.copy(build / "media.json", lib / ".media.json")
+    print(f"demo.json: {len(kept)} of the films are fetched from the media host", flush=True)
 
 if __name__ == "__main__":
     main()

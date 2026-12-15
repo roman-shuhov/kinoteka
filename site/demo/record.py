@@ -6,8 +6,14 @@ in a browser with no server behind it.
 
 The build folder holds the library made by make-library.py. The out folder receives `data.json` (every answer the
 demo needs, and an index for its searches) and `media/` (pictures, subtitles and the films, under short names).
+
+The server is set up the way a public demo server sets itself up: it is started once as one (`--demo`, from the
+library's demo.json) and then again as an ordinary server on the same data, to be recorded as its owner sees it.
+So the recording and the demo server the apps can open show the same library. With KINOTK_MEDIA set (the media
+host, https://media.kinotk.com), a film the host keeps is played from there rather than from a copy in the demo.
 """
 import json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+from urllib.parse import quote
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,37 +48,56 @@ def wait_for_scans():
         time.sleep(0.5)
     raise SystemExit("the scans did not finish")
 
+def start(binary, data, log, *more):
+    server = subprocess.Popen([str(binary), "--data", str(data), "--bind", f"127.0.0.1:{PORT}", *more], stdout=log, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        try:
+            get("/ping")
+            return server
+        except Exception:
+            time.sleep(0.2)
+    raise SystemExit("the server did not start; see server.log")
+
+def stop(server):
+    server.send_signal(signal.SIGINT)
+    try:
+        server.wait(10)
+    except subprocess.TimeoutExpired:
+        server.kill()
+
 def main():
     binary, build, out = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
-    lib = build / "library"
+    lib = Path(os.path.realpath(build / "library"))
     if out.exists():
         shutil.rmtree(out)
     (out / "media").mkdir(parents=True)
     data = Path(tempfile.mkdtemp(prefix="kinoteka-demo-"))
     log = open(build / "server.log", "w")
-    server = subprocess.Popen([str(binary), "--data", str(data), "--bind", f"127.0.0.1:{PORT}"], stdout=log, stderr=subprocess.STDOUT)
+    # Set up as a demo server sets itself up, from demo.json: until it is, its API asks to wait.
+    server = start(binary, data, log, "--demo", lib)
     try:
-        for _ in range(100):
+        for _ in range(1200):
             try:
-                get("/ping")
+                get("/home")
                 break
-            except Exception:
-                time.sleep(0.2)
+            except urllib.error.HTTPError as e:
+                if e.code != 503:
+                    raise
+                time.sleep(0.5)
+        else:
+            raise SystemExit("the demo did not get set up; see server.log")
+    finally:
+        stop(server)
+    server = start(binary, data, log)
+    try:
         record(lib, out, data)
     finally:
-        server.send_signal(signal.SIGINT)
-        try:
-            server.wait(10)
-        except subprocess.TimeoutExpired:
-            server.kill()
+        stop(server)
         shutil.rmtree(data, ignore_errors=True)
 
 def record(lib, out, datadir):
-    call("PUT", "/settings", {"server.name": "Kinoteka demo"})
-    call("POST", "/libraries", {"name": "Films", "kind": "movies", "paths": [str(lib / "Movies")]})
-    call("POST", "/libraries", {"name": "Shows", "kind": "shows", "paths": [str(lib / "Shows")]})
-    call("POST", "/setup/finish", {})
-    time.sleep(1)
+    plan = json.loads((lib / "demo.json").read_text(encoding="utf-8"))
+    host = os.environ.get("KINOTK_MEDIA", "").strip().rstrip("/")
     libs = wait_for_scans()
     # Thumbnails and the like are made in the background; give them a moment.
     time.sleep(3)
@@ -82,32 +107,8 @@ def record(lib, out, datadir):
     for it in every:
         by_title.setdefault((it["kind"], it["title"]), it)
     film_id = {f["slug"]: by_title[("movie", f["title"])]["id"] for f in FILMS}
-    show_id = {s["slug"]: by_title[("show", s["title"])]["id"] for s in SHOWS}
 
-    # Collections someone made: one that keeps to a search, one picked by hand.
-    for c in CUSTOM:
-        if c.get("rule"):
-            call("POST", "/collections", {"name": c["name"], "overview": c["overview"], "rule": {"q": c["rule"], "kind": "movie"}})
-        else:
-            made = call("POST", "/collections", {"name": c["name"], "overview": c["overview"]})
-            for slug in c["items"]:
-                call("POST", f"/collections/{made['id']}/items", {"item_id": film_id[slug]})
-
-    # What the household has watched: some films through, two begun, a show two episodes in.
-    for f in FILMS:
-        fid = film_id[f["slug"]]
-        if f.get("watched"):
-            call("POST", f"/items/{fid}/played", {})
-        if f.get("progress"):
-            seconds = f["minutes"] * 60
-            call("POST", f"/items/{fid}/progress", {"position": round(seconds * f["progress"], 1), "duration": seconds, "event": "pause"})
-            time.sleep(1.1)  # so "continue watching" has an order
-    for s in SHOWS:
-        if s.get("watched_through"):
-            episodes = get(f"/items?root={show_id[s['slug']]}&kind=episode&sort=index&limit=50")["items"]
-            for ep in episodes[: s["watched_through"]]:
-                call("POST", f"/items/{ep['id']}/played", {})
-                time.sleep(1.1)
+    # The collections someone made, and what the household has watched, came with the setting up (demo.json).
 
     # Phones and televisions that paired with the server, and what they played.
     browser_caps = {"containers": ["mp4", "mov", "webm"], "video": ["h264"], "audio": ["aac", "mp3", "opus"], "max_height": 1080, "hdr": False, "ten_bit": False}
@@ -211,7 +212,14 @@ def record(lib, out, datadir):
             src = f.get("path")
             if not src or f["id"] in files:
                 continue
-            shutil.copy(src, media / "v" / f"{f['id']}.mp4")
+            under = Path(os.path.realpath(src)).relative_to(lib).as_posix()
+            key = plan.get("media", {}).get(under) if host else None
+            if key:
+                # The real film, from the media host: the demo keeps no copy of it.
+                film = f"{host}/" + "/".join(quote(part, safe="") for part in key.split("/"))
+            else:
+                shutil.copy(src, media / "v" / f"{f['id']}.mp4")
+                film = f"{MEDIA}/v/{f['id']}.mp4"
             subs = []
             for s in f.get("subtitles") or []:
                 if s.get("url"):
@@ -219,7 +227,7 @@ def record(lib, out, datadir):
                     name = f"{f['id']}-{s['id']}.vtt"
                     (media / "s" / name).write_bytes(payload)
                     subs.append({**s, "url": f"{MEDIA}/s/{name}", "supported": True})
-            files[f["id"]] = {"url": f"{MEDIA}/v/{f['id']}.mp4", "item": d["id"], "duration": f.get("duration"),
+            files[f["id"]] = {"url": film, "item": d["id"], "duration": f.get("duration"),
                               "audio": f.get("audio") or [], "subtitles": subs, "video": f.get("video")}
 
     # The parts of a series the library lacks, the way TMDB would list them, with their own posters.

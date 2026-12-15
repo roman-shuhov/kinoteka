@@ -73,6 +73,25 @@ i { font-style: italic; }
 .lede { color: var(--ink-2); font-size: clamp(1.15rem, 1.05rem + .45vw, 1.35rem); line-height: 1.55; max-width: 36rem; }
 .hero .lede { margin-top: 1.6rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2.2rem; }
+/* The apps, beside the demo: each with its screen drawn, and either its store and QR code or "Coming soon". */
+.get { margin-top: 2.4rem; }
+.get h2 { font-size: .85rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+/* Tiles that wrap, rather than a grid: a grid sized by its widest would push a phone's page wide. */
+.get ul { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .6rem; margin-top: .8rem; max-width: 50rem; }
+.app, .app > a { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; }
+.app { flex: 1 1 7.4rem; max-width: 10.5rem; padding: .8rem .9rem .75rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raise); }
+.app > a { text-decoration: none; }
+.app-icon { width: 1.7rem; height: 1.7rem; fill: none; stroke: var(--brass); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; margin-bottom: .35rem; }
+.app-name { font-weight: 500; font-size: 1rem; line-height: 1.25; }
+.app-state { font-size: .82rem; color: var(--glass); }
+.app.soon .app-state { color: var(--ink-3); }
+.app.soon .app-icon { stroke: var(--ink-3); }
+.app .qr { display: none; }
+/* Where a phone is what scans it: a QR code under each app that is out. */
+@media (min-width: 900px) and (hover: hover) {
+  .app .qr { display: block; width: 5.2rem; margin-top: .6rem; border-radius: 6px; overflow: hidden; }
+  .app .qr svg { display: block; width: 100%; height: auto; }
+}
 
 /* ── the shelf of posters: the demo's films, as the app shows them ── */
 .shelf { padding-block: 1rem clamp(4rem, 9vw, 7rem); }

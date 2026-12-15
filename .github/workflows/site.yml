@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg rsync
-          python3 -m pip install --break-system-packages -q pillow fonttools brotli markdown playwright
+          python3 -m pip install --break-system-packages -q pillow fonttools brotli markdown playwright segno
           python3 -m playwright install --with-deps chromium
 
       - uses: actions/cache@v4
@@ -53,6 +53,9 @@ jobs:
           key: site-library-${{ hashFiles('site/demo/catalog.py', 'site/demo/make-library.py', 'site/demo/art/*.js', 'site/demo/art/*.html', 'site/demo/art/*.py') }}
 
       - name: Build the site
+        env:
+          # The real films the demo plays, where the media workflow put them (make-media.py).
+          KINOTK_MEDIA: https://media.kinotk.com
         run: python3 site/build.py
 
       - name: Publish
@@ -68,8 +71,9 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/kinotk && chmod 600 ~/.ssh/kinotk
           printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
-          rsync -rlptz --delete --chmod=D755,F644 \
-            -e "ssh -i $HOME/.ssh/kinotk -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-            site/dist/ "kinotk@$HOST:"
+          rsh="ssh -i $HOME/.ssh/kinotk -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          # The demo library, which the demo server at demo.kinotk.com plays (site/setup-demo.sh), goes beside the site.
+          rsync -rlptz --delete --chmod=D755,F644 --exclude /.library -e "$rsh" site/dist/ "kinotk@$HOST:"
+          rsync -rlptz --delete --chmod=D755,F644 -e "$rsh" site/build/library/ "kinotk@$HOST:.library/"
           rm -f ~/.ssh/kinotk
           echo "Published https://kinotk.com"

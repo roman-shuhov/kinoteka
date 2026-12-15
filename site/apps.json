@@ -1,0 +1,8 @@
+[
+  {"name": "iPhone and iPad", "icon": "phone-tablet", "store": null, "where": "App Store"},
+  {"name": "Android", "icon": "phone", "store": null, "where": "Google Play"},
+  {"name": "Android TV", "icon": "tv-remote", "store": null, "where": "Google Play"},
+  {"name": "Roku", "icon": "box", "store": null, "where": "Roku Channel Store"},
+  {"name": "LG TV", "icon": "tv", "store": null, "where": "LG Content Store"},
+  {"name": "Samsung TV", "icon": "tv", "store": null, "where": "Samsung Smart TV apps"}
+]
