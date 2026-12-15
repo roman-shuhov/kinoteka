@@ -158,6 +158,15 @@ pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32) -> Resu
     if let Some(bytes) = cached(&out).await {
         return Ok(bytes);
     }
+    // Where the film's own index says where each line is, as Matroska files made by mkvmerge or ffmpeg do: two
+    // small reads a line, seconds in all, where reading them out of the whole file takes minutes for a large film
+    // on a network drive.
+    let path = video.to_path_buf();
+    if let Ok(Ok(vtt)) = tokio::task::spawn_blocking(move || crate::media::keyframes::subtitles(&path, stream_index)).await {
+        let bytes = vtt.into_bytes();
+        store(&out, &bytes).await;
+        return Ok(bytes);
+    }
     let map = format!("0:{stream_index}");
     // Reading a subtitle track means demuxing the whole file; allow for slow disks.
     let vtt = ffmpeg_to_vtt(cfg, &["-i", &video.to_string_lossy(), "-map", &map], Duration::from_secs(600)).await?;

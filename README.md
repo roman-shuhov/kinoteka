@@ -251,6 +251,7 @@ A copied picture can only be cut where the film has a keyframe, so its segments 
 
 - Software encoding uses libx264. Intel/AMD hardware encoding (VAAPI) is detected with a real test encode at start-up and falls back to software if a session fails.
 - HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
+- Text subtitles kept inside a Matroska film (SubRip, SubStation, WebVTT) are read where the film's index says each line is, two small reads a line, so they come at once even from a large film on a network drive. A film whose index does not say that, or whose subtitles are compressed, has them read out of the whole film once, which can take minutes on a network drive; either way they are kept for next time.
 - Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
 - **How it travels.** The server counts what it sends of each film as it leaves: how much so far, how fast now, and how long the last piece asked for took to begin. The player's menu can show it in a corner of the picture (or press **I**): the picture that goes out and what the whole film comes to in it (a file's own size, or "about" so much for a conversion, reckoned from what it has weighed so far), the rate and the amount so far, how far away the server is, and how much the browser holds ahead. It takes no presses, sits clear of the middle and of the subtitles, and stays off until asked for. The quality menu says what each quality sends in a second and the most that comes to for this film.
 

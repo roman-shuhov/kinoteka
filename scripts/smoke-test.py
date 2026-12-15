@@ -760,6 +760,20 @@ def main():
         st, hd, vtt = call("GET", f"/files/{mfile['id']}/subtitles/e3.vtt", raw=True)
         check("embedded subtitles are extracted", st == 200 and "Wake up, Neo" in vtt.decode())
 
+        def cues(text):
+            # (start ms, end ms, words) of each cue; ffmpeg leaves the hours out of a time under an hour.
+            import re as rx  # main imports re itself further down, which hides the module's own here
+            def ms(t):
+                *hm, sec = t.split(":")
+                return round(((int(hm[-2]) if len(hm) == 2 else 0) * 3600 + int(hm[-1]) * 60 + float(sec)) * 1000)
+            found = rx.findall(r"([\d:.]+) --> ([\d:.]+)[^\n]*\n(.+?)(?:\n\n|\Z)", text.replace("\r", ""), rx.S)
+            return [(ms(a), ms(b), " ".join(w.split())) for a, b, w in found]
+        theirs = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", mpath, "-map", "0:3", "-f", "webvtt", "-"], capture_output=True, text=True).stdout
+        mine, theirs = cues(vtt.decode()), cues(theirs)
+        check("read line by line where the film's index says, not out of the whole film, they say what ffmpeg says at the same times",
+              len(mine) == len(theirs) > 0 and all(a[2] == b[2] and abs(a[0] - b[0]) <= 50 and abs(a[1] - b[1]) <= 50 for a, b in zip(mine, theirs)),
+              str([mine[:2], theirs[:2]]))
+
         print("Editing, progress and plugins")
         sol = movies["Солярис"]["id"]
         call("PUT", f"/items/{sol}", {"title": "Solaris", "original_title": "Солярис", "genres": ["Drama"]})

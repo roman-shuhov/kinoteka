@@ -48,9 +48,15 @@ const BLOCK: u32 = 0xA1;
 const CODEC_ID: u32 = 0x86;
 const CODEC_PRIVATE: u32 = 0x63A2;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
+const BLOCK_DURATION: u32 = 0x9B;
+const CUE_DURATION: u32 = 0xB2;
 
 /// A track of pictures, as a track's type says it.
 const VIDEO: u64 = 1;
+/// A track of subtitles.
+const SUBTITLE: u64 = 17;
+/// The most lines of subtitles read from one track the quick way: more is no film's.
+const MOST_LINES: usize = 50_000;
 /// Read with the first read: the header, and with it nearly always the tracks.
 const HEAD: usize = 64 * 1024;
 /// Elements looked at in front of the film itself before giving up.
@@ -250,9 +256,19 @@ impl Places {
     }
 }
 
-/// The keyframes of a Matroska file's picture. `stream` is the picture's place among the file's streams, as
-/// ffprobe counts them. An error says in a few words why the file has none to offer.
-pub fn read(path: &Path, stream: u32) -> Result<Keyframes, &'static str> {
+/// What both readers start from: the file, where its places are counted from, its tracks, its index if it has one,
+/// and how many nanoseconds one tick of its clock is.
+struct Opened {
+    src: Source,
+    start: u64,
+    tracks: Vec<u8>,
+    cues: Option<Vec<u8>>,
+    scale: u64,
+    /// Where the film's first cluster is, when it was come to.
+    first: Option<u64>,
+}
+
+fn open(path: &Path) -> Result<Opened, &'static str> {
     let mut src = Source::open(path).map_err(|_| "the file cannot be read")?;
     let (id, size, head) = heading(&src.head).ok_or("not a Matroska file")?;
     let segment = match (id, size) {
@@ -268,10 +284,12 @@ pub fn read(path: &Path, stream: u32) -> Result<Keyframes, &'static str> {
     let end = size.and_then(|s| start.checked_add(s)).unwrap_or(src.len).min(src.len);
 
     let mut places = Places::default();
+    let mut first = None;
     let mut at = start;
     for _ in 0..TOP_ELEMENTS {
         let Some((id, Some(size), head)) = heading(&src.upto(at, 12)) else { break };
         if id == CLUSTER {
+            first = Some(at);
             break;
         }
         let body = at + head as u64;
@@ -295,12 +313,51 @@ pub fn read(path: &Path, stream: u32) -> Result<Keyframes, &'static str> {
     }
 
     let tracks = places.body(&mut src, TRACKS).ok_or("the file does not list its tracks")?;
-    let cues = places.body(&mut src, CUES).ok_or("the file has no index of its keyframes")?;
+    let cues = places.body(&mut src, CUES);
     // Nanoseconds in one tick of the file's clock.
     let scale = match places.body(&mut src, INFO) {
         Some(info) => children(&info).find(|(id, _)| *id == TIMESTAMP_SCALE).and_then(|(_, b)| unsigned(b)).unwrap_or(1_000_000),
         None => 1_000_000,
     };
+    Ok(Opened { src, start, tracks, cues, scale, first })
+}
+
+/// When the film begins on its own clock, in milliseconds: its earliest block in its first cluster. ffmpeg counts
+/// every time from there, and so does a player of the film's converted or repackaged streams.
+fn begins(src: &mut Source, cluster: u64, scale: u64, skip: &[u64]) -> Option<i64> {
+    let buf = src.upto(cluster, 256 * 1024);
+    let (id, _, head) = heading(&buf)?;
+    (id == CLUSTER).then_some(())?;
+    let (mut at, mut earliest) = (None::<u64>, None::<i64>);
+    for (id, body) in children(&buf[head..]) {
+        let block = match id {
+            0xE7 => {
+                at = unsigned(body);
+                continue;
+            }
+            SIMPLE_BLOCK => body,
+            BLOCK_GROUP => match children(body).find(|(id, _)| *id == BLOCK) {
+                Some((_, block)) => block,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Some((track, len)) = counted(block) else { continue };
+        if skip.contains(&track) {
+            continue;
+        }
+        let (Some(hi), Some(lo), Some(at)) = (block.get(len), block.get(len + 1), at) else { continue };
+        let when = i64::try_from(at).ok()? + i16::from_be_bytes([*hi, *lo]) as i64;
+        earliest = Some(earliest.map_or(when, |e| e.min(when)));
+    }
+    earliest.map(|ticks| (ticks as i128 * scale as i128 / 1_000_000) as i64)
+}
+
+/// The keyframes of a Matroska file's picture. `stream` is the picture's place among the file's streams, as
+/// ffprobe counts them. An error says in a few words why the file has none to offer.
+pub fn read(path: &Path, stream: u32) -> Result<Keyframes, &'static str> {
+    let Opened { mut src, start, tracks, cues, scale, .. } = open(path)?;
+    let cues = cues.ok_or("the file has no index of its keyframes")?;
     if scale == 0 || scale % 1000 != 0 {
         // ffmpeg counts in microseconds: a finer clock could not be told to it exactly.
         return Err("the file's clock is finer than a microsecond");
@@ -368,6 +425,197 @@ pub fn read(path: &Path, stream: u32) -> Result<Keyframes, &'static str> {
         }
     }
     Ok(Keyframes { times: found.into_iter().map(|(time, _)| time).collect(), clean })
+}
+
+/// How a track of subtitles keeps its words.
+#[derive(Clone, Copy)]
+enum Text {
+    /// Lines as SubRip has them, with its few tags.
+    Plain,
+    /// Advanced SubStation lines: their fields, then the words, with drawing codes in braces.
+    Ass,
+    /// WebVTT cue text already.
+    Vtt,
+}
+
+impl Text {
+    fn of(codec: &[u8]) -> Option<Text> {
+        match codec {
+            b"S_TEXT/UTF8" | b"S_TEXT/ASCII" => Some(Text::Plain),
+            b"S_TEXT/ASS" | b"S_TEXT/SSA" | b"S_ASS" | b"S_SSA" => Some(Text::Ass),
+            b"S_TEXT/WEBVTT" => Some(Text::Vtt),
+            _ => None,
+        }
+    }
+
+    /// A line's words as a WebVTT cue holds them: italics, bold and underlining kept, any other markup left out.
+    fn words(self, payload: &[u8]) -> String {
+        let raw = String::from_utf8_lossy(payload);
+        let raw = raw.trim_end_matches('\0');
+        let text = match self {
+            Text::Ass => {
+                // ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, and then the words.
+                let words = raw.splitn(9, ',').nth(8).unwrap_or("");
+                if words.contains("\\p1") || words.contains("\\p2") || words.contains("\\p4") {
+                    // A drawing, not words.
+                    return String::new();
+                }
+                words.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+            }
+            _ => raw.replace("\r\n", "\n").replace('\r', "\n"),
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(c) = rest.chars().next() {
+            match c {
+                // Codes in braces ({\an8}, {\i1}): SubStation's, and found in SubRip files too.
+                '{' if rest.contains('}') => {
+                    rest = &rest[rest.find('}').unwrap() + 1..];
+                    continue;
+                }
+                '<' if rest.contains('>') => {
+                    let end = rest.find('>').unwrap();
+                    let tag = rest[1..end].trim().to_ascii_lowercase();
+                    if matches!(tag.as_str(), "i" | "/i" | "b" | "/b" | "u" | "/u") {
+                        out.push_str(&format!("<{tag}>"));
+                    }
+                    rest = &rest[end + 1..];
+                    continue;
+                }
+                '<' if !matches!(self, Text::Vtt) => out.push_str("&lt;"),
+                '>' if !matches!(self, Text::Vtt) => out.push_str("&gt;"),
+                '&' if !matches!(self, Text::Vtt) => out.push_str("&amp;"),
+                c => out.push(c),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        // A cue ends at an empty line, and its words may not hold an arrow.
+        out.replace("-->", "->").lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// A time as WebVTT writes it.
+fn clock(ms: u64) -> String {
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// The lines of a text subtitle track inside a Matroska file, as WebVTT, each read where the file's index says it
+/// is: two small reads a line. Read out of the whole file instead, they take minutes for a large film on a network
+/// drive. `stream` is the track's place among the file's streams, as ffprobe counts them. An error says in a few
+/// words why they cannot be read this way; they can still be read out of the whole file.
+pub fn subtitles(path: &Path, stream: u32) -> Result<String, &'static str> {
+    let Opened { mut src, start, tracks, cues, scale, first } = open(path)?;
+    let cues = cues.ok_or("the file has no index")?;
+    let entry = children(&tracks)
+        .filter(|(id, _)| *id == TRACK_ENTRY)
+        .nth(stream as usize)
+        .map(|(_, entry)| entry)
+        .ok_or("the subtitles' track is not in the file")?;
+    let field = |id: u32| children(entry).find(|(i, _)| *i == id).map(|(_, b)| b);
+    if field(TRACK_TYPE).and_then(unsigned) != Some(SUBTITLE) {
+        return Err("the stream is not one of the file's subtitle tracks");
+    }
+    if field(CONTENT_ENCODINGS).is_some() {
+        return Err("the subtitles are kept compressed");
+    }
+    let text = field(CODEC_ID).and_then(Text::of).ok_or("the subtitles are not text")?;
+    let number = field(TRACK_NUMBER).and_then(unsigned).ok_or("the subtitles' track has no number")?;
+    if field(TRACK_TIMESTAMP_SCALE).map_or(Some(1.0), float) != Some(1.0) {
+        return Err("the subtitles' track has a clock of its own");
+    }
+
+    // Each line: when it starts, how long the index says it lasts, and where it is (its cluster, and how far into it).
+    let mut lines: Vec<(u64, Option<u64>, u64, u64)> = Vec::new();
+    for (_, point) in children(&cues).filter(|(id, _)| *id == CUE_POINT) {
+        let Some(time) = children(point).find(|(id, _)| *id == CUE_TIME).and_then(|(_, b)| unsigned(b)) else { continue };
+        for (_, place) in children(point).filter(|(id, _)| *id == CUE_TRACK_POSITIONS) {
+            let field = |id: u32| children(place).find(|(i, _)| *i == id).and_then(|(_, b)| unsigned(b));
+            if field(CUE_TRACK) != Some(number) {
+                continue;
+            }
+            let (Some(cluster), Some(relative)) = (field(CUE_CLUSTER_POSITION), field(CUE_RELATIVE_POSITION)) else {
+                return Err("the index does not say where each line is");
+            };
+            lines.push((time, field(CUE_DURATION), start.checked_add(cluster).ok_or("the index points past the file")?, relative));
+        }
+        if lines.len() > MOST_LINES {
+            return Err("the track has too many lines");
+        }
+    }
+    if lines.is_empty() {
+        return Err("the file's index does not cover the subtitles");
+    }
+    lines.sort_unstable_by_key(|line| line.0);
+    let ms = |ticks: u64| (ticks as u128 * scale as u128 / 1_000_000) as u64;
+    // Times count from where the film begins, as ffmpeg counts them: a film made from a broadcast may begin hours in.
+    // Where it begins is told by its picture and sound; a line of subtitles at the very start does not move it.
+    let texts: Vec<u64> = children(&tracks)
+        .filter(|(id, _)| *id == TRACK_ENTRY)
+        .filter_map(|(_, entry)| {
+            let field = |id: u32| children(entry).find(|(i, _)| *i == id).and_then(|(_, b)| unsigned(b));
+            field(TRACK_TYPE).filter(|kind| *kind == SUBTITLE).and(field(TRACK_NUMBER))
+        })
+        .collect();
+    let begins = first.and_then(|cluster| begins(&mut src, cluster, scale, &texts)).unwrap_or(0);
+    let from = |ticks: u64| (ms(ticks) as i64 - begins).max(0) as u64;
+
+    let mut heads: HashMap<u64, u64> = HashMap::new();
+    let mut said: Vec<(u64, Option<u64>, String)> = Vec::with_capacity(lines.len());
+    for &(time, indexed, cluster, relative) in &lines {
+        let head = match heads.get(&cluster) {
+            Some(head) => *head,
+            None => {
+                let (id, _, head) = heading(&src.upto(cluster, 12)).ok_or("the index points at nothing")?;
+                if id != CLUSTER {
+                    return Err("the index points at nothing");
+                }
+                heads.insert(cluster, head as u64);
+                head as u64
+            }
+        };
+        let at = cluster.checked_add(head).and_then(|a| a.checked_add(relative)).ok_or("the index points past the file")?;
+        let near = src.upto(at, 4096);
+        let (id, size, head) = heading(&near).ok_or("the index points at nothing")?;
+        let whole = head as u64 + size.ok_or("a line of no stated length")?;
+        let element = if whole <= near.len() as u64 {
+            near[..whole as usize].to_vec()
+        } else {
+            src.exactly(at, whole).ok_or("a line cannot be read")?
+        };
+        let body = &element[head..];
+        let (block, lasts) = match id {
+            SIMPLE_BLOCK => (body, None),
+            BLOCK_GROUP => (
+                children(body).find(|(id, _)| *id == BLOCK).map(|(_, b)| b).ok_or("a group without its block")?,
+                children(body).find(|(id, _)| *id == BLOCK_DURATION).and_then(|(_, b)| unsigned(b)),
+            ),
+            _ => return Err("the index points at something else"),
+        };
+        // A block: whose it is, when (two bytes), and a byte of flags; then the words.
+        let (track, len) = counted(block).ok_or("a damaged line")?;
+        if track != number {
+            return Err("the index points at another track's frame");
+        }
+        if block.get(len + 2).ok_or("a damaged line")? & 0x06 != 0 {
+            return Err("the lines are laced together");
+        }
+        let words = text.words(block.get(len + 3..).ok_or("a damaged line")?);
+        if !words.is_empty() {
+            said.push((from(time), lasts.or(indexed).map(ms), words));
+        }
+    }
+
+    let mut vtt = String::from("WEBVTT\n\n");
+    for (n, (from, lasts, words)) in said.iter().enumerate() {
+        // A line lasts as long as it says; one that does not say, until the next, and a few seconds at most.
+        let next = said.get(n + 1).map(|line| line.0);
+        let to = match lasts {
+            Some(lasts) if *lasts > 0 => from + lasts,
+            _ => next.map_or(from + 4000, |next| next.min(from + 4000)).max(from + 500),
+        };
+        vtt.push_str(&format!("{} --> {}\n{words}\n\n", clock(*from), clock(to)));
+    }
+    Ok(vtt)
 }
 
 struct Known {
@@ -485,6 +733,95 @@ pub(crate) mod tests {
 
     fn usual_tracks() -> Vec<u8> {
         [track(1, 1), track(2, 2), track(3, 17)].concat()
+    }
+
+    /// A film with a picture and a track of subtitles, each line in a cluster of its own behind a block of picture,
+    /// and cues for the subtitles as mkvmerge and ffmpeg write them. `lines` are (ms, how long, words, in a group);
+    /// `codec` is the subtitles' codec id; `placed` whether the cues say how far into its cluster each line is.
+    /// A film with a picture (track 1) and the given lines of subtitles (track 2), one cluster each, behind a first
+    /// cluster at `begins` ms, where the picture starts.
+    fn subtitled(begins: u64, lines: &[(u64, u64, &str, bool)], codec: &[u8], placed: bool, extra: &[u8]) -> Vec<u8> {
+        let info = el(INFO, &number(TIMESTAMP_SCALE, 1_000_000));
+        let words = el(TRACK_ENTRY, &[number(TRACK_NUMBER, 2), number(TRACK_TYPE, SUBTITLE), el(CODEC_ID, codec), extra.to_vec()].concat());
+        let tracks = el(TRACKS, &[track(1, 1), words].concat());
+        let seek = |id: u32, at: usize| {
+            el(SEEK, &[el(SEEK_ID, &id.to_be_bytes()), element(SEEK_POSITION, &(at as u32).to_be_bytes(), 1)].concat())
+        };
+        let head_len = el(SEEK_HEAD, &[seek(INFO, 0), seek(TRACKS, 0), seek(CUES, 0)].concat()).len();
+        let front = head_len + info.len() + tracks.len();
+        let picture = element(SIMPLE_BLOCK, &[&[0x81, 0, 0, 0x80][..], &[0xAB; 3000]].concat(), 2);
+        let (mut clusters, mut cues) = (element(CLUSTER, &[number(0xE7, begins), picture.clone()].concat(), 4), Vec::new());
+        for (ms, lasts, text, group) in lines {
+            let block = [&[0x82, 0, 0, 0][..], text.as_bytes()].concat();
+            let line = if *group {
+                el(BLOCK_GROUP, &[element(BLOCK, &block, 2), number(BLOCK_DURATION, *lasts)].concat())
+            } else {
+                element(SIMPLE_BLOCK, &block, 2)
+            };
+            let time = number(0xE7, *ms);
+            let mut place = [number(CUE_TRACK, 2), number(CUE_CLUSTER_POSITION, (front + clusters.len()) as u64)].concat();
+            if placed {
+                place.extend(number(CUE_RELATIVE_POSITION, (time.len() + picture.len()) as u64));
+                place.extend(number(CUE_DURATION, *lasts));
+            }
+            cues.extend(el(CUE_POINT, &[number(CUE_TIME, *ms), el(CUE_TRACK_POSITIONS, &place)].concat()));
+            clusters.extend(element(CLUSTER, &[time, picture.clone(), line].concat(), 4));
+        }
+        let entries = [seek(INFO, head_len), seek(TRACKS, head_len + info.len()), seek(CUES, front + clusters.len())].concat();
+        let body = [el(SEEK_HEAD, &entries), info, tracks, clusters, el(CUES, &cues)].concat();
+        [el(EBML, &el(0x4282, b"matroska")), element(SEGMENT, &body, 8)].concat()
+    }
+
+    #[test]
+    fn subtitles_are_read_line_by_line_where_the_index_says() {
+        let lines = [
+            (1_500, 2_000, "Hello, <i>Neo</i>.", true),
+            (5_000, 1_250, "<font color=\"#ff0\">Follow</font> the white rabbit & me\r\n-- now", true),
+            (3_600_004, 0, "An hour in", false),
+        ];
+        let f = file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", true, &[]));
+        assert_eq!(
+            subtitles(f.path(), 1).unwrap(),
+            "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nHello, <i>Neo</i>.\n\n\
+             00:00:05.000 --> 00:00:06.250\nFollow the white rabbit &amp; me\n-- now\n\n\
+             01:00:00.004 --> 01:00:04.004\nAn hour in\n\n"
+        );
+        // The picture is not a track of subtitles; nor is a stream the file does not have.
+        assert!(subtitles(f.path(), 0).is_err() && subtitles(f.path(), 2).is_err());
+    }
+
+    #[test]
+    fn subtitles_count_from_where_the_film_begins() {
+        // Recorded from a broadcast, the film begins ten hours in, as its clock goes; so do its lines.
+        let lines = [(36_001_500, 2_000, "Hello", true), (36_005_000, 1_000, "Again", true)];
+        let f = file_of(&subtitled(36_000_000, &lines, b"S_TEXT/UTF8", true, &[]));
+        assert_eq!(
+            subtitles(f.path(), 1).unwrap(),
+            "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nHello\n\n00:00:05.000 --> 00:00:06.000\nAgain\n\n"
+        );
+    }
+
+    #[test]
+    fn substation_lines_give_their_words_alone() {
+        let lines = [
+            (2_000, 3_000, "0,0,Default,,0,0,0,,{\\an8}Wake up,\\NNeo{\\i1}...{\\i0}", true),
+            (6_000, 1_000, "1,0,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}", true),
+        ];
+        let f = file_of(&subtitled(0, &lines, b"S_TEXT/ASS", true, &[]));
+        assert_eq!(subtitles(f.path(), 1).unwrap(), "WEBVTT\n\n00:00:02.000 --> 00:00:05.000\nWake up,\nNeo...\n\n");
+    }
+
+    #[test]
+    fn subtitles_that_cannot_be_read_the_quick_way_say_so() {
+        let lines = [(1_000, 1_000, "Hi", true)];
+        // An index that does not say how far into its cluster each line is.
+        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", false, &[])).path(), 1).is_err());
+        // Pictures of words, not words.
+        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_HDMV/PGS", true, &[])).path(), 1).is_err());
+        // Words kept compressed.
+        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", true, &el(CONTENT_ENCODINGS, &[]))).path(), 1).is_err());
+        // Not a Matroska file at all.
+        assert!(subtitles(file_of(b"just some bytes, nothing like a film").path(), 1).is_err());
     }
 
     /// Only when the keyframes are.
