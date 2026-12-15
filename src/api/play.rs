@@ -333,12 +333,6 @@ async fn frame_of(app: &AppState, file: &FileRow, w: u32) -> Result<Rendered> {
     app.images.frame(std::path::Path::new(&file.path), duration, tonemap, w).await
 }
 
-pub async fn file_frame(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
-    let file = load_file(&app, id)?;
-    let r = frame_of(&app, &file, q.w.unwrap_or(480)).await?;
-    Ok(send_rendered(r, req).await)
-}
-
 enum ThumbSource {
     Image(String),
     Photo(FileRow),
@@ -346,17 +340,23 @@ enum ThumbSource {
     None,
 }
 
-/// Picks what represents an item visually: explicit thumb artwork, the photo
-/// itself, a frame of its video, or (for containers) one of its children.
+/// Picks what represents an item visually: its artwork, the photo itself, a
+/// frame of a home video, or for an album one of the things in it.
+///
+/// Nothing is cut out of a film or an episode. Picking a frame takes a second
+/// or two a title, more from a network share; a page of titles without
+/// artwork held up every page asked for after it. Such a title has no picture,
+/// and a client writes its name on an empty card.
 fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Result<ThumbSource> {
     let Some(kind) = conn.query_row("SELECT kind FROM items WHERE id=?1", [id], |r| r.get::<_, String>(0)).optional()? else {
         return Ok(ThumbSource::None);
     };
+    // The wide picture it was given before its background, and a poster, which is upright, only after both.
     let art = |kinds: &str| -> rusqlite::Result<Option<String>> {
         conn.query_row(
             &format!(
                 "SELECT path FROM images m WHERE item_id=?1 AND kind IN ({kinds})
-                 ORDER BY (kind='thumb') DESC, selected DESC, prio, {}, ord, id LIMIT 1",
+                 ORDER BY (kind='thumb') DESC, (kind='backdrop') DESC, selected DESC, prio, {}, ord, id LIMIT 1",
                 crate::model::IN_ITS_LANGUAGE
             ),
             [id],
@@ -366,12 +366,17 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
     };
     match kind.as_str() {
         "photo" => Ok(model::main_file(conn, id)?.map(ThumbSource::Photo).unwrap_or(ThumbSource::None)),
-        "movie" | "episode" | "video" => {
+        // A home video has nothing but itself to show.
+        "video" => {
             if let Some(p) = art("'thumb'")? {
                 return Ok(ThumbSource::Image(p));
             }
             Ok(model::main_file(conn, id)?.map(ThumbSource::Frame).unwrap_or(ThumbSource::None))
         }
+        // Each by its own artwork: `model::summary_from_row` says by the same rules whether there is any.
+        "movie" => Ok(art("'thumb','backdrop'")?.map_or(ThumbSource::None, ThumbSource::Image)),
+        "episode" => Ok(art("'thumb'")?.map_or(ThumbSource::None, ThumbSource::Image)),
+        "show" | "season" => Ok(art("'thumb','backdrop','poster'")?.map_or(ThumbSource::None, ThumbSource::Image)),
         _ => {
             if let Some(p) = art("'thumb','backdrop','poster'")? {
                 return Ok(ThumbSource::Image(p));
@@ -379,7 +384,7 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
             if depth >= 3 {
                 return Ok(ThumbSource::None);
             }
-            // Album cover: newest photo first; shows and seasons: first episode.
+            // An album's cover: its newest photo, or home video.
             let child: Option<i64> = conn
                 .query_row(
                     "SELECT id FROM items WHERE parent_id=?1 ORDER BY (kind='photo') DESC,
@@ -396,8 +401,8 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
     }
 }
 
-/// The picture that stands for an item, at most `w` pixels wide: its own thumbnail, the photo, a frame of its
-/// video, or one of its children's; `None` when there is nothing to show.
+/// The picture that stands for an item, at most `w` pixels wide: its artwork, the photo, a frame of a home video,
+/// or an album's cover; `None` when there is nothing to show.
 pub(crate) async fn thumb_of(app: &AppState, id: i64, w: u32) -> Result<Option<Rendered>> {
     let source = blocking(|| -> Result<ThumbSource> { Ok(thumb_source(&*app.db.get()?, id, 0)?) })?;
     Ok(Some(match source {
@@ -422,4 +427,85 @@ pub async fn item_photo(State(app): State<AppState>, Path(id): Path<i64>, Query(
         .ok_or_else(|| AppError::not_found("photo not found"))?;
     let r = app.images.resized(std::path::Path::new(&file.path), q.w.unwrap_or(1920)).await?;
     Ok(send_rendered(r, req).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+
+    /// What a list of titles says about a title's picture, and what the picture's address then sends, are decided in
+    /// two places: here and in `model::summary_from_row`. They agree for every kind of title, with artwork and
+    /// without, and nothing but a home video is ever shown by a frame cut out of it.
+    #[test]
+    fn a_title_says_it_has_a_picture_exactly_when_there_is_one_to_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'L', 'movies', 0)", []).unwrap();
+        let next = std::cell::Cell::new(0i64);
+        let title = |kind: &str, parent: Option<i64>, art: &[&str], file: bool| -> i64 {
+            let id = next.get() + 1;
+            next.set(id);
+            c.execute(
+                "INSERT INTO items(id, library_id, parent_id, root_id, kind, path, title, sort_title, search, taken_at, added_at, updated_at)
+                 VALUES(?1, 1, ?2, ?2, ?3, ?4, 't', 't', 't', ?1, 0, 0)",
+                params![id, parent, kind, format!("p{id}")],
+            )
+            .unwrap();
+            for a in art {
+                c.execute(
+                    "INSERT INTO images(item_id, kind, source, path) VALUES(?1, ?2, 'local', ?3)",
+                    params![id, a, format!("/art/{id}-{a}.jpg")],
+                )
+                .unwrap();
+            }
+            if file {
+                c.execute("INSERT INTO files(item_id, path, size, mtime) VALUES(?1, ?2, 1, 1)", params![id, format!("/m/{id}.mkv")])
+                    .unwrap();
+            }
+            id
+        };
+        let sends = |id: i64| match thumb_source(&c, id, 0).unwrap() {
+            ThumbSource::Image(path) => path,
+            ThumbSource::Photo(_) => "the photo".to_string(),
+            ThumbSource::Frame(_) => "a frame".to_string(),
+            ThumbSource::None => "nothing".to_string(),
+        };
+        let says = |id: i64| model::select_items(&c, "WHERE i.id=?", &[id.into()]).unwrap().remove(0).images;
+
+        let show = title("show", None, &["poster", "backdrop"], false);
+        let bare_show = title("show", None, &[], false);
+        let cases = [
+            // A film: its own thumbnail before its background, and never its poster, which is no wide picture.
+            (title("movie", None, &[], true), "nothing"),
+            (title("movie", None, &["poster"], true), "nothing"),
+            (title("movie", None, &["backdrop", "poster"], true), "/art/5-backdrop.jpg"),
+            (title("movie", None, &["backdrop", "thumb"], true), "/art/6-thumb.jpg"),
+            // An episode: its own thumbnail and nothing else, however well its show is pictured.
+            (title("episode", Some(show), &[], true), "nothing"),
+            (title("episode", Some(show), &["thumb"], true), "/art/8-thumb.jpg"),
+            // A show or a season: its own artwork, not what an episode of it has.
+            (show, "/art/1-backdrop.jpg"),
+            (bare_show, "nothing"),
+            (title("episode", Some(bare_show), &["thumb"], true), "/art/9-thumb.jpg"),
+            (title("season", Some(show), &[], false), "nothing"),
+            (title("season", Some(show), &["poster"], false), "/art/11-poster.jpg"),
+            // What has nothing but itself to show: a home video, a photo, an album of them.
+            (title("video", None, &[], true), "a frame"),
+            (title("video", None, &["thumb"], true), "/art/13-thumb.jpg"),
+            (title("photo", None, &[], true), "the photo"),
+        ];
+        let album = title("album", None, &[], false);
+        let in_album = title("video", Some(album), &[], true);
+        for (id, sent) in cases.into_iter().chain([(album, "a frame"), (in_album, "a frame")]) {
+            assert_eq!(sends(id), sent, "what stands for title {id}");
+            assert_eq!(says(id).thumb.is_some(), sent != "nothing", "what title {id} says of its picture");
+        }
+        // A frame is a home video's background too; a film or an episode without a background of its own, or of its
+        // show, has none.
+        assert_eq!(says(12).backdrop.as_deref(), Some("/api/v1/items/12/thumb"));
+        assert_eq!((says(2 + 1).backdrop, says(4).backdrop), (None, None));
+        assert!(says(7).backdrop.is_some() && says(7).poster.is_some() && says(9).backdrop.is_none(), "an episode borrows its show's");
+    }
 }

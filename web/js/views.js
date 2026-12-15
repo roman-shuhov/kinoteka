@@ -1,7 +1,7 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
 import { playItem, playError } from './player.js';
 import { who } from './auth.js';
 import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
@@ -470,8 +470,8 @@ function hero(item, { kicker, body, wide, art }) {
   return h('div', { class: 'hero' },
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
-      art || (posterUrl ? h('div', { class: `poster ${wide ? 'wide' : ''}` }, img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }))
-        : h('div', { class: 'poster' }, noPoster(item, item.title, '18vw'))),
+      art || h('div', { class: `poster ${wide ? 'wide' : ''}` },
+        posterUrl ? img(posterUrl, { widths: [320, 480, 780], sizes: '18vw', eager: true }) : noPoster(item, item.title, '18vw')),
       h('div', { class: 'hero-text' }, kicker ? h('p', { class: 'kicker' }, kicker) : null, logo, title, body)));
 }
 
@@ -488,7 +488,7 @@ function extrasSection(item, ctx) {
   if (!item.extras.length) return null;
   return h('section', { class: 'section flush' }, h('h2', {}, t('Extras')),
     h('div', { class: 'scroller' }, item.extras.map((f) => wideCard({ ...item, kind: 'video', duration: f.duration, state: null, unplayed: null }, {
-      title: f.label || f.extra_label, sub: f.extra_label, image: f.thumb, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
+      title: f.label || f.extra_label, sub: f.extra_label, image: null, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
     }))));
 }
 
@@ -655,7 +655,7 @@ function showPage(ctx, show, wantedSeason) {
     tabs.replaceChildren(...seasons.map((s) => h('button', { type: 'button', 'aria-pressed': String(s.id === season.id), onclick: () => showSeason(s) }, s.title)));
     const d = await api.get(`/items/${season.id}`);
     list.replaceChildren(...(d.children_items || []).map((e) => h('a', { class: 'episode', href: `#/item/${e.id}`, onclick: (ev) => { ev.preventDefault(); play(e, { onClose: ctx.refresh }); } },
-      h('div', { class: 'art' }, img(e.images.thumb, { widths: [320, 480], sizes: '24vw' }),
+      h('div', { class: 'art' }, wideArt(e.images.thumb, e.title, { widths: [320, 480], sizes: '24vw' }),
         e.state && !e.state.played && e.state.duration && e.state.position > 20 ? h('span', { class: 'progress' }, h('i', { style: { width: `${(e.state.position / e.state.duration) * 100}%` } })) : null,
         e.state && e.state.played ? h('span', { class: 'mark done', title: t('Watched') }, icon('check')) : null),
       h('div', {}, h('h3', {}, h('span', { class: 'n' }, e.index_end ? `${e.index}–${e.index_end}` : String(e.index)), e.title), e.overview ? h('p', {}, e.overview) : null),

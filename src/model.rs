@@ -256,13 +256,22 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
     let kind: String = r.get("kind")?;
     let own = |name: &str| -> rusqlite::Result<Option<String>> { Ok(image_url(r.get::<_, Option<i64>>(name)?)) };
     let (root_poster, root_backdrop) = (own("root_poster")?, own("root_backdrop")?);
-    let frame = Some(format!("/api/v1/items/{id}/thumb"));
-    let has_video = matches!(kind.as_str(), "movie" | "episode" | "video");
+    let (poster, backdrop, thumb) = (own("poster")?, own("backdrop")?, own("thumb")?);
+    // What stands for a title at `/items/{id}/thumb`, when there is something to stand for it. A photo is its own
+    // picture, a home video is shown by a frame of itself, an album by its cover. A film, a show, a season or an
+    // episode is shown by its artwork alone: nothing is cut out of the video for it, so one without artwork has
+    // no picture, and a client writes its name on an empty card.
+    let pictured = match kind.as_str() {
+        "movie" => thumb.is_some() || backdrop.is_some(),
+        "episode" => thumb.is_some(),
+        "show" | "season" => thumb.is_some() || backdrop.is_some() || poster.is_some(),
+        _ => true,
+    };
+    let stands = pictured.then(|| format!("/api/v1/items/{id}/thumb"));
     let images = Images {
-        poster: own("poster")?.or_else(|| if matches!(kind.as_str(), "season" | "episode") { root_poster.clone() } else { None }),
-        backdrop: own("backdrop")?.or(root_backdrop).or_else(|| if has_video { frame.clone() } else { None }),
-        // Every item can produce a thumbnail: artwork, a video frame, the photo itself or an album cover.
-        thumb: frame,
+        poster: poster.or_else(|| if matches!(kind.as_str(), "season" | "episode") { root_poster.clone() } else { None }),
+        backdrop: backdrop.or(root_backdrop).or_else(|| if kind == "video" { stands.clone() } else { None }),
+        thumb: stands,
         logo: own("logo")?,
     };
     let state = match r.get::<_, Option<f64>>("position")? {
@@ -656,7 +665,6 @@ pub fn file_json(f: &FileRow) -> serde_json::Value {
         "audio": audio_list(f),
         "subtitles": subtitle_list(f),
         "chapters": p.map(|p| p.chapters.clone()).unwrap_or_default(),
-        "thumb": format!("/api/v1/files/{}/frame", f.id),
     })
 }
 

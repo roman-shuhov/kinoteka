@@ -26,7 +26,7 @@ Shows/
       Breaking Bad - S01E01 - Pilot.mkv
 ```
 
-Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP` and `1x07` are understood. A film with no poster is shown by a good-looking frame from the film itself, with its title on it.
+Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP` and `1x07` are understood. A film or episode with no artwork is shown by its title on an empty card, until its details are fetched or you put a picture next to it.
 
 ## Film series
 

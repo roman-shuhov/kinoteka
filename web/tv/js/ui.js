@@ -127,7 +127,7 @@
     } else if (c.poster) {
       picture = h('div', { 'class': 'art' }, art(c.poster, 320, c.name));
     } else {
-      var covers = (c.covers || []).slice(0, 4);
+      var covers = KT.filter(c.covers || [], function (src) { return !!src; }).slice(0, 4);
       picture = h('div', { 'class': 'art quad n' + covers.length },
         covers.length ? KT.map(covers, function (src) { return art(src, 160, ''); }) : h('div', { 'class': 'blank' }, c.name));
     }

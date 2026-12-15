@@ -565,8 +565,28 @@ def main():
         print("Images and streaming")
         st, hd, body = call("GET", f"{matrix['images']['poster'].removeprefix('/api/v1')}?w=320", raw=True)
         check("artwork is resized", st == 200 and body[:2] == b"\xff\xd8" and len(body) < 200_000)
-        st, hd, body = call("GET", f"/items/{movies['Солярис']['id']}/thumb?w=480", raw=True)
-        check("a video frame stands in for missing artwork", st == 200 and body[:2] == b"\xff\xd8")
+        # Nothing is cut out of a film or an episode to stand for it: one without artwork has no picture, and says so,
+        # so that a page writes its name on an empty card. Cutting one took a second or two a title, and a page of them
+        # held up every page asked for after it.
+        solaris, episode = movies["Солярис"], s1["children_items"][0]
+        st, hd, body = call("GET", f"/items/{solaris['id']}/thumb?w=480", raw=True)
+        check("a film without artwork has no picture, and says so", st == 404 and solaris["images"] == {"poster": None, "backdrop": None, "thumb": None, "logo": None},
+              f"{st} {solaris['images']}")
+        st, hd, body = call("GET", f"/items/{episode['id']}/thumb?w=480", raw=True)
+        check("…nor has an episode: it is not shown by its show's pictures either, only its poster is its show's",
+              st == 404 and episode["images"]["thumb"] is None and episode["images"]["poster"] == bb["images"]["poster"], f"{st} {episode['images']}")
+        st, hd, body = call("GET", f"{matrix['images']['thumb'] or '/none'}?w=480".removeprefix("/api/v1"), raw=True)
+        check("a film's wide picture is its background", matrix["images"]["thumb"] == f"/api/v1/items/{matrix['id']}/thumb"
+              and st == 200 and body[:2] == b"\xff\xd8", f"{st} {matrix['images']}")
+        st, hd, body = call("GET", f"/items/{shows['Breaking Bad']['id']}/thumb?w=480", raw=True)
+        bare = call("GET", f"/items/{shows['The Expanse']['id']}/thumb?w=480", raw=True)
+        check("a show is shown by its own artwork, and one without any by nothing", st == 200 and shows["Breaking Bad"]["images"]["thumb"]
+              and bare[0] == 404 and shows["The Expanse"]["images"]["thumb"] is None, f"{st} {bare[0]} {shows['The Expanse']['images']}")
+        st, hd, body = call("GET", f"/files/{matrix['extras'][0]['id']}/frame?w=480", raw=True)
+        check("an extra has no picture cut for it either", st == 404 and all("thumb" not in e for e in matrix["extras"]), f"{st} {list(matrix['extras'][0])}")
+        st, hd, body = call("GET", f"/items/{clip['id']}/thumb?w=320", raw=True)
+        check("a home video, which has nothing but itself to show, is shown by a frame of itself",
+              st == 200 and body[:2] == b"\xff\xd8" and clip["images"]["thumb"] and clip["images"]["backdrop"], f"{st} {clip['images']}")
         st, hd, body = call("GET", f"/items/{photos[0]['id']}/thumb?w=320", raw=True)
         check("photo thumbnails", st == 200 and len(body) > 500)
         bunny = get(f"/items/{movies['Big Buck Bunny']['id']}")["files"][0]
@@ -1769,8 +1789,8 @@ def main():
         check("a search lists the films themselves", filtered["grouped"] is False and filtered["total"] == 4, str(filtered["total"]))
         part2 = [i for i in every["items"] if i["title"].endswith("Часть 2")][0]
         still = call("GET", f"/items/{part2['id']}/thumb?w=320", headers=home, raw=True)
-        check("a film without a poster has a still to show, and says which languages it can be heard in",
-              part2["images"]["poster"] is None and part2["images"]["thumb"] and still[0] == 200 and still[1].get("Content-Type") == "image/jpeg"
+        check("a film without a poster has no picture to show, and says which languages it can be heard in",
+              part2["images"]["poster"] is None and part2["images"]["thumb"] is None and still[0] == 404
               and part2["languages"] == ["ru", "en"], str(part2["images"]) + str(part2["languages"]) + str(still[0]))
         StandIn.asked.clear()
         r = call("GET", f"/items/{part2['id']}/fetch/search", headers=home)
@@ -2450,8 +2470,8 @@ def main():
         for name in ("Doomed films", "Doomed shows"):
             call("DELETE", f"/libraries/{libs[name]['id']}", headers=home)
 
-        print("The frame that stands for a film without a poster (second server)")
-        # A film that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
+        print("The frame that stands for a home video (second server)")
+        # A video that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
         dark = os.path.join(tmp, "dark")
         os.makedirs(dark)
         subprocess.run(ff + ["-f", "lavfi", "-i", "color=c=black:s=320x180:r=12:d=9", "-f", "lavfi", "-i", "color=c=0x1a1c1e:s=320x180:r=12:d=12",
@@ -2459,16 +2479,16 @@ def main():
                              "[1:v]noise=alls=6:allf=t[wall];[3:v]gblur=sigma=12,eq=brightness=-0.3[blur];[0:v][wall][2:v][blur]concat=n=4:v=1[v]",
                              "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-pix_fmt", "yuv420p",
                              os.path.join(dark, "Dark Start (2001).mkv")], check=True)
-        call("POST", "/libraries", {"name": "Dark", "kind": "movies", "paths": [dark]}, headers=home)
+        call("POST", "/libraries", {"name": "Dark", "kind": "homevideos", "paths": [dark]}, headers=home)
         dark_lib = scans_done()["Dark"]["id"]
-        film = call("GET", f"/items?kind=movie&library={dark_lib}", headers=home)["items"][0]
+        film = call("GET", f"/items?kind=video&library={dark_lib}", headers=home)["items"][0]
         st, hd, body = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
         # What the frame shows: how bright it is, and how much its neighbouring pixels differ.
         grey = subprocess.run(ff + ["-f", "image2pipe", "-i", "-", "-vf", "scale=96:54:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
                               input=body if st == 200 else b"", capture_output=True).stdout
         bright = sum(grey) / max(len(grey), 1)
         detail = sum(abs(grey[y * 96 + x] - grey[y * 96 + x + 1]) for y in range(54) for x in range(95)) / (54 * 95) if len(grey) == 96 * 54 else 0
-        check("the frame for a film is the best-looking of several moments, not black, a wall or a blur",
+        check("the frame for a home video is the best-looking of several moments, not black, a wall or a blur",
               st == 200 and body[:2] == b"\xff\xd8" and bright > 80 and detail > 4, f"{st} brightness {bright:.1f} detail {detail:.2f}")
         again = call("GET", f"/items/{film['id']}/thumb?w=480", headers=home, raw=True)
         check("…and is made once", again[0] == 200 and again[2] == body)

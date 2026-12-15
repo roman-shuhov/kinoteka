@@ -172,7 +172,7 @@ Home videos/                          every folder is an album; dates come from 
 
 Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP`, `2012 (2009)`, `1x07` are understood. Folder tags `{tmdb-603}` / `[imdbid-tt0133093]` and `{edition-Director's Cut}` are honoured. Text subtitles in any common encoding (including Windows-1251) are converted for the player.
 
-A film that has no poster is shown by a frame from the film itself, with its title on it. The server looks at a dozen moments in the film's first half and keeps the one that makes the best picture: lit, detailed, with something in the middle, and not black, a blur or the opening titles. Under each film stand the languages it can be heard in (`RU` `EN`), as its audio tracks name them.
+A film, show or episode that has no artwork is shown by its title on an empty card, until its details are fetched or a picture is put next to it. Nothing is cut out of the film to fill the card: from a network share that takes a second or two a title, and a page of such titles held up every page opened after it. A home video, which has nothing but itself to show, is shown by a frame of itself: the server looks at a few moments in its first half and keeps the one that makes the best picture, lit, detailed, and not black or a blur. Under each film stand the languages it can be heard in (`RU` `EN`), as its audio tracks name them.
 
 ### Film series
 
