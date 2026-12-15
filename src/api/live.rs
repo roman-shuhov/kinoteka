@@ -140,8 +140,9 @@ pub async fn channels(State(app): State<AppState>, Extension(who): Extension<Who
     let filter = Filter {
         ungrouped: on(&q.ungrouped),
         favorites: on(&q.favorites),
-        // Hidden channels are shown to whoever can show them again.
+        // Hidden channels are shown to whoever can show them again: with the others (`hidden=1`) or alone (`only`).
         hidden: on(&q.hidden) && who.is_admin(),
+        only_hidden: q.hidden.as_deref() == Some("only") && who.is_admin(),
         group: q.group,
         q: q.q,
         ids: q.ids.as_deref().unwrap_or("").split(',').filter_map(|id| id.trim().parse().ok()).take(500).collect(),
@@ -298,6 +299,8 @@ pub async fn play(
     out["url"] = json!(format!("/api/v1/live/play/{}/index.m3u8", viewer.id));
     out["quality"] = json!(want.quality.map(|h| h.to_string()).unwrap_or_else(|| "auto".into()));
     out["channel"] = blocking(|| live::channel_json(&*app.db.get()?, id, now()))?;
+    // The server's clock, which the guide is told by: a client's own may be minutes off.
+    out["at"] = json!(now());
     app.events.emit("live.started", json!({ "channel": { "id": ch.id, "name": ch.name }, "address": who.seen.ip.to_string() }));
     Ok(Json(out))
 }
@@ -313,6 +316,7 @@ pub async fn play_status(State(app): State<AppState>, Extension(who): Extension<
     let viewer = viewer(&app, &id)?;
     let mut out = app.live.streams.told(&viewer);
     out["channel"] = blocking(|| live::channel_json(&*app.db.get()?, viewer.channel, now())).unwrap_or(Value::Null);
+    out["at"] = json!(now());
     Ok(Json(out))
 }
 

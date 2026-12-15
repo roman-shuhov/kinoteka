@@ -541,7 +541,12 @@ impl Streams {
 
     /// What a channel was found to be made of: since the server started, or as the database remembers it.
     pub fn learned(&self, channel: &Channel) -> Option<Probe> {
-        self.learned.lock().unwrap().get(&channel.id).cloned().or_else(|| channel.probe.clone())
+        let mut learned = self.learned.lock().unwrap();
+        if let (false, Some(probe)) = (learned.contains_key(&channel.id), &channel.probe) {
+            // What the database remembers is what a viewer is told of the channel too.
+            learned.insert(channel.id, probe.clone());
+        }
+        learned.get(&channel.id).cloned()
     }
 
     /// Tunes in: the viewer is handed the stream that fits its device, started if need be. The first time a
@@ -659,11 +664,17 @@ impl Streams {
             |v| json!({ "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr, "interlaced": v.interlaced, "fps": v.fps }),
         );
         let qualities = learned.as_ref().and_then(|p| p.video.as_ref()).map(|v| quality_options(v.height)).unwrap_or_default();
+        let mut transcode = stream.told();
+        if let (true, Some(v)) = (transcode["copy"] == true, learned.as_ref().and_then(|p| p.video.as_ref())) {
+            // A picture passed on is as large as it came.
+            transcode["width"] = json!(v.width);
+            transcode["height"] = json!(v.height);
+        }
         json!({
             "state": state,
             "error": error,
             "viewers": self.watching(&stream.key),
-            "transcode": stream.told(),
+            "transcode": transcode,
             "source": source,
             "quality_kbps": quality_rates(&qualities),
             "qualities": qualities,

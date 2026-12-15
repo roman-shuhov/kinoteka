@@ -61,10 +61,19 @@ pub enum NotAPlaylist {
 }
 
 impl NotAPlaylist {
+    /// Said of what a link answered with.
     pub fn explain(self) -> &'static str {
         match self {
             NotAPlaylist::WebPage => "the link answered with a web page, not a playlist: it may have expired, or need signing in",
             NotAPlaylist::Nothing => "nothing at that link reads as a playlist of channels",
+        }
+    }
+
+    /// Said of a file that was handed over.
+    pub fn explain_file(self) -> &'static str {
+        match self {
+            NotAPlaylist::WebPage => "this file is a web page, not a playlist",
+            NotAPlaylist::Nothing => "nothing in this file reads as a playlist of channels",
         }
     }
 }

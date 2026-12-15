@@ -1,4 +1,4 @@
-// Settings: libraries, access, the opt-in fetch, playback, plugins, hooks and updates.
+// Settings: libraries, access, the opt-in fetch, playback, live television, plugins, hooks and updates.
 
 import { api } from './api.js';
 import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
@@ -600,6 +600,156 @@ function televisionsSection(ctx, cast) {
     h('form', { class: 'tv-add', onsubmit: add }, field(t('IP address'), address), field(t('Name (optional)'), name), h('button', { class: 'btn', type: 'submit' }, t('Add'))));
 }
 
+/** A playlist's file as text: in UTF-8 as nearly all are, else in the Cyrillic of older Windows, which is what the
+ *  rest are. */
+async function playlistText(file) {
+  const bytes = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1251').decode(bytes);
+  }
+}
+
+/** Live television: the playlists of a subscription and how each was last read, the groups of channels that are
+ *  shown, and where recordings go. */
+function liveSection(ctx, data, groups, settings) {
+  if (!data) return null;
+  const head = [h('h2', {}, t('Live TV')),
+    h('p', { class: 'lede' }, t('A television subscription comes as a playlist link. Add it here and its channels appear under Live TV, with their guide; any programme can be recorded at one press. The link holds the key to your subscription: it stays on the server and is shown to nobody again. Channels play on the home network.'))];
+  if (data.enabled === false) {
+    return h('section', {}, head, h('p', { class: 'note' }, t('This server runs offline, and a channel is fetched from the internet: there is no live television on it.')));
+  }
+  const link = h('input', { type: 'text', inputmode: 'url', placeholder: 'http://…/playlist.m3u8', autocomplete: 'off', spellcheck: 'false' });
+  const guide = h('input', { type: 'text', inputmode: 'url', placeholder: 'http://…/epg.xml.gz', autocomplete: 'off', spellcheck: 'false' });
+  const file = h('input', { type: 'file', accept: '.m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl', hidden: true });
+  const added = (r) => {
+    toast(tn(r.channels, 'Added {0} channel', 'Added {0} channels'));
+    ctx.reload();
+  };
+  const add = (e) => {
+    e.preventDefault();
+    if (!link.value.trim()) { link.focus(); return; }
+    run(e.submitter, async () => added(await api.post('/live/sources', { url: link.value.trim(), guide_url: guide.value.trim() || undefined })));
+  };
+  file.addEventListener('change', () => {
+    const picked = file.files[0];
+    if (!picked) return;
+    run(null, async () => {
+      if (picked.size > 30 * 1024 * 1024) throw new Error(t('This file is too large to be a playlist.'));
+      added(await api.post('/live/sources', { name: picked.name.replace(/\.(m3u8?|txt)$/i, ''), text: await playlistText(picked), guide_url: guide.value.trim() || undefined }));
+    }).finally(() => { file.value = ''; });
+  });
+
+  const guideDialog = (src) => dialog(t`The guide of ${src.name}`, (close) => {
+    const field_ = h('input', { type: 'text', inputmode: 'url', placeholder: 'http://…/epg.xml.gz', autocomplete: 'off', spellcheck: 'false' });
+    return {
+      body: h('form', { id: 'live-guide', onsubmit: (e) => { e.preventDefault(); close(field_.value.trim()); } },
+        h('p', { class: 'lede', style: { margin: '0 0 1rem' } }, src.guide_by_hand
+          ? t('A guide was given by hand for this playlist. Type another link, or leave the field empty to go back to the guide the playlist names.')
+          : t('The guide is the one the playlist names, when it names one. To use another (an XMLTV file, gzipped or not), type its link.')),
+        field(t('Link to the guide'), field_)),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')), h('button', { class: 'btn primary', type: 'submit', form: 'live-guide' }, t('Save'))],
+    };
+  }).then(async (value) => {
+    if (value === undefined) return;
+    await run(null, async () => { await api.put(`/live/sources/${src.id}`, { guide_url: value }); toast(t('The guide is being read')); });
+    ctx.refresh();
+  });
+  const row = (src) => {
+    const lines = [[src.host ? t`From ${src.host}` : t('Given as a file'), tn(src.channels, '{0} channel', '{0} channels'), src.hidden ? t`${src.hidden} hidden` : '',
+      src.host && src.loaded_at ? t`read ${fmt.ago(src.loaded_at)}` : ''].filter(Boolean).join(' · ')];
+    const out = [h('b', {}, src.name), h('span', {}, lines[0])];
+    if (src.reading) out.push(h('span', { class: 'status busy' }, h('span', { class: 'dot' }), src.reading === 'guide' ? t('Reading the guide…') : t('Reading the playlist…')));
+    if (src.error) out.push(h('span', { class: 'bad' }, t`The playlist could not be read again, so the channels are as they were: ${tServer(src.error)}.`));
+    if (src.guide_error) out.push(h('span', { class: 'bad' }, t`The guide could not be read: ${tServer(src.guide_error)}.`));
+    else if (src.guide_host) out.push(h('span', {}, [t`Guide from ${src.guide_host}`, tn(src.with_guide, '{0} channel has one', '{0} channels have one'), src.guide_at ? t`read ${fmt.ago(src.guide_at)}` : ''].filter(Boolean).join(' · ')));
+    else out.push(h('span', {}, t('The playlist names no guide. One can be given by its link.')));
+    if (src.on_demand) out.push(h('span', {}, tn(src.on_demand, '{0} film or series in the playlist is left out: only channels are kept.', '{0} films and series in the playlist are left out: only channels are kept.')));
+    return h('li', {}, h('div', { class: 'main' }, out),
+      h('button', { class: 'btn small', type: 'button', disabled: !!src.reading, onclick: (e) => run(e.currentTarget, async () => {
+        await api.post(`/live/sources/${src.id}/refresh`);
+        toast(src.host ? t('Reading the playlist and its guide again') : t('Reading the guide again'));
+        ctx.refresh();
+      }) }, t('Read again')),
+      h('button', { class: 'btn small', type: 'button', onclick: () => guideDialog(src) }, t('Guide…')),
+      h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+        if (!await confirmDialog(t`Remove ${src.name}?`, t('Its channels and their guide go. What was recorded stays, and what was still to be recorded from it is not.'), t('Remove'), true)) return;
+        await run(null, async () => { await api.del(`/live/sources/${src.id}`); toast(t`Removed ${src.name}`); });
+        ctx.reload();
+      } }, t('Remove')));
+  };
+  // While something is being read, the page follows along.
+  if (data.sources.some((src) => src.reading)) ctx.later(() => ctx.refresh(), 2000);
+
+  // Groups: a provider's playlist holds every country's channels, and most homes watch a few of them.
+  const named = groups.filter((g) => g.name !== null);
+  const hiddenGroups = groups.filter((g) => g.channels > 0 && g.hidden === g.channels);
+  const groupList = named.length > 1 ? h('details', { class: 'fine', open: hiddenGroups.length > 0 },
+    h('summary', {}, hiddenGroups.length ? t`Groups of channels (${hiddenGroups.length} hidden)` : t('Groups of channels')),
+    h('p', { class: 'hint', style: { marginBottom: '.7rem' } }, t('A group that is switched off leaves every list, and no guide is kept for its channels.')),
+    h('ul', { class: 'list groups' }, named.map((g) => h('li', {},
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: g.hidden < g.channels, onchange: (e) => run(null, async () => {
+        const show = e.target.checked;
+        await api.post('/live/channels/hide', { hidden: !show, group: g.name });
+        toast(show ? t`${g.name} is shown` : t`${g.name} is hidden`);
+        ctx.reload();
+      }) }), h('span', {}, g.name)),
+      h('span', { class: 'n' }, g.hidden && g.hidden < g.channels ? t('{0} of {1} shown', g.channels - g.hidden, g.channels) : String(g.channels)))))) : null;
+  // Channels hidden one at a time, from their own pages: listed when asked for, each a press from being shown again.
+  const wholly = new Set(hiddenGroups.map((g) => g.name));
+  const singles = h('ul', { class: 'list' });
+  const hiddenSingles = data.sources.some((src) => src.hidden) ? h('details', { class: 'fine', ontoggle: async (e) => {
+    if (!e.target.open || singles.childElementCount) return;
+    try {
+      const res = await api.get('/live/channels?hidden=only&limit=500');
+      const list = res.channels.filter((c) => !wholly.has(c.group));
+      singles.replaceChildren(...(list.length ? list.map((c) => h('li', {}, h('div', { class: 'main' }, h('b', {}, c.name), c.group ? h('span', {}, c.group) : null),
+        h('button', { class: 'btn small', type: 'button', onclick: (ev) => run(ev.currentTarget, async () => {
+          await api.post('/live/channels/hide', { hidden: false, channel: c.id });
+          toast(t`${c.name} is shown`);
+          ctx.reload();
+        }) }, t('Show'))))
+        : [h('li', {}, h('div', { class: 'main' }, h('span', {}, t('No channel is hidden by itself: only whole groups are.'))))]));
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  } }, h('summary', {}, t('Channels hidden one at a time')), singles) : null;
+
+  // Recording: where, and how much before and after a programme's own times.
+  const folder = h('input', { type: 'text', value: settings['live.recordings_dir'] || data.recordings_folder || '', autocomplete: 'off', spellcheck: 'false' });
+  const early = h('input', { type: 'number', min: '0', max: '3600', step: '10', value: String(settings['live.record_early_seconds'] ?? 60) });
+  const late = h('input', { type: 'number', min: '0', max: '3600', step: '10', value: String(settings['live.record_late_seconds'] ?? 180) });
+  const save = (e) => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      await api.put('/settings', { 'live.recordings_dir': folder.value.trim(), 'live.record_early_seconds': Number(early.value) || 0, 'live.record_late_seconds': Number(late.value) || 0 });
+      toast(t('Saved changes'));
+      ctx.refresh();
+    });
+  };
+  const recording = [h('h3', {}, t('Recording')),
+    h('p', { class: 'hint', style: { marginBottom: '.8rem' } }, t('A programme is recorded as the channel sends it, nothing converted, and kept as a library of its own. Guides are rarely exact to the minute, so a recording starts a little early and ends a little late.')),
+    h('form', { class: 'live-rec', onsubmit: save },
+      h('div', { class: 'with-button' }, field(t('Folder for recordings'), folder),
+        h('button', { class: 'btn', type: 'button', onclick: async () => { const picked = await pickFolder(folder.value || '/'); if (picked) folder.value = picked; } }, t('Choose…'))),
+      data.free_bytes ? h('p', { class: 'hint' }, t`${fmt.bytes(data.free_bytes)} free there`) : null,
+      h('div', { class: 'cols' }, field(t('Start early, seconds'), early), field(t('End late, seconds'), late)),
+      h('button', { class: 'btn', type: 'submit' }, t('Save')))];
+  const fetching = data.streams.length ? [h('h3', {}, t('Being watched now')), h('ul', { class: 'list' }, data.streams.map((st) => h('li', {}, h('div', { class: 'main' }, h('b', {}, st.name),
+    h('span', {}, [st.copy ? t('its own picture, passed on') : t`converted to ${st.height}p`, tn(st.viewers, '{0} viewer', '{0} viewers'), st.state === 'failed' ? t('stopped') : ''].filter(Boolean).join(' · '))))))] : null;
+
+  return h('section', {}, head,
+    data.sources.length ? h('ul', { class: 'list' }, data.sources.map(row)) : null,
+    h('form', { class: 'live-add', onsubmit: add },
+      field(data.sources.length ? t('Another playlist link') : t('Playlist link'), link),
+      h('details', { class: 'fine' }, h('summary', {}, t('A guide the playlist does not name')),
+        field(t('Link to the guide (XMLTV)'), guide, t('Most playlists name their own guide, and this stays empty.'))),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'submit' }, t('Add')),
+        h('button', { class: 'btn quiet', type: 'button', onclick: () => file.click() }, t('…or choose a playlist file')), file)),
+    data.sources.length ? [groupList, hiddenSingles, recording, fetching] : null);
+}
+
 const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku', webos: 'LG TV', tizen: 'Samsung TV', tv: 'Television' };
 
 /** Asks for a new name for a paired app or a television, and saves it. */
@@ -818,9 +968,10 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
-    api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null)]);
+    api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null),
+    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] }))]);
   // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
   const apps = paired.devices.filter((d) => d.platform !== 'dlna');
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
@@ -834,6 +985,7 @@ export async function settingsView(ctx) {
       languageSection(settings),
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
+      liveSection(ctx, television, groups.groups, settings),
       televisionsSection(ctx, cast),
       dlnaSection(ctx, dlna, settings, tvs),
       devicesSection(ctx, reach, apps, access.outside),

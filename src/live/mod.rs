@@ -343,9 +343,7 @@ pub fn add_source(app: &App, name: Option<&str>, given: Given, guide_url: Option
             let list = fetch_playlist(&url)?;
             (url, list)
         }
-        Given::File(text) => {
-            (String::new(), m3u::parse(text).map_err(|why| AppError::bad(why.explain().replace("the link answered with", "the file is")))?)
-        }
+        Given::File(text) => (String::new(), m3u::parse(text).map_err(|why| AppError::bad(why.explain_file()))?),
     };
     if list.channels.is_empty() {
         return Err(AppError::bad(match list.on_demand {
@@ -949,6 +947,8 @@ pub struct Filter {
     pub ids: Vec<i64>,
     /// Hidden channels too, for whoever manages them.
     pub hidden: bool,
+    /// Only the hidden ones, to choose which to show again.
+    pub only_hidden: bool,
     pub offset: i64,
     pub limit: i64,
 }
@@ -983,7 +983,9 @@ fn recordings_of(c: &Connection, channels: &[i64]) -> Result<HashMap<(i64, i64),
 pub fn channels(c: &Connection, f: &Filter, at: i64) -> Result<Value> {
     let mut conditions: Vec<String> = Vec::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    if !f.hidden {
+    if f.only_hidden {
+        conditions.push("c.hidden=1".into());
+    } else if !f.hidden {
         conditions.push("c.hidden=0".into());
     }
     if f.favorites {

@@ -76,6 +76,14 @@ export function t(first, ...values) {
   return values.length ? fill(said, values) : said;
 }
 
+/**
+ * A word that English says the same way for two things and another language does not: looked up by a name of its
+ * own, and said in English as given. `tAs('library: Recorded', name)`.
+ */
+export function tAs(key, english) {
+  return dict && typeof dict[key] === 'string' ? dict[key] : english;
+}
+
 /** A count and its noun: `one` for 1 in English, `many` otherwise; a translation names every form its language has. */
 export function tn(count, one, many, ...values) {
   const forms = dict && dict[one];

@@ -97,6 +97,8 @@ const SETTINGS: &[&str] = &[
     "dlna.name",
     "dlna.announce_to",
     "live.recordings_dir",
+    "live.record_early_seconds",
+    "live.record_late_seconds",
 ];
 
 pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
@@ -159,6 +161,11 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "live.recordings_dir" => {
                     // Where recordings are written: the folder that was chosen, else the one in the data folder.
                     m.insert(key.to_string(), json!(crate::live::dvr::folder(&app).to_string_lossy()));
+                }
+                "live.record_early_seconds" | "live.record_late_seconds" => {
+                    // As a number, and the one in force where none was chosen.
+                    let (early, late) = crate::live::dvr::padding(&app.db);
+                    m.insert(key.to_string(), json!(if *key == "live.record_early_seconds" { early } else { late }));
                 }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
@@ -252,6 +259,9 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                         .map_err(|e| AppError::bad(format!("the server cannot write to \"{text}\" ({e})")))?;
                     std::fs::canonicalize(dir).map(|d| d.to_string_lossy().into_owned()).unwrap_or(text)
                 }
+                // Empty: back to a minute early and three late.
+                "live.record_early_seconds" | "live.record_late_seconds" if text.is_empty() => text,
+                "live.record_early_seconds" | "live.record_late_seconds" => crate::live::dvr::padding_value(&text)?,
                 "dlna.name" => text.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string(),
                 _ => text,
             };

@@ -27,9 +27,12 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 
-/// Recording begins this long before a programme is due, and goes on this long after it.
+/// Recording begins this long before a programme is due, and goes on this long after it, unless the owner says
+/// otherwise (`live.record_early_seconds`, `live.record_late_seconds`): guides and channels' clocks are rarely exact.
 pub const LEAD: i64 = 60;
 pub const TAIL: i64 = 180;
+/// The most either of them may be set to.
+pub const MOST_PADDING: i64 = 3600;
 /// The longest a recording may be asked to last.
 const LONGEST: i64 = 12 * 3600;
 /// The most recordings that wait to be made at once.
@@ -86,6 +89,22 @@ fn recording(r: &rusqlite::Row) -> rusqlite::Result<Recording> {
 
 // ───────────────────────────── where recordings are kept ─────────────────────────────
 
+/// Reads a value for one of the two settings: a whole number of seconds, up to an hour.
+pub fn padding_value(text: &str) -> Result<String> {
+    match text.trim().parse::<i64>() {
+        Ok(seconds) if (0..=MOST_PADDING).contains(&seconds) => Ok(seconds.to_string()),
+        _ => Err(AppError::bad("how early a recording starts and how late it ends is a number of seconds, up to 3600")),
+    }
+}
+
+/// How long before a programme its recording starts, and how long after it the recording goes on.
+pub fn padding(db: &Db) -> (i64, i64) {
+    let read = |key: &str, default: i64| {
+        db.setting(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|s| (0..=MOST_PADDING).contains(s)).unwrap_or(default)
+    };
+    (read("live.record_early_seconds", LEAD), read("live.record_late_seconds", TAIL))
+}
+
 /// The folder recordings are written to: the one the owner chose, else `recordings` in the data folder.
 pub fn folder(app: &App) -> PathBuf {
     app.db
@@ -122,16 +141,18 @@ pub fn ensure_library(app: &App) -> Result<(i64, PathBuf)> {
         }
         return Ok((id, dir));
     }
+    // Named in the language chosen for the menus, where one was chosen: a name is data and is not translated later.
+    let name = if app.db.setting_or("ui.language", "auto") == "ru" { "Записи" } else { LIBRARY };
     c.execute(
         "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, 'homevideos', ?2, ?3)",
-        params![LIBRARY, serde_json::to_string(&[&shown])?, now()],
+        params![name, serde_json::to_string(&[&shown])?, now()],
     )?;
     let id = c.last_insert_rowid();
     drop(c);
     app.db.set_setting("live.recordings_library", &id.to_string())?;
     app.scanner.rewatch();
     app.scanner.request(id);
-    tracing::info!("live television: recordings are kept in {} and shown as the library \"{LIBRARY}\"", dir.display());
+    tracing::info!("live television: recordings are kept in {} and shown as the library \"{name}\"", dir.display());
     Ok((id, dir))
 }
 
@@ -243,13 +264,14 @@ pub fn list(app: &App) -> Result<Value> {
     ))?;
     let recordings: Vec<Value> = stmt.query_map([], |r| told(&c, r))?.collect::<rusqlite::Result<_>>()?;
     let dir = folder(app);
+    let (lead, tail) = padding(&app.db);
     Ok(json!({
         "recordings": recordings,
         "library": library_id(&app.db, &c),
         "folder": dir.to_string_lossy(),
         "free_bytes": crate::util::free_space(if dir.exists() { &dir } else { &app.cfg.data_dir }),
-        "lead": LEAD,
-        "tail": TAIL,
+        "lead": lead,
+        "tail": tail,
         "at": now(),
     }))
 }
@@ -471,11 +493,11 @@ async fn end_gently(mut child: Child) {
 }
 
 /// Starts fetching a channel into the next piece of a recording, until the recording is due to end.
-async fn begin_piece(app: &Arc<App>, rec: &Recording, ch: &Channel, dir: &Path) -> std::result::Result<Active, String> {
+async fn begin_piece(app: &Arc<App>, rec: &Recording, ch: &Channel, dir: &Path, tail: i64) -> std::result::Result<Active, String> {
     let work = work_dir(dir, rec.id);
     tokio::fs::create_dir_all(&work).await.map_err(|e| format!("the folder for recordings cannot be written to: {e}"))?;
     let piece = work.join(format!("part-{}.ts", rec.parts));
-    let args = record_args(&Input::of(ch), rec.stop + TAIL - now(), &piece);
+    let args = record_args(&Input::of(ch), rec.stop + tail - now(), &piece);
     tracing::debug!("ffmpeg {}", super::stream::loggable(&args));
     let mut cmd = tokio::process::Command::new(&app.cfg.ffmpeg);
     cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -666,13 +688,14 @@ pub async fn keep(app: Arc<App>) {
         }
         first = false;
         let at = now();
+        let (lead, tail) = crate::api::blocking(|| padding(&app.db));
         let rows = crate::api::blocking(|| -> Result<Vec<Recording>> {
             let c = app.db.get()?;
             let _ = name_in_library(&c, at);
             let mut stmt = c.prepare(&format!(
                 "SELECT {COLUMNS} FROM live_recordings WHERE state IN ('recording', 'saving') OR (state='scheduled' AND start<=?1) ORDER BY start, id"
             ))?;
-            let rows = stmt.query_map([at + LEAD], recording)?.collect::<rusqlite::Result<_>>()?;
+            let rows = stmt.query_map([at + lead], recording)?.collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         });
         let Ok(rows) = rows else { continue };
@@ -687,7 +710,7 @@ pub async fn keep(app: Arc<App>) {
         const FULL: &str = "the disk recordings are kept on is nearly full";
         for rec in rows {
             let id = rec.id;
-            let over = at >= rec.stop + TAIL;
+            let over = at >= rec.stop + tail;
             let discard = dvr.discard.lock().unwrap().contains(&id);
             if rec.state == "saving" {
                 // A joining the server was stopped in the middle of is done again.
@@ -720,7 +743,7 @@ pub async fn keep(app: Arc<App>) {
             let asked_to_stop = dvr.stop.lock().unwrap().remove(&id);
             // ffmpeg ends a piece by the channel's own clock, which may be a few seconds ahead of the server's:
             // one that stops this close to the end has not dropped out, it is done.
-            let done = stopped.is_some() && at >= rec.stop + TAIL - 20;
+            let done = stopped.is_some() && at >= rec.stop + tail - 20;
             if rec.state == "recording" && (over || done || asked_to_stop || full) {
                 if let Some(running) = active.remove(&id) {
                     end_gently(running.child).await;
@@ -789,7 +812,7 @@ pub async fn keep(app: Arc<App>) {
                     continue;
                 }
             };
-            match begin_piece(&app, &rec, &ch, &dir).await {
+            match begin_piece(&app, &rec, &ch, &dir, tail).await {
                 Ok(running) => {
                     if rec.state == "scheduled" {
                         let _ = crate::api::blocking(|| {
