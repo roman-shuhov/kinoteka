@@ -16,7 +16,9 @@
 //! a client is given numbers for them (`portal_refs`). Pictures are fetched here, made smaller and kept. A film
 //! is played through the server (`relay`).
 
+pub mod matches;
 pub mod relay;
+pub mod save;
 
 use crate::api::App;
 use crate::db::Db;
@@ -60,6 +62,8 @@ pub struct Portal {
     picture_slots: tokio::sync::Semaphore,
     no_picture: Mutex<HashMap<i64, i64>>,
     pub relays: relay::Relays,
+    /// Films being saved into a library of films, one at a time.
+    pub saver: save::Saver,
 }
 
 impl Default for Portal {
@@ -69,6 +73,7 @@ impl Default for Portal {
             picture_slots: tokio::sync::Semaphore::new(6),
             no_picture: Mutex::default(),
             relays: relay::Relays::default(),
+            saver: save::Saver::default(),
         }
     }
 }
@@ -781,7 +786,7 @@ fn variant_names(card: &Value) -> Vec<String> {
 }
 
 /// What is known of a thing the portal listed, as a client is told of it.
-fn known(c: &Connection, id: i64) -> Result<Option<Value>> {
+pub(crate) fn known(c: &Connection, id: i64) -> Result<Option<Value>> {
     let found = c
         .query_row(
             "SELECT i.kind, i.title, i.year, i.description, i.duration, i.age, i.adult, i.poster, i.wide, i.series, s.title, p.position, p.duration, i.season

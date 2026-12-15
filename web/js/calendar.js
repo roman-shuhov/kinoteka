@@ -6,6 +6,7 @@
 import { api } from './api.js';
 import { h, icon, posterCard, dialog } from './ui.js';
 import { t, tn, tServer, language } from './i18n.js';
+import { online } from './portal.js';
 
 /** The first decade the ring of every decade starts with: films go back to the 1890s. */
 const FIRST_DECADE = 1890;
@@ -548,6 +549,8 @@ export async function calendarView(ctx) {
         else if (!answer.count) out.push(h('p', { class: 'hint' }, t('No films came out then.')));
       }
       panel.replaceChildren(...out);
+      // A film the provider's library has opens there.
+      markOnline(others, panel);
     };
     fill();
   }
@@ -556,6 +559,47 @@ export async function calendarView(ctx) {
   await draw();
   showPart();
   return page;
+}
+
+// ───────────────────────────── films online ─────────────────────────────
+
+/** What the provider's library was found to have, by TMDB's id: the number its page opens by, or 0 for none. */
+const onlineOf = new Map();
+
+/**
+ * Asks which of these films the provider's library has, a few at a time as the server looks them up, and turns
+ * the card of each one it has into a way there. Only on the home network, where the library is opened.
+ */
+async function markOnline(films, root) {
+  if (!online.set || !online.watchable) return;
+  const paint = () => {
+    for (const card of root.querySelectorAll('.card.ghost[data-tmdb]')) {
+      const there = onlineOf.get(Number(card.dataset.tmdb));
+      if (there) card.replaceWith(onlineCard(card, there));
+    }
+  };
+  paint();
+  let ask = films.filter((f) => !f.item && !onlineOf.has(f.tmdb));
+  for (let round = 0; ask.length && round < 12 && root.isConnected; round++) {
+    let res;
+    try {
+      res = await api.post('/portal/match', { films: ask.map((f) => ({ tmdb: f.tmdb, title: f.title, original_title: f.original_title || undefined, year: f.date ? Number(f.date.slice(0, 4)) : undefined })) });
+    } catch {
+      return;
+    }
+    const waiting = new Set(res.pending || []);
+    for (const f of ask) if (!waiting.has(f.tmdb) && !res.error) onlineOf.set(f.tmdb, res.found[f.tmdb] || 0);
+    paint();
+    if (res.error) return;
+    ask = ask.filter((f) => waiting.has(f.tmdb));
+  }
+}
+
+/** A film's card that opens it in the provider's library: as it was, with a mark that says so. */
+function onlineCard(card, there) {
+  const link = h('a', { class: 'card online', href: `#/online/item/${there}`, title: card.title }, ...card.childNodes);
+  link.querySelector('.art').append(h('span', { class: 'online-mark' }, icon('play'), t('Online')));
+  return link;
 }
 
 /** A film TMDB knows: its poster, how it is rated, the day it comes out; one the library has opens its page. */
@@ -569,5 +613,7 @@ function filmCard(f) {
     upcoming ? h('span', { class: 'badge' }, when ? t('Comes out {0}', when) : t('Still to come')) : null);
   const body = [art, h('div', { class: 'title' }, f.title), h('div', { class: 'sub' }, [when, f.original_title && f.original_title !== f.title ? f.original_title : null].filter(Boolean).join(' · '))];
   if (f.item) return h('a', { class: 'card', href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
-  return h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title }, ...body);
+  const there = onlineOf.get(f.tmdb);
+  const ghost = h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb) }, ...body);
+  return there ? onlineCard(ghost, there) : ghost;
 }

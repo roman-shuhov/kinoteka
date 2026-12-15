@@ -172,7 +172,7 @@ pub fn ensure_library(app: &App) -> Result<(i64, PathBuf)> {
 }
 
 /// A name as it may stand in a file's name: without what file systems refuse, and not too long.
-fn file_name(text: &str) -> String {
+pub(crate) fn file_name(text: &str) -> String {
     let clean: String = text
         .chars()
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { ' ' } else { c })

@@ -288,7 +288,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         {
             Need::Viewer
         }
-        "/portal/play" | "/portal/progress" if *method == Method::POST => Need::Viewer,
+        "/portal/play" | "/portal/progress" | "/portal/match" if *method == Method::POST => Need::Viewer,
         "/portal/relay/{id}" if *method == Method::DELETE => Need::Viewer,
         "/live/channels/{id}/favorite" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/live/play/{id}" if *method == Method::DELETE => Need::Viewer,
@@ -705,6 +705,10 @@ pub fn router(state: AppState) -> Router {
         .route("/portal/progress", post(portal::progress))
         .route("/portal/relay/{id}", delete(portal::relay_close))
         .route("/portal/relay/{id}/{n}", get(portal::relay_part))
+        .route("/portal/save", post(portal::save))
+        .route("/portal/saves", get(portal::saves))
+        .route("/portal/saves/{id}", delete(portal::save_drop))
+        .route("/portal/match", post(portal::find_films))
         .route("/dlna", get(crate::dlna::status))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
@@ -814,6 +818,7 @@ mod tests {
             (Method::GET, "/portal/picture/{id}"),
             (Method::POST, "/portal/play"),
             (Method::POST, "/portal/progress"),
+            (Method::POST, "/portal/match"),
             (Method::GET, "/portal/relay/{id}/{n}"),
             (Method::DELETE, "/portal/relay/{id}"),
         ] {
@@ -825,6 +830,9 @@ mod tests {
             (Method::DELETE, "/portal/source"),
             (Method::GET, "/portal/source"),
             (Method::POST, "/portal/check"),
+            (Method::POST, "/portal/save"),
+            (Method::GET, "/portal/saves"),
+            (Method::DELETE, "/portal/saves/{id}"),
             (Method::POST, "/portal/item/{id}"),
             (Method::PUT, "/portal/progress"),
         ] {

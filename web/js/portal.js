@@ -188,6 +188,74 @@ function hero(it, body) {
   return top;
 }
 
+/** What a save says of itself, in a few words. */
+function saveState(save) {
+  if (save.state === 'waiting') return t('Waiting to be saved');
+  if (save.state === 'saving') return save.progress ? t`Saving: ${Math.round(save.progress * 100)}%` : t('Saving');
+  if (save.state === 'placed') return t('Saved: being added to the library');
+  if (save.state === 'done') return t`In your library, ${save.library || ''}`.replace(/, $/, '');
+  if (save.state === 'failed') return t`Could not be saved: ${tServer(save.error || '')}`;
+  return '';
+}
+
+/**
+ * The button that saves a film into a library of films, and what has come of it since: waiting, how far along,
+ * in the library (a press away). It follows along while the film is being saved.
+ */
+function saveControl(it, chosen, ctx) {
+  const box = h('div', { class: 'save-box' });
+  let save = it.save && it.save.state !== 'cancelled' ? it.save : null;
+  let timer = 0;
+  const libraries = online.libraries || [];
+  const into = libraries.length > 1 ? h('select', { 'aria-label': t('Library') }, libraries.map((l) => h('option', { value: String(l.id) }, l.name))) : null;
+  const follow = async () => {
+    clearTimeout(timer);
+    if (!box.isConnected && save) return;
+    try {
+      const all = (await api.get('/portal/saves')).saves;
+      save = all.find((s) => s.ref === it.id && s.state !== 'cancelled') || null;
+    } catch { /* asked again in a moment */ }
+    paint();
+  };
+  const paint = () => {
+    const going = save && ['waiting', 'saving', 'placed'].includes(save.state);
+    const parts = [];
+    if (!save || save.state === 'failed') {
+      parts.push(h('button', { class: 'btn', type: 'button', title: t('Saves the film into your library of films, then fetches its details, trailer and extras'),
+        onclick: (e) => run(e.currentTarget, async () => {
+          save = await api.post('/portal/save', { id: it.id, version: chosen.version || undefined, library: into ? Number(into.value) : undefined });
+          toast(t`“${it.title}” will be saved into your library`);
+          paint();
+        }) }, icon('fetch'), into ? t('Save to') : t`Save to ${libraries.length ? libraries[0].name : t('my films')}`), into);
+    }
+    if (save && save.state === 'done' && save.item) {
+      parts.push(h('a', { class: 'btn', href: `#/item/${save.item}` }, icon('check'), saveState(save)));
+    } else if (save) {
+      parts.push(h('span', { class: `save-state ${save.state}` }, going ? h('i', { class: 'rec-dot' }) : null, saveState(save)));
+    }
+    if (going && save.state !== 'placed') {
+      parts.push(h('button', { class: 'btn small quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        await api.del(`/portal/saves/${save.id}`);
+        toast(t('It will not be saved.'));
+        save = null;
+        paint();
+        ctx.later(follow, 1500);
+      }) }, icon('close'), t('Cancel')));
+    }
+    if (save && save.state === 'saving' && save.progress) {
+      parts.push(h('span', { class: 'ch-bar' }, h('i', { style: { width: `${Math.round(save.progress * 100)}%` } })));
+    }
+    if (!save || save.state === 'failed') {
+      parts.push(h('p', { class: 'hint' }, t('It is saved as it is, nothing converted; its details, trailer and extras follow.')));
+    }
+    box.replaceChildren(...parts.filter(Boolean));
+    if (going) timer = setTimeout(follow, 2000);
+  };
+  ctx.cleanup(() => clearTimeout(timer));
+  paint();
+  return box;
+}
+
 export async function onlineItemView(ctx, id) {
   await loadOnline();
   ctx.tab('online');
@@ -206,7 +274,9 @@ export async function onlineItemView(ctx, id) {
     const paint = () => buttons.replaceChildren(...(it.playable === false ? [h('p', { class: 'note' }, t('The library gives no address to play this from.'))]
       : [...playButtons(it, { get version() { return chosen.version; } }, done), versions].filter(Boolean)));
     paint();
-    return h('div', {}, hero(it, [...about, buttons, it.description ? h('p', { class: 'overview' }, it.description) : null]));
+    // Saved into a library of films at one press: the film, then its details, trailer and extras.
+    const saving = online.can_save && it.playable !== false ? saveControl(it, chosen, ctx) : null;
+    return h('div', {}, hero(it, [...about, buttons, saving, it.description ? h('p', { class: 'overview' }, it.description) : null]));
   }
   // A series: its seasons, or its episodes where it has no seasons.
   const seasons = it.children.filter((c) => c.kind === 'folder');
@@ -286,6 +356,21 @@ export function onlineSection(ctx, data) {
     return h('section', {}, head, h('form', { class: 'live-add', onsubmit: save }, h('label', { class: 'field' }, h('span', {}, t('The line from the provider')), line),
       h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'submit' }, t('Save')))), results);
   }
+  const saves = h('div', {});
+  // What was saved into the library of films, or is being: each a press from being called off or forgotten.
+  const paintSaves = (list) => {
+    if (!list.length) { saves.replaceChildren(); return; }
+    saves.replaceChildren(h('h3', {}, t('Saved to your films')), h('ul', { class: 'list' }, list.map((sv) => h('li', {},
+      h('div', { class: 'main' }, h('b', {}, sv.year ? `${sv.title} (${sv.year})` : sv.title), h('span', { class: sv.state === 'failed' ? 'bad' : '' }, saveState(sv))),
+      sv.state === 'done' && sv.item ? h('a', { class: 'btn small', href: `#/item/${sv.item}` }, t('Open')) : null,
+      sv.state === 'placed' ? null : h('button', { class: 'btn small quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        await api.del(`/portal/saves/${sv.id}`);
+        loadSaves();
+      }) }, ['waiting', 'saving'].includes(sv.state) ? t('Cancel') : t('Forget'))))));
+    if (list.some((sv) => ['waiting', 'saving', 'placed'].includes(sv.state))) ctx.later(loadSaves, 2000);
+  };
+  const loadSaves = () => api.get('/portal/saves').then((r) => paintSaves(r.saves), () => {});
+  loadSaves();
   return h('section', {}, head,
     h('ul', { class: 'list' }, h('li', {}, h('div', { class: 'main' }, h('b', {}, t`From ${data.host}`), h('span', {}, t('The key is kept on the server.'))),
       h('button', { class: 'btn small', type: 'button', onclick: (e) => check(e.currentTarget) }, t('Check')),
@@ -297,5 +382,6 @@ export function onlineSection(ctx, data) {
     results,
     h('label', { class: 'switch' }, adult, h('span', {}, t('List films and series the library marks as for adults'))),
     h('form', { class: 'live-add', onsubmit: save }, h('label', { class: 'field' }, h('span', {}, t('Another line, or a new key')), line),
-      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'submit' }, t('Save')))));
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'submit' }, t('Save')))),
+    saves);
 }

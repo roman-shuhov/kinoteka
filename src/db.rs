@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -280,6 +280,34 @@ CREATE TABLE IF NOT EXISTS guide.programmes(
   search TEXT,                           -- its title and subtitle as they are searched: lower case, "ё" as "е"
   PRIMARY KEY(source_id, channel, start)
 ) WITHOUT ROWID;
+"#;
+
+/// Version 17: films of the provider's library saved into a library of films, and which films TMDB knows the
+/// provider's library has (what the release calendar opens online).
+const SCHEMA_V17: &str = r#"
+CREATE TABLE portal_saves(
+  id INTEGER PRIMARY KEY,
+  ref INTEGER REFERENCES portal_refs(id) ON DELETE SET NULL,  -- the film in the provider's library
+  title TEXT NOT NULL,
+  year INTEGER,
+  version TEXT,                          -- the version asked for (HD, SD…), when the library gives several
+  library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+  state TEXT NOT NULL,                   -- waiting | saving | placed | done | failed | cancelled
+  progress REAL,                         -- how far, 0 to 1, while it is being saved
+  bytes INTEGER,
+  path TEXT,                             -- the file it was saved as
+  item_id INTEGER,                       -- the title it became in the library
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE INDEX portal_saves_state ON portal_saves(state, id);
+CREATE TABLE portal_matches(
+  tmdb INTEGER PRIMARY KEY,              -- a film TMDB knows
+  ref INTEGER REFERENCES portal_refs(id) ON DELETE CASCADE,  -- the provider's film it is; NULL: the provider has none
+  checked_at INTEGER NOT NULL
+);
 "#;
 
 /// Version 16: a title can be marked to ask for the adult PIN, whatever its rating (see `pin`).
@@ -607,6 +635,9 @@ impl Db {
                 }
                 if version < 16 {
                     tx.execute_batch(SCHEMA_V16)?;
+                }
+                if version < 17 {
+                    tx.execute_batch(SCHEMA_V17)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

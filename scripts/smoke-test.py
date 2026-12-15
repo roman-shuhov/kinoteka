@@ -3237,6 +3237,46 @@ def main():
             check("the library is searched by name, and a filter's choice lists what it holds",
                   [i["title"] for i in found.get("items", [])] == ["Ирония судьбы"] and len(genre.get("items", [])) == 65, str(found)[:200])
 
+            # A film saved into a library of films at one press, and the calendar's films found in the portal.
+            saved_dir = os.path.join(tmp, "saved-films")
+            os.makedirs(saved_dir)
+            saved_lib = call("POST", "/libraries", {"name": "Saved", "kind": "movies", "paths": [saved_dir]}, headers=home).get("id")
+            told_now = portal("GET")
+            hls_film = portal("POST", "/save", {"id": by["Джентльмены удачи"]["id"], "library": saved_lib})
+            mkv_film = portal("POST", "/save", {"id": by["Служебный роман"]["id"], "library": saved_lib})
+            twice = portal("POST", "/save", {"id": by["Джентльмены удачи"]["id"], "library": saved_lib})
+            done = {}
+            for _ in range(240):
+                done = {sv["title"]: sv for sv in portal("GET", "/saves").get("saves", [])}
+                if all(done.get(t, {}).get("state") in ("done", "failed") for t in ("Джентльмены удачи", "Служебный роман")):
+                    break
+                time.sleep(0.25)
+            files = sorted(os.listdir(saved_dir))
+            hls_item = done.get("Джентльмены удачи", {}).get("item")
+            page_says = portal("GET", f"/item/{by['Джентльмены удачи']['id']}").get("save") or {}
+            again = portal("POST", "/save", {"id": by["Джентльмены удачи"]["id"], "library": saved_lib})
+            check("a film of the portal is saved at one press into a library of films, as it is, one after another, and becomes a title there",
+                  hls_film.get("state") == "waiting" and twice.get("id") == hls_film.get("id") and {"id": saved_lib, "name": "Saved"} in told_now.get("libraries", [])
+                  and told_now.get("can_save") is True and files == ["Джентльмены удачи (2024).mp4", "Служебный роман (2023).mkv"]
+                  and [done[t]["state"] for t in ("Джентльмены удачи", "Служебный роман")] == ["done", "done"] and hls_item
+                  and call("GET", f"/items/{hls_item}", headers=home).get("title") == "Джентльмены удачи" and page_says.get("item") == hls_item
+                  and again.get("http_error") == 409 and "already" in again.get("body", ""), str(done)[:400] + str(files))
+            probed = [json.loads(ffprobe("-show_entries", "stream=codec_name", "-of", "json", os.path.join(saved_dir, f)) or "{}").get("streams", []) for f in files]
+            check("…its picture and sound copied, nothing converted",
+                  [[x["codec_name"] for x in p] for p in probed] == [["h264", "aac"], ["mpeg2video", "mp2"]], str(probed))
+            asked_before = vp_stats()["posts"]
+            films_asked = [{"tmdb": 1, "title": "Брат", "original_title": "Brat", "year": 2024}, {"tmdb": 2, "title": "Москва слезам не верит", "year": 2023},
+                           {"tmdb": 3, "title": "Нет такого фильма", "year": 2000}] + [{"tmdb": 100 + n, "title": f"Фильм {n}", "year": 2023 + n % 2} for n in range(101, 106)]
+            first = portal("POST", "/match", {"films": films_asked})
+            second = portal("POST", "/match", {"films": films_asked})
+            asked_more = vp_stats()["posts"] - asked_before
+            third = portal("POST", "/match", {"films": films_asked})
+            check("the calendar's films are looked up in the portal a few at a time, and what was found out is kept",
+                  first.get("found", {}).get("1") == by["Брат"]["id"] and first["found"].get("2") == by["Москва слезам не верит"]["id"] and "3" not in first["found"]
+                  and len(first.get("pending", [])) == 2 and second.get("pending") == [] and len(second.get("found", {})) == 7
+                  and third.get("found") == second.get("found") and third.get("pending") == [] and vp_stats()["posts"] - asked_before == asked_more,
+                  str(first)[:300] + str(second)[:300])
+
             # What the portal marks as for adults is left out until the owner lists it.
             hidden = portal("GET", f"/list?id={sections['Для взрослых']['id']}")
             portal("PUT", "/source", {"adult": True})
@@ -3250,13 +3290,14 @@ def main():
 
             # Who may do what, and from where.
             call("PUT", "/access", {"home": "watch", "outside": "signin"}, headers=admin)
-            visitor = [portal(m, p, b).get("http_error") for m, p, b in (("PUT", "/source", {"line": vp_line}), ("DELETE", "/source", None), ("POST", "/check", None))]
+            visitor = [portal(m, p, b).get("http_error") for m, p, b in (("PUT", "/source", {"line": vp_line}), ("DELETE", "/source", None), ("POST", "/check", None),
+                                                                        ("POST", "/save", {"id": by["Брат"]["id"]}), ("GET", "/saves", None))]
             visitor_sees = portal("GET")
             from_away = portal("GET", "/root", headers=away)
             away_play = portal("POST", "/play", {"id": by["Брат"]["id"], **WEB_CAPS}, headers=away)
             call("PUT", "/access", {"home": "open", "outside": "off"}, headers=admin)
             check("a visitor at home browses and plays; setting the library up and checking it are the admin's; away from home it is not opened",
-                  visitor == [403, 403, 403] and visitor_sees.get("set") is True and "host" not in visitor_sees and portal("GET", "/root", headers=home).get("sections")
+                  visitor == [403] * 5 and visitor_sees.get("set") is True and "host" not in visitor_sees and portal("GET", "/root", headers=home).get("sections")
                   and from_away.get("http_error") == 403 and "home network" in from_away.get("body", "") and away_play.get("http_error") == 403,
                   str(visitor) + str(from_away)[:200])
 

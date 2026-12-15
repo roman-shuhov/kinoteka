@@ -1105,3 +1105,16 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .art .lock svg { width: .95rem; height: .95rem; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
 label.check { display: flex; align-items: flex-start; gap: .6rem; margin: .4rem 0 0; color: var(--ink-2); cursor: pointer; }
 label.check input { margin-top: .2rem; accent-color: var(--brass); }
+
+/* A film of the release calendar that the provider's library has: it opens there. */
+.card.online .online-mark { position: absolute; left: .4rem; bottom: .45rem; display: inline-flex; align-items: center; gap: .25rem; padding: .15rem .45rem;
+  border-radius: 5px; font-size: .75rem; font-weight: 600; background: var(--brass); color: var(--brass-ink); }
+.card.online .online-mark svg { width: .8rem; height: .8rem; fill: currentColor; stroke: none; }
+.card.online:has(.badge) .online-mark { bottom: 2.4rem; }
+/* Saving a film of the provider's library into a library of films. */
+.save-box { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .7rem; margin-top: .9rem; }
+.save-box select { width: auto; min-height: 2.6rem; }
+.save-box .hint { flex-basis: 100%; margin: 0; color: var(--ink-3); font-size: .875rem; }
+.save-box .ch-bar { flex-basis: 100%; max-width: 24rem; height: 4px; }
+.save-state { color: var(--ink-2); display: inline-flex; align-items: center; gap: .45rem; }
+.save-state.failed { color: var(--alarm); }

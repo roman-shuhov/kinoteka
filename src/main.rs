@@ -574,8 +574,12 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
     {
         let app = Arc::downgrade(&app);
+        // The scanner works on a thread of its own: what follows a scan in the background is handed to the runtime.
+        let rt = tokio::runtime::Handle::current();
         scanner.after_each_scan(move |library| {
             if let Some(app) = app.upgrade() {
+                // A film saved from the provider's library that is a title now gets its details, trailer and extras.
+                portal::save::after_scan(&app, &rt);
                 // Shows the scan came upon, beside the libraries or among the films, become a library by themselves.
                 match autolib::add_found(&app.db, library) {
                     Ok(added) => {
@@ -669,6 +673,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     tokio::spawn(app.live.streams.clone().keep());
     tokio::spawn(live::dvr::keep(app.clone()));
     tokio::spawn(portal::keep_tidy(app.clone()));
+    tokio::spawn(portal::save::keep_saving(app.clone()));
 
     scanner.request_all();
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;

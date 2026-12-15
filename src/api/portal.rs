@@ -75,6 +75,12 @@ pub async fn summary(State(app): State<AppState>, Extension(who): Extension<Who>
         // Where it is, by its host only: the rest of the address, and the key, stay on the server.
         out["host"] = json!(link.as_ref().map(portal::host));
         out["adult"] = json!(adult);
+        // The libraries of films a film can be saved into, the first by default.
+        let libraries = blocking(|| -> Result<Vec<Value>> {
+            Ok(portal::save::libraries(&*app.db.get()?)?.into_iter().map(|(id, name, _)| json!({ "id": id, "name": name })).collect())
+        })?;
+        out["can_save"] = json!(link.is_some() && !libraries.is_empty() && !app.cfg.offline);
+        out["libraries"] = json!(libraries);
     }
     Ok(Json(out))
 }
@@ -159,10 +165,55 @@ pub async fn search(State(app): State<AppState>, Extension(who): Extension<Who>,
 pub async fn item(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<i64>) -> Result<Json<Value>> {
     at_home(&who)?;
     not_hidden(&app, id)?;
-    let out = asking(&app, move |app| portal::card(app, id)).await?;
+    let mut out = asking(&app, move |app| portal::card(app, id)).await?;
     // A card can say more than its list did, adult included.
     not_hidden(&app, id)?;
+    if who.is_admin() && out["kind"] == "film" {
+        // Whether it was saved into a library of films, or is being.
+        out["save"] = blocking(|| -> Result<Value> { Ok(portal::save::of_film(&*app.db.get()?, id)?.unwrap_or(Value::Null)) })?;
+    }
     Ok(Json(without_adult(&app, out, "children")))
+}
+
+#[derive(Deserialize)]
+pub struct SaveBody {
+    id: i64,
+    #[serde(default)]
+    version: Option<String>,
+    /// The library of films to save it into; the first when left out.
+    #[serde(default)]
+    library: Option<i64>,
+}
+
+/// `POST /portal/save`: saves a film of the provider's library into a library of films, after those already
+/// waiting. Its details, trailer and extras follow once it is there.
+pub async fn save(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<SaveBody>) -> Result<Json<Value>> {
+    at_home(&who)?;
+    not_hidden(&app, body.id)?;
+    let out = blocking(|| portal::save::ask(&app, body.id, body.version.as_deref(), body.library))?;
+    Ok(Json(out))
+}
+
+/// `GET /portal/saves`: what is being saved, what waits, and what was saved lately.
+pub async fn saves(State(app): State<AppState>) -> Result<Json<Value>> {
+    Ok(Json(blocking(|| portal::save::list(&*app.db.get()?))?))
+}
+
+/// `DELETE /portal/saves/{id}`: a save is called off, or forgotten once it is over.
+pub async fn save_drop(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    blocking(|| portal::save::drop_save(&app, id))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct MatchBody {
+    films: Vec<portal::matches::Film>,
+}
+
+/// `POST /portal/match`: which of these films TMDB knows the provider's library has.
+pub async fn find_films(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<MatchBody>) -> Result<Json<Value>> {
+    at_home(&who)?;
+    Ok(Json(asking(&app, move |app| portal::matches::find(app, &body.films)).await?))
 }
 
 /// `GET /portal/continue`: what was left off, newest first.
