@@ -88,6 +88,12 @@ Events for one plugin are delivered one at a time, in the order they happened.
 | `auth.signed_in` | Somebody signed in | `user`, `role`, `address`, `zone` (`home` or `outside`), `device` |
 | `auth.failed` | A sign-in was refused (wrong name or password) | `address`, `zone`, `device` |
 | `access.changed` | The access switches were changed | `outside`, `home`, `address` |
+| `live.source_added` | A television playlist was added | `name`, `channels` |
+| `live.started`, `live.stopped` | Someone tunes in to a channel, or leaves it | `channel` (`id`, `name`); `address` of whoever tuned in, with `started` |
+| `recording.scheduled` | A programme was asked to be recorded | `id`, `title`, `channel`, `start`, `stop` |
+| `recording.started` | It began | `id`, `title`, `channel`, `start`, `stop` |
+| `recording.finished` | It is in its file, which its library is about to scan | `id`, `title`, `channel`, `path`, `seconds` |
+| `recording.failed` | Nothing of it could be kept | `id`, `title`, `channel`, `reason` |
 
 ### Trust
 
