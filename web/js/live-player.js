@@ -40,7 +40,8 @@ export async function watchChannel(first, opts = {}) {
   const nextBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Next channel'), title: t('Next channel'), hidden: list.length < 2, onclick: () => step(1) }, icon('down'));
   const recText = h('span', { class: 'hide-narrow' }, t('Record'));
   const recBtn = h('button', { class: 'text-btn rec-btn', type: 'button', hidden: true, onclick: () => record() }, icon('rec'), recText);
-  const guideBtn = h('button', { class: 'text-btn', type: 'button', onclick: () => { const id = st.ch.id; close(); location.hash = `#/live/channel/${id}`; } },
+  // The channel's schedule, once the player has closed: going there at once would be undone by the closing.
+  const guideBtn = h('button', { class: 'text-btn', type: 'button', onclick: () => { const id = st.ch.id; close(() => { location.hash = `#/live/channel/${id}`; }); } },
     icon('calendar'), h('span', { class: 'hide-narrow' }, t('Schedule')));
   const optionsBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Quality'), title: t('Quality'), onclick: () => toggleMenu() }, icon('gear'));
   const statsBox = h('div', { class: 'p-stats', hidden: true });
