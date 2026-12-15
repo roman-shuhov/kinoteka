@@ -1,4 +1,5 @@
-/* The first page: films, shows or collections as tiles under one bar, as the phone and Roku apps have them. */
+/* The first page: films, shows, collections, live television or the provider's library as tiles under one bar, as
+ * the phone and Roku apps have them. */
 (function () {
   'use strict';
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
@@ -38,13 +39,15 @@
     var goOn = KT.button('', function () { pickResume(); }, 'tool off');
     var sortBtn = KT.button('', function () { pickSort(); }, 'tool');
     var lucky = KT.button(t('I’m lucky'), function () { feelLucky(); }, 'tool');
+    var groupBtn = KT.button('', function () { pickGroup(); }, 'tool off');
     var bar = h('div', { 'class': 'bar fg' },
       h('div', { 'class': 'brand' }, h('i', { 'class': 'logo' }), h('b', {}, 'Kinoteka')),
-      h('div', { 'class': 'tabs' }, tab('movies', 'Movies'), tab('shows', 'Shows'), tab('collections', 'Collections')),
+      h('div', { 'class': 'tabs' }, tab('movies', 'Movies'), tab('shows', 'Shows'), tab('collections', 'Collections'),
+        tab('calendar', 'Calendar'), tab('live', 'Live TV'), tab('online', 'Online')),
       h('div', { 'class': 'tools' },
         goOn,
         KT.button(t('Search'), function () { KT.nav.open(KT.searchPage()); }, 'tool'),
-        sortBtn, lucky,
+        sortBtn, lucky, groupBtn,
         KT.button(t('Settings'), function () { KT.nav.open(KT.settingsPage()); }, 'tool')));
     p.el.insertBefore(bar, p.view);
 
@@ -54,15 +57,22 @@
       return { key: def.key, order: s.order || def.order, label: def.label };
     }
 
-    // The Shows tab is there once the library has a show, and not before.
+    // The Shows tab is there once the library has a show, and not before; Live TV once the server has channels, and
+    // Online once it has a provider's library. What was so last time stands until the server says.
     var anyShows = KT.store.get('shows', false);
+    var anyLive = KT.store.get('live', false), anyOnline = KT.store.get('online', false);
+    var liveGroup = KT.store.get('liveGroup', null), liveGroups = [];
 
     function paintBar() {
       for (var id in tabs) if (tabs.hasOwnProperty(id)) KT.toggle(tabs[id], 'now', id === mode);
       KT.toggle(tabs.shows, 'off', !anyShows);
-      var titles = mode !== 'collections';
+      KT.toggle(tabs.live, 'off', !anyLive);
+      KT.toggle(tabs.online, 'off', !anyOnline);
+      var titles = mode === 'movies' || mode === 'shows';
       KT.toggle(sortBtn, 'off', !titles);
       KT.toggle(lucky, 'off', !titles);
+      KT.toggle(groupBtn, 'off', mode !== 'live' || liveGroups.length < 2);
+      groupBtn.textContent = liveGroup === null ? t('All channels') : (liveGroup || t('Other channels'));
       sortBtn.textContent = t(sortOf().label);
       KT.toggle(goOn, 'off', resume.length === 0);
       goOn.textContent = t('Continue') + ' · ' + resume.length;
@@ -191,11 +201,137 @@
       };
     }
 
+    // ── Live television ───────────────────────────────────────────────────
+    var channels = [];
+    function channelsPath(offset) {
+      var path = 'live/channels?limit=' + PAGE + '&offset=' + offset;
+      if (liveGroup === '') path += '&ungrouped=1';
+      else if (liveGroup !== null) path += '&group=' + encodeURIComponent(liveGroup);
+      return path;
+    }
+    function addChannels(answer) {
+      KT.each(answer.channels || [], function (ch) {
+        var at = channels.length;
+        channels.push(ch);
+        var el = KT.channelTile(ch, function () { KT.watchChannel(channels, at); });
+        if (at === 0) el.classList.add('lead');
+        el._enter = function () { if (at >= channels.length - 14) moreChannels(); };
+        grid.appendChild(el);
+      });
+      total = answer.total || channels.length;
+    }
+    function moreChannels() {
+      if (loading || channels.length >= total || mode !== 'live') return;
+      loading = true;
+      var mine = generation;
+      KT.api('GET', channelsPath(channels.length)).then(function (answer) {
+        loading = false;
+        if (mine === generation) addChannels(answer);
+      }, function () { loading = false; });
+    }
+    function showLive(keepFocus) {
+      var mine = ++generation;
+      channels = [];
+      total = 0;
+      loading = true;
+      KT.busy(true);
+      KT.api('GET', channelsPath(0)).then(function (answer) {
+        KT.busy(false);
+        loading = false;
+        if (mine !== generation) return;
+        grid = h('div', { 'class': 'grid' });
+        F.slide(p.inner, 0, 0);
+        if (!(answer.channels || []).length) {
+          KT.put(p.inner, h('p', { 'class': 'empty' }, t('No channels here yet.')));
+        } else {
+          KT.put(p.inner, grid);
+          addChannels(answer);
+        }
+        if (!keepFocus) F.set(tabs[mode]);
+      }, failed(mine));
+    }
+    function pickGroup() {
+      KT.pick(t('Channels'), [{ label: t('All channels'), value: 'all', on: liveGroup === null }].concat(KT.map(liveGroups, function (g) {
+        var key = g.name === null ? '' : g.name;
+        return { label: g.name === null ? t('Other channels') : g.name, note: String(g.count), value: key, on: key === liveGroup };
+      }))).then(function (choice) {
+        if (choice === undefined) return;
+        liveGroup = choice === 'all' ? null : choice;
+        KT.store.set('liveGroup', liveGroup);
+        show('live', true);
+      });
+    }
+
+    // ── The provider's library ────────────────────────────────────────────
+    function showOnline(keepFocus) {
+      var mine = ++generation;
+      KT.busy(true);
+      var going = [];
+      KT.api('GET', 'portal/continue').then(function (a) { going = a.items || []; }, function () { /* the sections come without it */ }).then(function () {
+        return KT.api('GET', 'portal/root');
+      }).then(function (root) {
+        KT.busy(false);
+        if (mine !== generation) return;
+        F.slide(p.inner, 0, 0);
+        KT.clear(p.inner);
+        if (going.length) {
+          p.inner.appendChild(KT.row(t('Continue'), KT.map(going, function (it) {
+            return KT.wide({ title: it.series_title || it.title, image: it.picture || it.poster, sub: it.series_title ? it.title : (it.year || ''),
+              state: it.position && it.duration ? { position: it.position, duration: it.duration * 60 } : null }, function () {
+              KT.watchPortal(it, it.watched ? 0 : (it.position || 0), null, function () { if (mode === 'online') showOnline(true); });
+            });
+          })));
+        }
+        var sections = KT.map(root.sections || [], function (sec) {
+          return KT.portalTile({ id: sec.id, kind: 'section', title: sec.title }, function () { KT.nav.open(KT.portalListPage(sec.id, sec.title)); });
+        });
+        if (sections.length) {
+          sections[0].classList.add('lead');
+          p.inner.appendChild(h('div', { 'class': 'part' }, h('h2', {}, root.title || t('Online')), h('div', { 'class': 'grid' }, sections)));
+        }
+        KT.each(root.filters || [], function (f) {
+          var choices = KT.map(f.choices || [], function (c) {
+            return KT.portalTile({ id: c.id, kind: 'section', title: c.title }, function () { KT.nav.open(KT.portalListPage(c.id, f.title + ': ' + c.title)); });
+          });
+          if (choices.length) p.inner.appendChild(h('div', { 'class': 'part' }, h('h2', {}, f.title), h('div', { 'class': 'grid' }, choices)));
+        });
+        if (!p.inner.firstChild) KT.put(p.inner, h('p', { 'class': 'empty' }, t('Nothing here.')));
+        if (!keepFocus) F.set(tabs[mode]);
+      }, failed(mine));
+    }
+
+    // ── The release calendar (calendar.js) ────────────────────────────────
+    function showCalendarTab(keepFocus) {
+      var mine = ++generation;
+      F.slide(p.inner, 0, 0);
+      KT.showCalendar(p.inner, function () { return mine === generation && mode === 'calendar'; });
+      if (!keepFocus) F.set(tabs[mode]);
+    }
+
+    /** Asks whether the server has live television or a provider's library by now, to show their tabs. */
+    function lookForMore() {
+      KT.api('GET', 'live').then(function (live) {
+        anyLive = (live.channels || 0) > 0 && live.watchable !== false;
+        liveGroups = KT.filter(live.groups || [], function (g) { return g.count > 0; });
+        KT.store.set('live', anyLive);
+        if (!anyLive && mode === 'live') show('movies'); else paintBar();
+      }, function () { /* no television here */ });
+      KT.api('GET', 'portal').then(function (portal) {
+        anyOnline = !!portal.set && portal.watchable !== false;
+        KT.store.set('online', anyOnline);
+        if (!anyOnline && mode === 'online') show('movies'); else paintBar();
+      }, function () { /* no provider's library here */ });
+    }
+
     function show(next, keepFocus) {
       mode = next;
       KT.store.set('mode', mode);
       paintBar();
-      if (mode === 'collections') showCollections(keepFocus); else showTitles(keepFocus);
+      if (mode === 'collections') showCollections(keepFocus);
+      else if (mode === 'calendar') showCalendarTab(keepFocus);
+      else if (mode === 'live') showLive(keepFocus);
+      else if (mode === 'online') showOnline(keepFocus);
+      else showTitles(keepFocus);
     }
 
     // ── The bar's tools ───────────────────────────────────────────────────
@@ -267,12 +403,14 @@
         show(mode);
         loadResume();
         lookForShows();
+        lookForMore();
         // Once more when the app's own letters have arrived: they are wider than the television's.
         setTimeout(fitBar, 1500);
       },
       again: function () {
         loadResume();
         lookForShows();
+        lookForMore();
       },
       onBack: function () {
         // Back climbs to the bar first; from the bar it asks about leaving.

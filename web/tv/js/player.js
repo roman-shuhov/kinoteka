@@ -80,6 +80,10 @@
     document.head.appendChild(script);
   }
 
+  // The same, for live television and the provider's library (watch.js).
+  KT.withHls = withHelper;
+  KT.playsHls = playsHls;
+
   // What every television plays: asked for when a file that should have played as it is did not.
   var SAFE = { containers: ['mp4'], video: ['h264'], audio: ['aac'], ten_bit: false, hdr: false, max_height: 1080 };
 

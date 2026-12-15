@@ -272,7 +272,7 @@ A television subscription, or the playlist a TV tuner on the network makes, come
 - **Finding a programme.** The search box on the Live TV tab finds channels by name and, below them, every programme in the guide with the words in its title or subtitle, from what is on now onwards, day by day, each with its channel: one press records it, or watches it if it is on. The clock button beside it shows every channel at another moment, a slice through their schedules: a day (today and the week ahead) and a time, and what each channel shows then, with one press to record it; a channel's name opens its schedule at that programme.
 - The guide is kept in a file of its own, `guide.db` beside the database: a provider's guide can be hundreds of thousands of programmes, and it changes twice a day. Each programme's title is kept folded for searching too (a search of 600,000 programmes takes a tenth of a second).
 
-Not done yet: playing a channel's archive (catch-up), Xtream Codes logins, choosing a channel's sound track, sharing one connection between watching a channel and recording it, the television pages and the apps. See [ROADMAP.md](ROADMAP.md).
+Not done yet: playing a channel's archive (catch-up), Xtream Codes logins, choosing a channel's sound track, sharing one connection between watching a channel and recording it. See [ROADMAP.md](ROADMAP.md).
 
 ## A provider's library of films (optional)
 
@@ -284,7 +284,7 @@ Some television providers (Edem among them) sell a library of films and series w
 - **At home and away.** Away from home it opens for a paired app or after signing in, as the rest of the library does, and the server still fetches every film and relays it, so the provider sees only your home. A portal on the internet may not send the server to an address at home, redirects included.
 - **Where you left off** is kept on the server for each film and episode, beside the library's own; films and series the portal marks as for adults are left out until you switch them on in Settings. A portal is asked the way the players that speak it ask (a JSON POST with the key, a device's address and the program's name, else the key alone, else a form); the way that worked is remembered, and untidy JSON (a byte-order mark, stray commas, words around it) is read anyway.
 
-Not done yet: the television pages and the apps. The protocol was learned from the open-source players that speak it (EdemPlayer and OTT-Play) and is tested against a stand-in written from them, `scripts/fake-portal.py`; it has not met a provider's real portal yet, which is what **Check** is for.
+The television pages and the apps have it too. The protocol was learned from the open-source players that speak it (EdemPlayer and OTT-Play) and is tested against a stand-in written from them, `scripts/fake-portal.py`; it has not met a provider's real portal yet, which is what **Check** is for.
 
 ## Fetching details (optional)
 
@@ -373,7 +373,7 @@ The server is built API-first so that native apps are thin clients: [docs/API.md
 
 ### In a television's browser
 
-`http://<server>:8321/tv/` is Kinoteka for a remote: films, shows and collections as tiles, a title's page with its seasons, extras and cast, search, and a player with sound tracks and subtitles. One thing is picked out at a time; the arrows move, OK opens, Back goes up. *Settings → Phones and other devices* shows the address to type.
+`http://<server>:8321/tv/` is Kinoteka for a remote: films, shows and collections as tiles, the release calendar a month at a time (a film pinned at a press, or opened Online), live television (channels as tiles, up and down change the channel, as a set's own do) and the provider's library (its sections, filters, films and series, and what to go on with), a title's page with its seasons, extras and cast, search, and a player with sound tracks and subtitles. One thing is picked out at a time; the arrows move, OK opens, Back goes up. *Settings → Phones and other devices* shows the address to type.
 
 - **From the server's plain address.** A television's browser is sent to these pages by itself (it is told by what it calls itself), and so is any browser too old for the web client. `?tv=0` in the address keeps a television on the web client, `?tv=1` on the web client's larger layout, and either is remembered.
 - **Old televisions too.** The pages are plain scripts with no build step, written for the browsers televisions keep for life (LG's webOS from 2016, Samsung's Tizen from 2017).

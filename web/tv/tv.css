@@ -259,3 +259,20 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
   border-radius: .3rem .3rem 0 0; }
 .lock:after { content: ""; position: absolute; left: .48rem; top: .8rem; width: .84rem; height: .62rem; border-radius: .12rem; background: #d9b76c; }
 .tile.wanted .lock { bottom: 3.7rem; }
+
+/* ── Live television and the provider's library ───────────────────────── */
+.wide.channel .art { background: #0f1d18; }
+.wide.channel .art img { object-fit: contain; padding: 1.4rem 2rem; box-sizing: border-box; }
+.wide.channel .badge { color: #d9b76c; }
+.tile.folder .art .blank { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center;
+  justify-content: center; text-align: center; font-size: 1.4rem; font-weight: 600; color: #f1e9d6; background: #1f372e; }
+.portal-list .inner { padding-top: 3rem; }
+.list-title { font-size: 2.4rem; margin-bottom: 1.8rem; }
+.wide.channel .blank { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center;
+  justify-content: center; text-align: center; font-size: 1.7rem; font-weight: 600; color: #f1e9d6; }
+.months { margin-bottom: 1.4rem; }
+.tile.ghost .art img { -webkit-filter: brightness(.62); filter: brightness(.62); }
+.tile.ghost .name { color: #a9b8ab; }
+.online-mark { position: absolute; left: .6rem; top: .6rem; padding: .2rem .7rem; border-radius: 1rem; background: #d9b76c; color: #221904;
+  font-size: 1rem; font-weight: 600; }
+.sheet.ask p { white-space: pre-line; }
