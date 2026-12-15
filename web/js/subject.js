@@ -2,7 +2,7 @@
 // about them (trailers of their films the library lacks, interviews, documentaries), each played as it is.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, wideCard, toast, run, confirmDialog, dialog } from './ui.js';
+import { h, icon, fmt, img, wideCard, toast, run, confirmDialog, dialog, sized } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { who } from './auth.js';
 import { stopMusic } from './music.js';
@@ -76,7 +76,7 @@ export function aboutSection(c) {
     [t('Website'), f.homepage ? h('a', { href: f.homepage, target: '_blank', rel: 'noopener noreferrer' }, f.homepage.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')) : null],
   ].filter(([, v]) => v);
   // The logo stands at the top of the page, except on a phone, where the top has no room for it.
-  const logo = s.kind === 'company' && s.image ? h('div', { class: 'logo-plate big narrow-only' }, h('img', { src: `${s.image}?w=500`, alt: s.name })) : null;
+  const logo = s.kind === 'company' && s.image ? h('div', { class: 'logo-plate big narrow-only' }, h('img', { src: sized(s.image, 500), alt: s.name })) : null;
   if (!rows.length && !logo) return null;
   if (!rows.length && window.matchMedia('(min-width: 701px)').matches) return null;
   return h('section', { class: 'section about' }, h('h2', {}, s.kind === 'company' ? t('About the studio') : t('About')),
@@ -92,7 +92,7 @@ export function photosSection(c) {
   return h('section', { class: 'section flush' }, h('h2', {}, logos ? t('Logos') : t('Photos')),
     h('div', { class: 'scroller photos-strip' }, photos.map((p, i) => h('button', {
       class: logos ? 'logo-plate' : 'portrait', type: 'button', 'aria-label': t('Show larger'), onclick: () => showPictures(photos, i, c.name),
-    }, logos ? h('img', { src: `${p.url}?w=500`, alt: '', loading: 'lazy' }) : img(p.url, { widths: [240, 500], sizes: '10rem' })))));
+    }, logos ? h('img', { src: sized(p.url, 500), alt: '', loading: 'lazy' }) : img(p.url, { widths: [240, 500], sizes: '10rem' })))));
 }
 
 function showPictures(list, start, name) {
@@ -107,7 +107,7 @@ function showPictures(list, start, name) {
     prev, next);
   const show = () => {
     const p = list[index];
-    stage.replaceChildren(h('img', { src: `${p.url}?w=${p.kind === 'logo' ? 500 : 1280}`, alt: '' }));
+    stage.replaceChildren(h('img', { src: sized(p.url, p.kind === 'logo' ? 500 : 1280), alt: '' }));
     where.textContent = list.length > 1 ? t('{0} of {1}', index + 1, list.length) : '';
     prev.hidden = index === 0;
     next.hidden = index === list.length - 1;

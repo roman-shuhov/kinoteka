@@ -741,6 +741,15 @@ impl PullManager {
         Some(jobs[next].clone())
     }
 
+    /// A title that is gone (a pin taken away, or gone into its film): what waits for it leaves the queue and what
+    /// was done for it is no longer listed, so that a title given its number later is not shown another's. The one
+    /// being downloaded is left to finish; it finds no title to join.
+    pub fn forget(&self, item: i64) {
+        if item > 0 {
+            self.jobs.lock().unwrap().retain(|j| j.item_id != item || j.state == "running");
+        }
+    }
+
     /// Takes jobs that still wait out of the queue. The one being downloaded is left to finish.
     pub fn cancel(&self, ids: &[u64]) -> usize {
         let mut jobs = self.jobs.lock().unwrap();

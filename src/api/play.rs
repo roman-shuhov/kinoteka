@@ -536,7 +536,7 @@ mod tests {
         }
         // A frame is a home video's background too; a film or an episode without a background of its own, or of its
         // show, has none.
-        assert_eq!(says(12).backdrop.as_deref(), Some("/api/v1/items/12/thumb"));
+        assert_eq!(says(12).backdrop.as_deref().and_then(|b| b.split("?v=").next()), Some("/api/v1/items/12/thumb"));
         assert_eq!((says(2 + 1).backdrop, says(4).backdrop), (None, None));
         assert!(says(7).backdrop.is_some() && says(7).poster.is_some() && says(9).backdrop.is_none(), "an episode borrows its show's");
     }

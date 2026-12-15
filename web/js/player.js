@@ -2,7 +2,7 @@
 // (untouched, or as an HLS transcode), then drives a plain <video> element.
 
 import { api } from './api.js';
-import { h, icon, fmt, toast } from './ui.js';
+import { h, icon, fmt, toast, sized } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { refreshTelevisions, findTelevisions } from './castbar.js';
 import { t, tn, tServer } from './i18n.js';
@@ -374,7 +374,7 @@ export async function playItem(item, opts = {}) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: title.textContent,
         artist: detail.root_title || '',
-        artwork: detail.images.poster ? [{ src: `${detail.images.poster}?w=480` }] : [],
+        artwork: detail.images.poster ? [{ src: sized(detail.images.poster, 480) }] : [],
       });
     }
   }

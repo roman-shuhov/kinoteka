@@ -29,7 +29,7 @@ pub fn item_cols() -> String {
 /// Column list for item summaries, a series counting its films where `scope` says.
 pub fn item_cols_in(scope: SeriesScope) -> String {
     let img = |owner: &str, kind: &str, alias: &str| {
-        format!("(SELECT m.id FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE}) AS {alias}")
+        format!("(SELECT m.id || '?v=' || m.mtime FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE}) AS {alias}")
     };
     format!(
         "i.id, i.library_id, i.parent_id, i.root_id, i.kind, i.title, i.original_title, i.year, i.overview, i.tagline,
@@ -257,14 +257,16 @@ fn language_codes(tracks: Option<String>) -> Vec<String> {
     out
 }
 
-fn image_url(id: Option<i64>) -> Option<String> {
-    id.map(|id| format!("/api/v1/images/{id}"))
+/// A picture's address: its number and, after `?v=`, when it was made. SQLite gives the number of a picture deleted
+/// last to the next one, so the version keeps a client's cache from showing the old picture under the new one.
+fn image_url(id_and_version: Option<String>) -> Option<String> {
+    id_and_version.map(|v| format!("/api/v1/images/{v}"))
 }
 
 pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
     let id: i64 = r.get("id")?;
     let kind: String = r.get("kind")?;
-    let own = |name: &str| -> rusqlite::Result<Option<String>> { Ok(image_url(r.get::<_, Option<i64>>(name)?)) };
+    let own = |name: &str| -> rusqlite::Result<Option<String>> { Ok(image_url(r.get::<_, Option<String>>(name)?)) };
     let (root_poster, root_backdrop) = (own("root_poster")?, own("root_backdrop")?);
     let (poster, backdrop, thumb) = (own("poster")?, own("backdrop")?, own("thumb")?);
     // What stands for a title at `/items/{id}/thumb`, when there is something to stand for it. A photo is its own
@@ -276,7 +278,9 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
         "show" | "season" => thumb.is_some() || backdrop.is_some() || poster.is_some(),
         _ => true,
     };
-    let stands = pictured.then(|| format!("/api/v1/items/{id}/thumb"));
+    // Versioned by when the title was added: a title deleted last may hand its number on to the next.
+    let added: Option<i64> = r.get("added_at").ok();
+    let stands = pictured.then(|| format!("/api/v1/items/{id}/thumb?v={}", added.unwrap_or(0)));
     let images = Images {
         poster: poster.or_else(|| if matches!(kind.as_str(), "season" | "episode") { root_poster.clone() } else { None }),
         backdrop: backdrop.or(root_backdrop).or_else(|| if kind == "video" { stands.clone() } else { None }),
@@ -728,8 +732,9 @@ pub fn collections_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serd
 }
 
 pub fn images_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_json::Value>> {
-    let mut stmt = conn
-        .prepare_cached("SELECT id, kind, source, selected FROM images m WHERE item_id=?1 ORDER BY kind, selected DESC, prio, ord, id")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, kind, source, selected, mtime FROM images m WHERE item_id=?1 ORDER BY kind, selected DESC, prio, ord, id",
+    )?;
     let rows = stmt.query_map([item], |r| {
         let id: i64 = r.get(0)?;
         Ok(json!({
@@ -737,7 +742,7 @@ pub fn images_of(conn: &Connection, item: i64) -> rusqlite::Result<Vec<serde_jso
             "kind": r.get::<_, String>(1)?,
             "source": r.get::<_, String>(2)?,
             "selected": r.get::<_, i64>(3)? != 0,
-            "url": format!("/api/v1/images/{id}"),
+            "url": format!("/api/v1/images/{id}?v={}", r.get::<_, i64>(4)?),
         }))
     })?;
     rows.collect()

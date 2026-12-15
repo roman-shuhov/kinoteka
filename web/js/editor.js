@@ -1,7 +1,7 @@
 // Dialogs that change an item: details, artwork, the opt-in fetch, collections.
 
 import { api } from './api.js';
-import { h, fmt, toast, run, dialog, confirmDialog } from './ui.js';
+import { h, fmt, toast, run, dialog, confirmDialog, sized } from './ui.js';
 import { who } from './auth.js';
 import { t, tn, tServer } from './i18n.js';
 import { withPinCode } from './pin.js';
@@ -191,7 +191,7 @@ export function artwork(item) {
             h('button', {
               class: 'thumb', type: 'button', 'aria-pressed': String(i.id === chosen), 'aria-label': t(USE[kind]),
               onclick: () => run(null, async () => { await api.put(`/images/${i.id}/select`); render(); }),
-            }, h('img', { src: `${i.url}?w=320`, alt: '', loading: 'lazy' })),
+            }, h('img', { src: sized(i.url, 320), alt: '', loading: 'lazy' })),
             h('figcaption', {}, SOURCE[i.source] || i.source,
               i.source !== 'local' ? h('button', { type: 'button', onclick: () => run(null, async () => { await api.del(`/images/${i.id}`); render(); }) }, t('Remove')) : null))))
             : h('p', { class: 'hint', style: { color: 'var(--ink-3)' } },

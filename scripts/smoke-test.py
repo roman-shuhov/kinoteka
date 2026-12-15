@@ -614,10 +614,10 @@ def main():
               f"{st} {solaris['images']}")
         st, hd, body = call("GET", f"/items/{episode['id']}/thumb?w=480", raw=True)
         check("an episode without a thumbnail is shown by one of its moments, not by its show's pictures; only its poster is its show's",
-              st == 200 and body[:2] == b"\xff\xd8" and episode["images"]["thumb"] == f"/api/v1/items/{episode['id']}/thumb"
+              st == 200 and body[:2] == b"\xff\xd8" and episode["images"]["thumb"].split("?v=")[0] == f"/api/v1/items/{episode['id']}/thumb"
               and episode["images"]["poster"] == bb["images"]["poster"], f"{st} {episode['images']}")
         st, hd, body = call("GET", f"{matrix['images']['thumb'] or '/none'}?w=480".removeprefix("/api/v1"), raw=True)
-        check("a film's wide picture is its background", matrix["images"]["thumb"] == f"/api/v1/items/{matrix['id']}/thumb"
+        check("a film's wide picture is its background", matrix["images"]["thumb"].split("?v=")[0] == f"/api/v1/items/{matrix['id']}/thumb"
               and st == 200 and body[:2] == b"\xff\xd8", f"{st} {matrix['images']}")
         st, hd, body = call("GET", f"/items/{shows['Breaking Bad']['id']}/thumb?w=480", raw=True)
         bare = call("GET", f"/items/{shows['The Expanse']['id']}/thumb?w=480", raw=True)
@@ -2576,10 +2576,18 @@ def main():
               and media_of(film.get("id", 0)) == (["youtube:pinFeatureA", "youtube:pinTrailerA"], ["youtube:pinThemeAAA"]) and st_moved in (200, 206)
               and not os.path.exists(os.path.join(data2, "metadata", "items", str(pin_id))), str(film)[:400])
         call("DELETE", f"/libraries/{came_id}", headers=home)
+        top = max(i["id"] for i in call("GET", "/items?limit=500&sort=added&order=desc", headers=home)["items"])
         repinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
         pulls_done(repinned.get("item", 0))
         unpinned = call("DELETE", f"/calendar/wanted/{repinned.get('item')}", headers=home)
         real_film = next(i["id"] for i in call("GET", f"/items?kind=movie&library={movie_libs[0]}&limit=50", headers=home)["items"] if not i.get("wanted"))
+        again = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
+        again_page = call("GET", f"/items/{again.get('item')}", headers=home)
+        call("DELETE", f"/calendar/wanted/{again.get('item')}", headers=home)
+        check("a film pinned after one was unpinned is a title of its own: a number never given before, its pictures by new addresses",
+              again.get("created") is True and again.get("item", 0) > max(top, repinned.get("item", 0))
+              and again_page.get("images", {}).get("poster") and again_page["images"]["poster"] != pin_page["images"]["poster"]
+              and not call("GET", f"/pulls?item={repinned.get('item')}", headers=home)["jobs"], str(again) + str(again_page.get("images")))
         check("unpinned, it goes, with what was fetched for it", repinned.get("created") is True and unpinned.get("ok") is True
               and call("GET", f"/items/{repinned.get('item')}", headers=home).get("http_error") == 404
               and not os.path.exists(os.path.join(data2, "metadata", "items", str(repinned.get("item"))))

@@ -38,12 +38,15 @@ pub fn pin(app: &AppState, tmdb: i64, title: &str, date: Option<&str>) -> Result
     let date = date.map(str::trim).filter(|d| d.len() >= 4);
     let year = date.and_then(|d| d.get(..4)).and_then(|y| y.parse::<i32>().ok());
     let t = now();
+    // SQLite gives the number of the title deleted last to the next one. A pin taken away and another pinned at once
+    // would be the same title to every page and cache that knew the first: the new one is numbered past all of them.
+    let top: i64 = c.query_row("SELECT COALESCE(MAX(id), 0) FROM items", [], |r| r.get(0))?;
+    let item = top.max(floor(app)) + 1;
     c.execute(
-        "INSERT INTO items(library_id, kind, path, title, sort_title, search, year, release_date, tmdb_id, wanted, added_at, updated_at)
-         VALUES(?1, 'movie', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9)",
-        params![library, path_of(tmdb), title, sort_key(title), search_key(&[Some(title)]), year, date, tmdb, t],
+        "INSERT INTO items(id, library_id, kind, path, title, sort_title, search, year, release_date, tmdb_id, wanted, added_at, updated_at)
+         VALUES(?1, ?2, 'movie', ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10)",
+        params![item, library, path_of(tmdb), title, sort_key(title), search_key(&[Some(title)]), year, date, tmdb, t],
     )?;
-    let item = c.last_insert_rowid();
     drop(c);
     // TMDB's details, artwork and cast, as a fetch gets them, in the language the title is named in.
     let fetch_note = crate::api::fetch::fetch_into(app, item, tmdb, None, true).err().map(|e| e.message());
@@ -76,8 +79,26 @@ pub fn unpin(app: &AppState, item: i64) -> Result<()> {
     if gone == 0 {
         return Err(AppError::not_found("no film is pinned under that number"));
     }
+    gone_for_good(app, item);
     let _ = std::fs::remove_dir_all(app.cfg.meta_dir().join("items").join(item.to_string()));
     Ok(())
+}
+
+/// The highest number a pin that is gone had: the next pin is numbered past it.
+fn floor(app: &AppState) -> i64 {
+    app.db.setting(FLOOR).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+const FLOOR: &str = "wanted.floor";
+
+/// A pin that is gone: its number is never given to another pin, and the queue forgets what it was pulling for it.
+fn gone_for_good(app: &AppState, item: i64) {
+    if item > floor(app) {
+        if let Err(e) = app.db.set_setting(FLOOR, &item.to_string()) {
+            tracing::warn!("could not note the number of a pin that went: {e}");
+        }
+    }
+    app.pull.forget(item);
 }
 
 /// Pinned films the library now has for real: what was fetched for the pin (trailers, extras, music) moves to the
@@ -111,6 +132,7 @@ pub fn fold(app: &AppState) -> Result<Vec<(i64, i64)>> {
         let Some((film, unfetched)) = found else { continue };
         let all_moved = move_media(app, pinned, film)?;
         app.db.get()?.execute("DELETE FROM items WHERE id=?1", [pinned])?;
+        gone_for_good(app, pinned);
         if all_moved {
             let _ = std::fs::remove_dir_all(app.cfg.meta_dir().join("items").join(pinned.to_string()));
         }

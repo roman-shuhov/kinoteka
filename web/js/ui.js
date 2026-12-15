@@ -158,6 +158,11 @@ export const fmt = {
 };
 
 /** <img> with a width-aware srcset. `url` is an API image URL without `w`. */
+/** A server picture's address at a width: joined with & where the address has a version (`?v=`) already. */
+export function sized(url, width) {
+  return `${url}${url.includes('?') ? '&' : '?'}w=${width}`;
+}
+
 export function img(url, { widths = [320, 480, 780], sizes = '30vw', alt = '', eager = false } = {}) {
   const sep = url.includes('?') ? '&' : '?';
   return h('img', {

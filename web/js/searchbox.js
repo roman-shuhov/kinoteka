@@ -3,7 +3,7 @@
 // pick is written into the box as a search term, which can as well be typed by hand.
 
 import { api } from './api.js';
-import { h, icon } from './ui.js';
+import { h, icon, sized } from './ui.js';
 import { t, tn } from './i18n.js';
 
 const ICONS = { director: 'clapper', actor: 'user', genre: 'tag', studio: 'studio', year: 'calendar', collection: 'stack', writer: 'pen', rating: 'star', is: 'unseen' };
@@ -66,7 +66,7 @@ export function searchAssist(input, { kind, changed }) {
       class: 'pop-row', role: 'option', id: `search-opt-${n}`, 'aria-selected': 'false',
       // Picked before the box loses focus, so the list does not close under the pointer.
       onpointerdown: (e) => { e.preventDefault(); pick(n); },
-    }, o.image ? h('img', { class: 'face', src: `${o.image}?w=160`, alt: '', loading: 'lazy' }) : h('span', { class: 'glyph' }, icon(o.icon)),
+    }, o.image ? h('img', { class: 'face', src: sized(o.image, 160), alt: '', loading: 'lazy' }) : h('span', { class: 'glyph' }, icon(o.icon)),
     h('span', { class: 'what' }, o.label), o.sub ? h('span', { class: 'n' }, o.sub) : null)));
     if (!rows.length && !heading) { close(); return; }
     list.hidden = false;
