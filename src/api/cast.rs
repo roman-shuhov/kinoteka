@@ -175,6 +175,11 @@ pub async fn media(
             play::text_response("text/vtt; charset=utf-8", vtt)
         }
         (_, Some(sid)) => play::hls_answer(&app, sid, &name).await?,
+        // A conversion the phone holds every piece of: its playlists are all that is answered of it.
+        ("master.m3u8" | "index.m3u8", None) if handed.lists.is_some() => {
+            let (master, index) = handed.lists.clone().unwrap_or_default();
+            play::text_response("application/vnd.apple.mpegurl", if name == "master.m3u8" { master } else { index })
+        }
         _ => return Err(AppError::not_found("no such file here")),
     };
     let res = if film {
