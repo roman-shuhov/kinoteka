@@ -46,6 +46,9 @@ const SVG = {
   at: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 8.4v4.8a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.5 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5"/></svg>',
+  rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.7" style="fill:currentColor;stroke:none"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" class="solid"><rect x="6" y="6" width="12" height="12" rx="2.2"/></svg>',
+  aerial: '<svg viewBox="0 0 24 24"><path d="M12 20.5v-9M8.5 20.5h7"/><circle cx="12" cy="9.5" r="1.6"/><path d="M8.2 13.3a5.4 5.4 0 0 1 0-7.6M15.8 5.7a5.4 5.4 0 0 1 0 7.6M5.4 16.1a9.4 9.4 0 0 1 0-13.2M18.6 2.9a9.4 9.4 0 0 1 0 13.2"/></svg>',
 };
 
 export function icon(name) {
@@ -101,6 +104,19 @@ export const fmt = {
   },
   dateTime(ts) {
     return new Date(ts * 1000).toLocaleString(locale(), { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  },
+  /** A moment as the clock on the wall here shows it: "21:30". */
+  time(ts) {
+    return new Date(ts * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  },
+  /** The day a moment falls on here, the way it is said: today, tomorrow, yesterday, else "Wed, 16 Dec". */
+  dayName(ts) {
+    const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const away = Math.round((day(new Date(ts * 1000)) - day(new Date())) / 86400000);
+    if (away === 0) return t('Today');
+    if (away === 1) return t('Tomorrow');
+    if (away === -1) return t('Yesterday');
+    return new Date(ts * 1000).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
   },
   ago(ts) {
     const s = Math.max(0, Date.now() / 1000 - ts);

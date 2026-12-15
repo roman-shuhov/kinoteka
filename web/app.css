@@ -811,6 +811,122 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 }
 @media (prefers-reduced-motion: reduce) { .cal-ring .seg path { transition: none; } }
 
+/* ── Live television ──────────────────────────────────────────────────── */
+/* The channels: a card each, with its logo on a light plate, what it shows now and how far along that is. */
+.page-head .ch-find { width: min(18rem, 100%); border-radius: 999px; padding-left: 1rem; }
+.live > .note { margin-bottom: 1rem; }
+.live .genre-row { margin: 0 0 1.1rem; }
+.grid.channels { grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr)); gap: .65rem; }
+.ch { position: relative; background: var(--raise); border: 1px solid var(--line); border-radius: 12px; }
+.ch:hover { border-color: var(--ink-3); }
+.ch-main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .85rem; align-items: center; width: 100%; min-height: 5.5rem; text-align: left;
+  background: none; border: 0; border-radius: 12px; padding: .7rem 3rem .7rem .7rem; }
+.ch-main:focus-visible { outline-offset: 0; border-radius: 12px; }
+.ch-logo { display: grid; place-items: center; width: 3.7rem; height: 3.7rem; border-radius: 10px; background: #ece7da; padding: .35rem; overflow: hidden; flex: none; }
+.ch-logo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ch-logo.none { background: var(--hi); color: var(--ink-2); font-weight: 600; font-size: 1.15rem; letter-spacing: .02em; }
+.ch-logo.none svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ch-text { display: grid; gap: .14rem; min-width: 0; }
+.ch-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-now { font-size: .9375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-now.quiet { color: var(--ink-3); }
+.ch-bar { display: block; height: 3px; border-radius: 2px; background: var(--hi); overflow: hidden; margin: .12rem 0; }
+.ch-bar i { display: block; height: 100%; background: var(--brass); }
+.ch-next { color: var(--ink-3); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-next .when { color: var(--ink-2); }
+.ch-guide, .ch-fav { position: absolute; right: .4rem; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 8px; background: none; border: 0; color: var(--ink-3); }
+.ch-fav { top: .4rem; }
+.ch-guide { bottom: .4rem; }
+.ch-guide:hover, .ch-fav:hover { color: var(--ink); background: var(--hi); }
+.ch-guide svg, .ch-fav svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ch-fav[aria-pressed="true"] { color: var(--brass); }
+.ch-fav[aria-pressed="true"] svg { fill: var(--brass); }
+.rec-dot { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: var(--alarm); margin-right: .4rem; animation: pulse 1.4s ease-in-out infinite; flex: none; }
+
+/* A channel's schedule: a day down the page, each programme as tall as it is long, one press from being recorded. */
+.ch-head { align-items: center; }
+.ch-head .ch-logo { width: 4.6rem; height: 4.6rem; }
+.ch-head h1 { margin-right: auto; }
+.btn-row .ch-fav { position: static; width: 2.6rem; height: 2.6rem; border: 1px solid var(--line); background: var(--raise); border-radius: 10px; }
+.progs { display: grid; gap: .4rem; max-width: 62rem; }
+.progs .day-break { margin: .9rem 0 .2rem; color: var(--ink-2); font-weight: 500; }
+.schedule .earlier { margin: 0 0 .6rem; max-width: 62rem; }
+.schedule .earlier .progs { margin-bottom: .4rem; }
+.prog { display: grid; grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto; gap: .3rem 1.1rem; align-items: start; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raise); }
+.prog.past { background: none; color: var(--ink-2); }
+.prog.past .prog-title { font-weight: 500; }
+.prog.on { border-color: var(--brass); box-shadow: inset 3px 0 var(--brass); }
+.prog-time { font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.prog-time b { display: block; color: var(--brass); font-size: .75rem; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.prog.past .prog-time { color: var(--ink-3); }
+.prog-main { min-width: 0; }
+.prog-title { font-weight: 600; font-size: 1.0625rem; }
+.prog-sub { color: var(--ink-2); margin-left: .6rem; }
+.prog-main p { color: var(--ink-2); font-size: .9375rem; margin-top: .15rem; max-width: 72ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.prog.past .prog-main p { display: none; }
+.prog-meta { display: block; color: var(--ink-3); font-size: .8125rem; margin-top: .2rem; }
+.prog .ch-bar { margin-top: .5rem; max-width: 24rem; height: 4px; }
+.prog-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem; }
+.prog-rec:empty { display: none; }
+.btn.small.due { border-color: rgb(217 183 108 / .6); color: var(--brass); }
+.btn.small.recording { border-color: rgb(239 122 102 / .6); color: var(--alarm); }
+.btn.small .rec-dot { margin-right: 0; }
+.rec-state { display: inline-flex; align-items: center; gap: .4rem; color: var(--ink-2); font-size: .875rem; white-space: nowrap; }
+.rec-state svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.rec-state .rec-dot { margin-right: 0; }
+@media (max-width: 700px) {
+  .prog { grid-template-columns: minmax(3.4rem, auto) minmax(0, 1fr); }
+  .prog-acts { grid-column: 2; justify-content: flex-start; }
+  .grid.channels { grid-template-columns: 1fr; }
+}
+
+/* What was recorded, and before it what will be: greyed, with its name and its time, until it has been on. */
+.recorded .shelf > h2 { margin-top: .2rem; }
+.rec { position: relative; min-width: 0; }
+.rec .card.wide { width: auto; }
+.rec.due .art, .rec.going .art { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; display: grid; place-content: center; justify-items: center; gap: .7rem; }
+.rec.due .ch-logo { filter: grayscale(1); opacity: .55; }
+.rec.due .art { border: 1.5px dashed var(--line); color: var(--ink-3); }
+.rec.going .art { border: 1px solid rgb(239 122 102 / .45); background: var(--raise); color: var(--ink); }
+.rec .rec-what { display: inline-flex; align-items: center; gap: .45rem; font-size: .875rem; font-weight: 500; }
+.rec .rec-what svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.rec .rec-what .rec-dot { margin-right: 0; }
+.rec.due .title, .rec.going .title { margin-top: .5rem; font-weight: 500; font-size: .9375rem; line-height: 1.22; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rec.due .title { color: var(--ink-2); }
+.rec > .sub { color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec > .sub.warn { color: var(--brass); }
+.rec-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.rec-del { position: absolute; top: .4rem; left: .4rem; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: rgb(8 20 16 / .85);
+  border: 1px solid var(--line); color: var(--ink-2); opacity: 0; transition: opacity .15s; }
+.rec-del svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.rec:hover .rec-del, .rec-del:focus-visible { opacity: 1; }
+.rec-del:hover { color: var(--alarm); border-color: var(--alarm); }
+.rec-acts .rec-del { position: static; opacity: 1; }
+@media (hover: none) { .rec-del { opacity: 1; } }
+.rec-room { margin-top: 1.8rem; color: var(--ink-3); font-size: .875rem; }
+
+/* Watching a channel: the film player's frame, with what is on in place of a position to seek to. */
+.player .on-air { display: inline-flex; align-items: center; gap: .45rem; flex: none; padding: .28rem .75rem; border-radius: 99px; background: rgb(255 255 255 / .16);
+  font-size: .8125rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.player .on-air i { width: .5rem; height: .5rem; border-radius: 50%; background: var(--alarm); animation: pulse 1.4s ease-in-out infinite; }
+.player .live-bar { height: 4px; border-radius: 2px; background: rgb(255 255 255 / .25); overflow: hidden; margin: 0 .3rem .55rem; }
+.player .live-bar i { display: block; height: 100%; background: var(--brass); }
+.player.live .p-row .time { font-size: .875rem; color: rgb(255 255 255 / .82); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.player .rec-btn.on { color: var(--alarm); }
+.player .rec-btn[hidden] { display: none; }
+
+/* In Settings. */
+.settings .live-add { margin-top: 1.1rem; max-width: 40rem; }
+.settings .live-add .fine { margin: 0 0 .9rem; }
+.settings .live-add .fine summary { margin-bottom: .5rem; }
+.settings .list.groups > li { padding: .5rem 1rem; }
+.settings .list.groups .n { margin-left: auto; color: var(--ink-3); font-size: .875rem; }
+.settings .live-rec { max-width: 40rem; }
+.settings .live-rec .with-button { display: flex; gap: .5rem; align-items: end; margin-bottom: .3rem; }
+.settings .live-rec .with-button .field { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
+.settings .live-rec > .hint { margin-bottom: .9rem; color: var(--ink-3); font-size: .875rem; }
+.settings .live-rec .cols { margin-top: .9rem; max-width: 26rem; }
+
 /* ───────────── Ops: what the server is doing, from Settings ─────────────
    Numbers first, then the hour minute by minute. One quiet hue for the columns: a step of the brass that sits
    inside the band for marks on these surfaces (the brass itself is kept for what is focused or pressed). */

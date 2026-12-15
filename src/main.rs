@@ -22,6 +22,7 @@ mod flow;
 mod images;
 mod install;
 mod lang;
+mod live;
 mod media;
 mod model;
 mod ops;
@@ -493,6 +494,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         plays: flow::Plays::default(),
         ops: Arc::new(ops::Ops::default()),
         dlna: dlna::Dlna::default(),
+        live: Arc::new(live::Live::new(&cfg)),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         devices: devices::Devices::new(db.clone()),
         tls: Arc::new(tls::Tls::load_or_create(&cfg.data_dir)?),
@@ -601,6 +603,12 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     // Phones that drive a television away from home and then fall silent have their films taken back.
     tokio::spawn(cast::sweep_away_forever(app.clone()));
 
+    // Live television: playlists and guides are kept up to date, channels nobody watches are let go, and what is
+    // to be recorded is recorded. With no playlist added, none of the three does anything.
+    tokio::spawn(live::keep_fresh(app.clone()));
+    tokio::spawn(app.live.streams.clone().keep());
+    tokio::spawn(live::dvr::keep(app.clone()));
+
     scanner.request_all();
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;
     tracing::info!("{APP_NAME} {VERSION} is listening on http://{}", cfg.bind);
@@ -610,7 +618,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         tracing::info!("(or set it up from this console with: kinoteka setup)");
     }
     if cfg.offline {
-        tracing::info!("offline mode: fetching, pulling and update checks are disabled");
+        tracing::info!("offline mode: fetching, pulling, live television and update checks are disabled");
     }
     // Apps at home find the server by its announcement; one that listens only on this machine has nothing to announce.
     if !cfg.bind.ip().is_loopback() {
@@ -668,9 +676,12 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         let _ = stop_rx.await;
     }));
     shutdown.await;
+    // Recordings let their channels go first: they are taken up again by whatever starts next.
+    app.live.dvr.close().await;
     let _ = stop_tx.send(());
     // Open video streams would keep a graceful shutdown waiting forever.
     let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
     hls.close_all().await;
+    app.live.streams.close_all().await;
     Ok(restarting.load(Ordering::SeqCst).then(|| app.updater.exe.clone()))
 }

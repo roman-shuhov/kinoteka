@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -262,6 +262,94 @@ ALTER TABLE texts ADD COLUMN credits TEXT;          -- JSON: [{"name", "role", "
 ALTER TABLE items ADD COLUMN credits_lang TEXT;     -- the language its cast's and crew's names were fetched in; NULL: not known yet
 "#;
 
+/// What every channel shows when: the television guide. It is kept in a file of its own beside the database
+/// (`guide.db`), because it is nothing like the rest: hundreds of megabytes for a large playlist, read again from
+/// the provider twice a day, and of no worth once it is a week old. The database itself stays what it was, small
+/// and worth a backup; the guide can be deleted at any time and is simply read again.
+const GUIDE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS guide.programmes(
+  source_id INTEGER NOT NULL,            -- the playlist (live_sources) whose guide this is
+  channel TEXT NOT NULL,                 -- the guide's id of the channel
+  start INTEGER NOT NULL,                -- by the guide's own clock; a channel's shift is added when it is told
+  stop INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT,
+  description TEXT,
+  category TEXT,
+  icon TEXT,
+  PRIMARY KEY(source_id, channel, start)
+) WITHOUT ROWID;
+"#;
+
+/// Version 14: live television. The playlists the owner added, their channels, and the programmes that are to be
+/// recorded or were. What each channel shows when is kept apart: see `GUIDE_SCHEMA`.
+const SCHEMA_V14: &str = r#"
+CREATE TABLE live_sources(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,                     -- the playlist's link, or '' for one given as a file. It holds the subscription's key: told to nobody
+  guide_url TEXT,                        -- a guide given by hand; NULL: the one the playlist names
+  guides TEXT NOT NULL DEFAULT '[]',     -- JSON: the guides the playlist names for itself
+  created_at INTEGER NOT NULL,
+  loaded_at INTEGER,                     -- when the playlist was last read
+  tried_at INTEGER,                      -- when it was last asked for
+  error TEXT,                            -- why the last reading failed; NULL once one works
+  left_out TEXT NOT NULL DEFAULT '{}',   -- JSON {"on_demand": n, "refused": n}: entries of the playlist that are no channels
+  guide_at INTEGER,                      -- when the guide was last read
+  guide_tried_at INTEGER,
+  guide_error TEXT
+);
+CREATE TABLE live_channels(
+  id INTEGER PRIMARY KEY,
+  source_id INTEGER NOT NULL REFERENCES live_sources(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,                     -- finds the channel again when the playlist is read anew: its id in the guide, else its name
+  name TEXT NOT NULL,
+  search TEXT NOT NULL,
+  number INTEGER,
+  grp TEXT,                              -- the group the playlist puts it in
+  logo TEXT,                             -- its picture as the playlist names it
+  guide_id TEXT,                         -- what the playlist says the guide calls it (tvg-id)
+  guide_name TEXT,                       -- its name as the guide spells it (tvg-name)
+  shift INTEGER NOT NULL DEFAULT 0,      -- minutes the guide's times are off by for this channel
+  radio INTEGER NOT NULL DEFAULT 0,
+  archive INTEGER NOT NULL DEFAULT 0,    -- days back the provider keeps what it showed; 0: none
+  url TEXT NOT NULL,                     -- where its stream is fetched from: told to nobody
+  user_agent TEXT,
+  referrer TEXT,
+  ord INTEGER NOT NULL,                  -- its place in the playlist
+  hidden INTEGER NOT NULL DEFAULT 0,
+  favorite INTEGER NOT NULL DEFAULT 0,
+  guide_channel TEXT,                    -- the guide's own id of it, once a guide was found to have it
+  guide_logo TEXT,                       -- the guide's picture of it
+  probe TEXT,                            -- JSON (scan::probe::Probe): what its stream was made of, the last time it was looked at
+  UNIQUE(source_id, key)
+);
+CREATE INDEX live_channels_listed ON live_channels(source_id, ord);
+CREATE TABLE live_recordings(
+  id INTEGER PRIMARY KEY,
+  channel_id INTEGER REFERENCES live_channels(id) ON DELETE SET NULL,  -- a recording outlives its channel
+  channel_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT,
+  description TEXT,
+  category TEXT,
+  start INTEGER NOT NULL,                -- when the programme starts and ends; recording begins a little before and ends a little after
+  stop INTEGER NOT NULL,
+  state TEXT NOT NULL,                   -- scheduled | recording | saving | recorded | failed
+  note TEXT,                             -- why it failed, or what of it is missing
+  path TEXT,                             -- the file, once there is one
+  size INTEGER,
+  duration REAL,
+  item_id INTEGER,                       -- the title it became in the library, once a scan has seen the file
+  parts INTEGER NOT NULL DEFAULT 0,      -- the pieces it was recorded in: one, unless the channel or the server dropped out
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE UNIQUE INDEX live_recordings_once ON live_recordings(channel_id, start) WHERE channel_id IS NOT NULL AND state IN ('scheduled', 'recording', 'saving');
+CREATE INDEX live_recordings_state ON live_recordings(state, start);
+"#;
+
 /// Version 11: studios, directors and actors as subjects of collections of their own: what TMDB tells about each (a
 /// studio's history, a person's life, every film of theirs), and their pictures, theme and videos, kept in the data
 /// folder. TMDB's ids of studios, and how well known a person is, come with every fetch of a title.
@@ -469,6 +557,9 @@ impl Db {
                 if version < 13 {
                     tx.execute_batch(SCHEMA_V13)?;
                 }
+                if version < 14 {
+                    tx.execute_batch(SCHEMA_V14)?;
+                }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;
             }
@@ -480,6 +571,15 @@ impl Db {
         let c = Connection::open(&self.path)?;
         c.busy_timeout(std::time::Duration::from_secs(10))?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
+        // The television guide, in its own file beside this one. A guide read anew writes a great deal at once: the
+        // log that takes it is cut back afterwards, where it would otherwise stay as large as it once got.
+        c.execute("ATTACH DATABASE ?1 AS guide", [self.path.with_file_name("guide.db").to_string_lossy()])?;
+        // (Room that deleted programmes leave is given back to the disk when asked: said before the file has anything in it.)
+        c.execute_batch(
+            "PRAGMA guide.auto_vacuum=INCREMENTAL; PRAGMA guide.journal_mode=WAL; PRAGMA guide.synchronous=NORMAL;
+             PRAGMA guide.journal_size_limit=33554432;",
+        )?;
+        c.execute_batch(GUIDE_SCHEMA)?;
         add_functions(&c)?;
         // A transaction takes the write lock when it begins. One that read first and wrote later could not take it
         // once another connection had written meanwhile ("database is locked" at once, waiting would not help);
@@ -549,6 +649,34 @@ mod tests {
         db.set_setting("server.name", "Living room").unwrap();
         drop(db);
         assert_eq!(Db::open(&path).unwrap().setting("server.name").as_deref(), Some("Living room"));
+    }
+
+    #[test]
+    fn the_television_guide_is_kept_in_a_file_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kinoteka.db");
+        let db = Db::open(&path).unwrap();
+        {
+            let c = db.get().unwrap();
+            c.execute("INSERT INTO live_sources(id, name, url, created_at) VALUES(1, 'Test', '', 0)", []).unwrap();
+            c.execute("INSERT INTO guide.programmes(source_id, channel, start, stop, title) VALUES(1, 'first', 100, 200, 'News')", [])
+                .unwrap();
+            // Every connection sees it, the second one too.
+            let other = db.get().unwrap();
+            assert_eq!(other.query_row("SELECT title FROM guide.programmes", [], |r| r.get::<_, String>(0)).unwrap(), "News");
+            let main: i64 = c.query_row("SELECT COUNT(*) FROM main.sqlite_master WHERE name='programmes'", [], |r| r.get(0)).unwrap();
+            assert_eq!(main, 0, "the guide is no table of the database itself");
+        }
+        drop(db);
+        assert!(tmp.path().join("guide.db").is_file());
+        // Deleted, it is simply made again, empty; the database is none the worse.
+        for file in ["guide.db", "guide.db-wal", "guide.db-shm"] {
+            let _ = std::fs::remove_file(tmp.path().join(file));
+        }
+        let db = Db::open(&path).unwrap();
+        let c = db.get().unwrap();
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM guide.programmes", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(c.query_row("SELECT name FROM live_sources", [], |r| r.get::<_, String>(0)).unwrap(), "Test");
     }
 
     #[test]

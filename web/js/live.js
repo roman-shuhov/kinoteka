@@ -1,0 +1,454 @@
+// Live television: the channels of a playlist with what each shows now, a channel's schedule where one press
+// records a programme, and what was recorded. Watching a channel is live-player.js.
+
+import { api } from './api.js';
+import { h, icon, fmt, toast, run, infinite, confirmDialog, wideCard } from './ui.js';
+import { t, tn, tServer, tAs } from './i18n.js';
+import { watchChannel } from './live-player.js';
+import { playItem, playError } from './player.js';
+import { stopMusic } from './music.js';
+
+/** How live television stands on this server (`GET /live`), as it was last asked: what decides the tabs. */
+export const live = { channels: 0, groups: [], recordings_library: null, watchable: false, can_manage: false };
+
+export async function loadLive() {
+  let told = null;
+  try { told = await api.get('/live'); } catch { /* a server without it, or one that refuses: no television here */ }
+  for (const key of Object.keys(live)) delete live[key];
+  Object.assign(live, { channels: 0, groups: [], recordings_library: null, watchable: false, can_manage: false }, told || {});
+  return live;
+}
+
+/** The name of the library of recordings: the owner's, or the one the server gave it, in the language of the menus. */
+export const recordedName = (lib) => (lib.name === 'Recorded' ? tAs('library: Recorded', lib.name) : lib.name);
+
+/** The server's clock, which is the one the guide is told by: this browser's may be minutes off. */
+const clock = { ahead: 0 };
+const setClock = (at) => { if (at) clock.ahead = at - Date.now() / 1000; };
+export const serverNow = () => Date.now() / 1000 + clock.ahead;
+
+export const span = (p) => `${fmt.time(p.start)} – ${fmt.time(p.stop)}`;
+const done = (p, at) => Math.max(0, Math.min(1, (at - p.start) / Math.max(1, p.stop - p.start)));
+
+/** A channel's logo on a light plate, as logos stand here; without one, the first letters of its name. */
+export function channelLogo(ch) {
+  const letters = () => (ch.name.match(/[\p{L}\p{N}]+/gu) || ['?']).slice(0, 2).map((w) => (/^\d+$/.test(w) ? w.slice(0, 2) : w[0].toUpperCase())).join('');
+  if (!ch.logo) return h('span', { class: 'ch-logo none' }, ch.radio ? icon('note') : letters());
+  const picture = h('img', { src: ch.logo, alt: '', loading: 'lazy', decoding: 'async' });
+  const plate = h('span', { class: 'ch-logo' }, picture);
+  picture.addEventListener('error', () => { plate.classList.add('none'); plate.replaceChildren(letters()); });
+  return plate;
+}
+
+/** Why a channel cannot be watched from here, if it cannot. */
+function unwatchable() {
+  if (live.enabled === false) return t('This server runs offline, and a channel is fetched from the internet.');
+  if (!live.watchable) return t('Live television is watched on the home network.');
+  return '';
+}
+
+/** Starts or ends a favourite; the star follows. */
+function favouriteButton(ch, onChange) {
+  const label = () => (ch.favorite ? t('Take out of the favourites') : t('Add to the favourites'));
+  const star = h('button', { class: 'ch-fav', type: 'button', 'aria-pressed': String(!!ch.favorite), title: label(), 'aria-label': label(), 'data-nav': 'skip',
+    onclick: (e) => run(e.currentTarget, async () => {
+      const r = ch.favorite ? await api.del(`/live/channels/${ch.id}/favorite`) : await api.post(`/live/channels/${ch.id}/favorite`);
+      ch.favorite = r.favorite;
+      star.setAttribute('aria-pressed', String(ch.favorite));
+      star.title = label();
+      star.setAttribute('aria-label', label());
+      if (onChange) onChange(ch);
+    }) }, icon('star'));
+  return star;
+}
+
+// ───────────────────────────── the channels ─────────────────────────────
+
+/** A channel's card: its logo and name, what it shows now with how far along that is, and what comes next. */
+function channelCard(ch, watch) {
+  const now = h('span', { class: 'ch-now' });
+  const bar = h('i', {});
+  const barWrap = h('span', { class: 'ch-bar' }, bar);
+  const next = h('span', { class: 'ch-next' });
+  const card = h('div', { class: 'ch' },
+    h('button', { class: 'ch-main', type: 'button', title: t`Watch ${ch.name}`, onclick: () => watch(ch) },
+      channelLogo(ch),
+      h('span', { class: 'ch-text' }, h('b', { class: 'ch-name' }, ch.name), now, barWrap, next)),
+    h('a', { class: 'ch-guide', href: `#/live/channel/${ch.id}`, title: t`Schedule of ${ch.name}`, 'aria-label': t`Schedule of ${ch.name}`, 'data-nav': 'skip' }, icon('calendar')),
+    favouriteButton(ch));
+  card.paint = (told, at) => {
+    Object.assign(ch, told);
+    const on = ch.now;
+    const recorded = on && on.recording && ['recording', 'saving'].includes(on.recording.state);
+    now.replaceChildren(...[recorded ? h('i', { class: 'rec-dot', title: t('Being recorded') }) : null,
+      on ? on.title : ch.guide ? t('Nothing listed for now') : ch.radio ? t('Radio') : ch.group || ''].filter(Boolean));
+    now.classList.toggle('quiet', !on);
+    barWrap.hidden = !on;
+    if (on) bar.style.width = `${done(on, at) * 100}%`;
+    next.replaceChildren(...(ch.next ? [h('span', { class: 'when' }, fmt.time(ch.next.start)), ' ', ch.next.title] : []));
+    next.hidden = !ch.next;
+  };
+  card.channel = ch;
+  card.paint(ch, serverNow());
+  return card;
+}
+
+export async function liveView(ctx) {
+  await loadLive();
+  ctx.tab('live');
+  if (!live.channels) {
+    return h('div', { class: 'empty' }, h('h1', {}, t('No television here yet')),
+      h('p', {}, live.can_manage
+        ? t('Add the playlist link of your television subscription in Settings, and its channels appear here with their guide.')
+        : t('Whoever looks after this server has not added a playlist of channels.')),
+      live.can_manage ? h('a', { class: 'btn primary', href: '#/settings' }, t('Open Settings')) : null);
+  }
+  const q = ctx.query;
+  const state = { group: q.get('group') || '', favorites: q.get('fav') === '1', q: q.get('q') || '' };
+  if (state.group && !live.groups.some((g) => g.name === state.group)) state.group = '';
+  const page = h('div', { class: 'page live' });
+  const count = h('span', { class: 'count' });
+  const find = h('input', { type: 'search', class: 'ch-find', placeholder: t('Find a channel'), 'aria-label': t('Find a channel'), value: state.q, autocomplete: 'off' });
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), find));
+  const why = unwatchable();
+  if (why) page.append(h('p', { class: 'note' }, why));
+
+  const chips = h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Groups of channels') });
+  const grid = h('div', { class: 'grid channels' });
+  const nothing = h('p', { class: 'lede', hidden: true });
+  page.append(chips, grid, nothing);
+
+  const cards = new Map();
+  let offset = 0, total = 0, run_ = 0, stopInfinite = null;
+  const watch = (ch) => {
+    const no = unwatchable();
+    if (no) { toast(no, 'error'); return; }
+    stopMusic();
+    // The channels on the page, in their order, are what the player's next and previous go through.
+    watchChannel(ch, { list: [...cards.values()].map((c) => c.channel), onClose: () => refreshNow(true) });
+  };
+  const load = async () => {
+    const mine = run_;
+    const res = await api.get(`/live/channels${api.query({ group: state.group, favorites: state.favorites ? '1' : '', q: state.q, offset, limit: 60 })}`);
+    if (mine !== run_) return false;
+    setClock(res.at);
+    total = res.total;
+    count.textContent = String(total);
+    for (const ch of res.channels) {
+      const card = channelCard(ch, watch);
+      cards.set(ch.id, card);
+      grid.append(card);
+    }
+    offset += res.channels.length;
+    nothing.hidden = total > 0;
+    nothing.textContent = state.q ? t('No channel is called anything like “{0}”.', state.q) : state.favorites ? t('No favourites yet: the star on a channel makes it one.') : t('No channels here.');
+    return offset < total && res.channels.length > 0;
+  };
+  const paintChips = () => {
+    const chip = (label, n, pressed, change) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(pressed), onclick: () => { Object.assign(state, change); reload(); } },
+      label, n !== null ? h('span', { class: 'n' }, String(n)) : null);
+    chips.replaceChildren(
+      chip(t('All channels'), live.channels, !state.group && !state.favorites, { group: '', favorites: false }),
+      chip(t('Favourites'), null, state.favorites, { group: '', favorites: !state.favorites }),
+      ...live.groups.filter((g) => g.name).map((g) => chip(g.name, g.count, state.group === g.name, { group: state.group === g.name ? '' : g.name, favorites: false })));
+  };
+  async function reload() {
+    run_++;
+    if (stopInfinite) stopInfinite();
+    // What watched for the end of the last list goes with it.
+    const sentinel = grid.nextElementSibling;
+    if (sentinel && sentinel.classList.contains('sentinel')) sentinel.remove();
+    cards.clear();
+    grid.replaceChildren();
+    offset = 0;
+    history.replaceState(null, '', `#/live${api.query({ group: state.group, fav: state.favorites ? '1' : '', q: state.q })}`);
+    paintChips();
+    try {
+      if (await load()) stopInfinite = infinite(grid, load);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+  ctx.cleanup(() => { run_++; if (stopInfinite) stopInfinite(); });
+  let typing = 0;
+  find.addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { state.q = find.value.trim(); reload(); }, 250);
+  });
+  ctx.cleanup(() => clearTimeout(typing));
+
+  // What is on moves by itself: the bars every half minute, and a card whose programme ended is asked about again.
+  async function refreshNow(all) {
+    if (!page.isConnected) return;
+    const at = serverNow();
+    const stale = [];
+    for (const [id, card] of cards) {
+      const ch = card.channel;
+      if (all || (ch.now && ch.now.stop <= at) || (!ch.now && ch.next && ch.next.start <= at)) stale.push(id);
+      else card.paint(ch, at);
+    }
+    for (let i = 0; i < stale.length; i += 200) {
+      try {
+        const res = await api.get(`/live/channels?limit=200&ids=${stale.slice(i, i + 200).join(',')}`);
+        setClock(res.at);
+        for (const ch of res.channels) if (cards.has(ch.id)) cards.get(ch.id).paint(ch, res.at);
+      } catch { /* the next turn asks again */ }
+    }
+  }
+  const timer = setInterval(() => { if (!document.hidden) refreshNow(false); }, 30000);
+  ctx.cleanup(() => clearInterval(timer));
+
+  paintChips();
+  if (await load()) stopInfinite = infinite(grid, load);
+  return page;
+}
+
+// ───────────────────────────── a channel's schedule ─────────────────────────────
+
+const dayStart = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+const dayKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+/** The button that records a programme at one press, or takes that back; and what it says once that is done. */
+function recordControl(ch, p, onChange) {
+  const box = h('span', { class: 'prog-rec' });
+  const paint = () => {
+    const r = p.recording;
+    const over = p.stop <= serverNow();
+    if (r && r.state === 'recorded') {
+      box.replaceChildren(h('a', { class: 'btn small quiet', href: live.recordings_library ? `#/library/${live.recordings_library}` : '#/live' }, icon('check'), t('Recorded')));
+    } else if (r && (r.state === 'recording' || r.state === 'saving')) {
+      box.replaceChildren(live.can_manage && r.state === 'recording'
+        ? h('button', { class: 'btn small recording', type: 'button', title: t('Stop recording and keep what there is'), onclick: (e) => run(e.currentTarget, async () => {
+          await api.post(`/live/recordings/${r.id}/stop`);
+          p.recording = { id: r.id, state: 'saving' };
+          paint();
+          toast(t('Stopped. What was recorded is kept.'));
+        }) }, h('i', { class: 'rec-dot' }), t('Recording'))
+        : h('span', { class: 'rec-state' }, h('i', { class: 'rec-dot' }), r.state === 'saving' ? t('Saving') : t('Recording')));
+    } else if (r && r.state === 'scheduled') {
+      box.replaceChildren(live.can_manage
+        ? h('button', { class: 'btn small due', type: 'button', title: t('It will be recorded. Press to take that back.'), onclick: (e) => run(e.currentTarget, async () => {
+          await api.del(`/live/recordings/${r.id}`);
+          p.recording = null;
+          paint();
+          toast(t('It will not be recorded.'));
+        }) }, icon('check'), t('Will be recorded'))
+        : h('span', { class: 'rec-state' }, icon('check'), t('Will be recorded')));
+    } else if (!over && live.can_manage && live.enabled !== false) {
+      box.replaceChildren(h('button', { class: 'btn small', type: 'button', title: t`Record “${p.title}”`, onclick: (e) => run(e.currentTarget, async () => {
+        const first = !live.recordings_library;
+        const made = await api.post('/live/recordings', { channel: ch.id, start: p.start });
+        p.recording = { id: made.id, state: made.state };
+        paint();
+        toast(p.start <= serverNow() ? t('Recording “{0}” until {1}.', p.title, fmt.time(p.stop)) : t('“{0}” will be recorded.', p.title));
+        if (onChange) onChange(first);
+      }) }, icon('rec'), t('Record')));
+    } else {
+      box.replaceChildren();
+    }
+  };
+  paint();
+  return box;
+}
+
+export async function channelView(ctx, id) {
+  await loadLive();
+  ctx.tab('live');
+  const wanted = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.get('day') || '') ? ctx.query.get('day') : dayKey(new Date());
+  const [y, m, d] = wanted.split('-').map(Number);
+  const today = dayKey(new Date()) === wanted;
+  const from = new Date(y, m - 1, d);
+  // Late in the evening, today goes on into the night: what is on next is not hidden behind midnight.
+  const to = Math.max(new Date(y, m - 1, d + 1).getTime(), today ? Date.now() + 8 * 3600 * 1000 : 0);
+  const res = await api.get(`/live/channels/${id}/guide?from=${Math.floor(from / 1000)}&to=${Math.floor(to / 1000)}`);
+  setClock(res.at);
+  const ch = res.channel;
+  const at = serverNow();
+  const page = h('div', { class: 'page live schedule' });
+  const watch = () => {
+    const no = unwatchable();
+    if (no) { toast(no, 'error'); return; }
+    stopMusic();
+    watchChannel(ch, { onClose: ctx.refresh });
+  };
+  const hide = live.can_manage ? h('button', { class: 'btn quiet', type: 'button', onclick: async (e) => {
+    if (!await confirmDialog(t`Hide ${ch.name}?`, t('It leaves every list of channels, and no guide is kept for it. It can be shown again in Settings.'), t('Hide'))) return;
+    await run(e.currentTarget, async () => { await api.post('/live/channels/hide', { hidden: true, channel: ch.id }); toast(t`${ch.name} is hidden`); ctx.go('#/live'); });
+  } }, icon('hide'), t('Hide')) : null;
+  page.append(h('div', { class: 'page-head ch-head' },
+    channelLogo(ch),
+    h('h1', {}, ch.name, ch.group ? h('span', { class: 'count' }, ch.group) : null),
+    h('div', { class: 'btn-row' },
+      h('button', { class: 'btn primary', type: 'button', onclick: watch }, icon('play'), t('Watch')),
+      favouriteButton(ch), hide)));
+
+  // The days the guide has, each a press away.
+  const days = [];
+  if (res.first && res.last) {
+    for (let day = dayStart(new Date(res.first * 1000)); day.getTime() / 1000 < res.last && days.length < 16; day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1)) days.push(day);
+  }
+  if (days.length > 1 || (days.length === 1 && dayKey(days[0]) !== wanted)) {
+    page.append(h('div', { class: 'genre-row days', role: 'group', 'aria-label': t('Day') }, days.map((day) => h('a', {
+      class: 'chip-btn', href: `#/live/channel/${id}${dayKey(day) === dayKey(new Date()) ? '' : `?day=${dayKey(day)}`}`, 'aria-pressed': String(dayKey(day) === wanted),
+    }, fmt.dayName(day.getTime() / 1000)))));
+  }
+  const onRecorded = (first) => { if (first) ctx.reload(); };
+  if (!res.programmes.length) {
+    page.append(h('p', { class: 'lede' }, !ch.guide ? t('The guide has nothing for this channel, so there is no schedule to show.')
+      : t('The guide lists nothing for this day.')));
+    if (!ch.guide && live.can_manage && live.enabled !== false) {
+      // Without a guide there is no programme to press: the channel's next hours can be recorded as they come.
+      const lengths = [[30, t('30 minutes')], [60, t('1 hour')], [120, t('2 hours')], [180, t('3 hours')]];
+      page.append(h('div', { class: 'btn-row', style: { marginTop: '1rem' } }, h('span', { class: 'hint' }, t('Record from now:')),
+        lengths.map(([minutes, label]) => h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+          const first = !live.recordings_library;
+          await api.post('/live/recordings', { channel: ch.id, minutes });
+          toast(t('Recording {0} for {1}.', ch.name, label.toLowerCase()));
+          onRecorded(first);
+        }) }, icon('rec'), label))));
+    }
+    return page;
+  }
+  const row = (p) => {
+    const past = p.stop <= at;
+    const on = p.start <= at && at < p.stop;
+    const minutes = Math.round((p.stop - p.start) / 60);
+    const bar = on ? h('span', { class: 'ch-bar' }, h('i', { style: { width: `${done(p, at) * 100}%` } })) : null;
+    return h('li', { class: `prog${past ? ' past' : ''}${on ? ' on' : ''}`, style: { minHeight: `${Math.max(3.4, Math.min(9, minutes * 0.07)).toFixed(2)}rem` } },
+      h('span', { class: 'prog-time' }, fmt.time(p.start), on ? h('b', {}, t('Now')) : null),
+      h('div', { class: 'prog-main' },
+        h('b', { class: 'prog-title' }, p.title), p.subtitle ? h('span', { class: 'prog-sub' }, p.subtitle) : null,
+        p.description ? h('p', {}, p.description) : null,
+        h('span', { class: 'prog-meta' }, [fmt.duration(p.stop - p.start), p.category].filter(Boolean).join(' · ')),
+        bar),
+      h('div', { class: 'prog-acts' },
+        on ? h('button', { class: 'btn small', type: 'button', onclick: watch }, icon('play'), t('Watch')) : null,
+        recordControl(ch, p, onRecorded)));
+  };
+  // Today begins with what is on: what has been on already is a press away, above it.
+  const earlier = today ? res.programmes.filter((p) => p.stop <= at) : [];
+  const rest = res.programmes.filter((p) => !earlier.includes(p));
+  if (earlier.length) {
+    page.append(h('details', { class: 'fine earlier', open: !rest.length }, h('summary', {}, tn(earlier.length, 'Earlier today: {0} programme', 'Earlier today: {0} programmes')),
+      h('ol', { class: 'progs' }, earlier.map(row))));
+  }
+  // Where the list runs past midnight, the next day says its name.
+  const rows = [];
+  let last = wanted;
+  for (const p of rest) {
+    const day = dayKey(new Date(p.start * 1000));
+    if (day > last) rows.push(h('li', { class: 'day-break' }, fmt.dayName(p.start)));
+    last = day > last ? day : last;
+    rows.push(row(p));
+  }
+  page.append(h('ol', { class: 'progs' }, rows));
+  // The page follows the clock: when what is on ends, or a recording may have moved on, it is drawn again.
+  const next = res.programmes.find((p) => p.stop > at);
+  const busy = res.programmes.some((p) => p.recording && ['recording', 'saving'].includes(p.recording.state));
+  ctx.later(() => ctx.refresh(), busy ? 5000 : Math.max(5000, Math.min(60000, next ? (next.stop - at) * 1000 + 800 : 60000)));
+  return page;
+}
+
+// ───────────────────────────── what was recorded ─────────────────────────────
+
+const when = (r) => `${fmt.dayName(r.start)}, ${span(r)}`;
+/** What the server noted about a recording, as a sentence of the menus' language. */
+const noted = (note) => { const said = tServer(note); return said.charAt(0).toUpperCase() + said.slice(1); };
+
+/** What is still to be recorded, greyed until it is: its name and its time, and nothing more. */
+function dueCard(r, ctx) {
+  const going = r.state !== 'scheduled';
+  const acts = [];
+  if (live.can_manage && r.state === 'recording') {
+    acts.push(h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+      await api.post(`/live/recordings/${r.id}/stop`);
+      toast(t('Stopped. What was recorded is kept.'));
+      ctx.refresh();
+    }) }, icon('stop'), t('Stop')));
+  }
+  if (live.can_manage && r.state !== 'saving') {
+    acts.push(h('button', { class: 'btn small quiet', type: 'button', onclick: async (e) => {
+      if (going && !await confirmDialog(t('Throw this recording away?'), t('What was recorded of “{0}” so far is deleted.', r.title), t('Throw away'), true)) return;
+      await run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); toast(going ? t('Thrown away') : t('It will not be recorded.')); ctx.refresh(); });
+    } }, icon('close'), going ? t('Throw away') : t('Do not record')));
+  }
+  const at = serverNow();
+  return h('div', { class: `rec ${going ? 'going' : 'due'}` },
+    h('div', { class: 'art' },
+      channelLogo({ name: r.channel_name, logo: r.logo }),
+      h('span', { class: 'rec-what' }, going ? h('i', { class: 'rec-dot' }) : icon('clock'), r.state === 'saving' ? t('Saving') : going ? t('Recording') : t('Will be recorded')),
+      going && r.state === 'recording' ? h('span', { class: 'progress' }, h('i', { style: { width: `${done(r, at) * 100}%` } })) : null),
+    h('div', { class: 'title' }, r.title),
+    h('div', { class: 'sub' }, `${r.channel_name} · ${when(r)}`),
+    r.note && going ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null,
+    acts.length ? h('div', { class: 'rec-acts' }, acts) : null);
+}
+
+export async function recordedView(ctx, libraryId) {
+  await loadLive();
+  ctx.tab(`library/${libraryId}`);
+  const lib = ctx.libraries.find((l) => String(l.id) === String(libraryId));
+  const [told, items] = await Promise.all([api.get('/live/recordings'),
+    api.get(`/items${api.query({ library: libraryId, kind: 'video', sort: 'added', order: 'desc', limit: 500 })}`).catch(() => ({ items: [] }))]);
+  setClock(told.at);
+  const byId = new Map(items.items.map((it) => [it.id, it]));
+  const recs = told.recordings;
+  const coming = recs.filter((r) => ['scheduled', 'recording', 'saving'].includes(r.state));
+  const made = recs.filter((r) => r.state === 'recorded');
+  const failed = recs.filter((r) => r.state === 'failed');
+  const mine = new Set(made.map((r) => r.item).filter(Boolean));
+  const others = items.items.filter((it) => !mine.has(it.id));
+  const page = h('div', { class: 'page live recorded' });
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, lib ? recordedName(lib) : t('Recorded'), h('span', { class: 'count' }, String(made.length + others.length))),
+    live.channels ? h('a', { class: 'btn quiet', href: '#/live' }, icon('aerial'), t('Live TV')) : null));
+  if (!recs.length && !others.length) {
+    page.append(h('p', { class: 'lede' }, t('Nothing is recorded yet. Open a channel’s schedule and press Record on a programme: it is kept here once it has been on.')));
+    return page;
+  }
+  const going = coming.filter((r) => r.state !== 'scheduled');
+  const due = coming.filter((r) => r.state === 'scheduled');
+  if (going.length) {
+    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Being recorded'), h('span', { class: 'count' }, String(going.length))),
+      h('div', { class: 'grid wide' }, going.map((r) => dueCard(r, ctx)))));
+  }
+  if (due.length) {
+    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Coming up'), h('span', { class: 'count' }, String(due.length))),
+      h('div', { class: 'grid wide' }, due.map((r) => dueCard(r, ctx)))));
+  }
+  const play = (it) => { stopMusic(); playItem(it, { onClose: ctx.refresh }).catch(playError); };
+  const remove = (r) => (live.can_manage ? h('button', { class: 'rec-del', type: 'button', title: t('Delete this recording'), 'aria-label': t`Delete the recording of ${r.title}`, 'data-nav': 'skip',
+    onclick: async (e) => {
+      if (!await confirmDialog(t('Delete this recording?'), t('“{0}” is deleted from the server’s disk. This cannot be undone.', r.title), t('Delete'), true)) return;
+      await run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); toast(t('Deleted')); ctx.refresh(); });
+    } }, icon('trash')) : null);
+  if (made.length) {
+    const cards = made.map((r) => {
+      const it = r.item ? byId.get(r.item) : null;
+      const sub = `${r.channel_name} · ${fmt.dayName(r.start)}, ${fmt.time(r.start)}`;
+      if (!it) {
+        // Its file is written, and the library has not looked at it yet; or its file is no longer where it was.
+        return h('div', { class: 'rec due' }, h('div', { class: 'art' }, h('span', { class: 'rec-what' }, icon(r.missing ? 'unseen' : 'clock'), r.missing ? t('Its file is gone') : t('Nearly there'))),
+          h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, sub), remove(r) ? h('div', { class: 'rec-acts' }, remove(r)) : null);
+      }
+      return h('div', { class: 'rec' }, wideCard(it, { play: true, title: r.title, sub, onclick: () => play(it) }),
+        r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null, remove(r));
+    });
+    page.append(h('section', { class: 'shelf' }, coming.length ? h('h2', {}, t('Recorded'), h('span', { class: 'count' }, String(made.length))) : null, h('div', { class: 'grid wide' }, cards)));
+  }
+  if (others.length) {
+    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Also in this folder'), h('span', { class: 'count' }, String(others.length))),
+      h('div', { class: 'grid wide' }, others.map((it) => wideCard(it, { play: true, onclick: () => play(it) })))));
+  }
+  if (failed.length) {
+    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Not recorded'), h('span', { class: 'count' }, String(failed.length))),
+      h('ul', { class: 'list' }, failed.map((r) => h('li', {},
+        h('div', { class: 'main' }, h('b', {}, r.title), h('span', {}, `${r.channel_name} · ${when(r)}`), r.note ? h('span', { class: 'bad' }, noted(r.note)) : null),
+        live.can_manage ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); ctx.refresh(); }) }, t('Dismiss')) : null)))));
+  }
+  if (live.can_manage && told.free_bytes) page.append(h('p', { class: 'hint rec-room' }, t`${fmt.bytes(told.free_bytes)} free where recordings are kept.`));
+  // What is in progress moves on by itself; what is due starts by itself.
+  const at = serverNow();
+  const soon = coming.some((r) => r.state !== 'scheduled' || r.start - (told.lead || 0) - at < 90) || made.some((r) => !r.item && !r.missing);
+  if (coming.length || soon) ctx.later(() => ctx.refresh(), soon ? 3000 : 30000);
+  return page;
+}

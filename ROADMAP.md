@@ -17,6 +17,16 @@ What exists today is in the README. This is what is planned next, roughly in ord
 - Optional pre-conversion of a library in the background, for weak servers.
 - Hardware decoding and scaling on VAAPI, and other encoders (NVENC, QSV, VideoToolbox).
 
+## Live television
+
+- On the television pages (`/tv/`) and in the apps: the channels, a channel's schedule, watching with a remote's channel keys, and recording.
+- A channel's archive, where the provider keeps one (`tvg-rec`, `catchup-days`): last week's programmes played from the schedule.
+- Xtream Codes logins (a server, a name and a password) beside playlist links, and tuners such as HDHomeRun found on the network.
+- Choosing a channel's sound track, and its subtitles where it carries them.
+- One connection to the provider for a channel watched and recorded at the same time, and a limit on how many a subscription allows at once.
+- A series recorded every time it is on.
+- The provider's library of films and series (Edem's VPortal, say) as a library of its own.
+
 ## Library
 
 - Watch history per account (sign-in exists; progress is still shared by everyone).

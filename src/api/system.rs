@@ -133,6 +133,9 @@ const SETTINGS: &[&str] = &[
     "dlna.enabled",
     "dlna.name",
     "dlna.announce_to",
+    "live.recordings_dir",
+    "live.record_early_seconds",
+    "live.record_late_seconds",
 ];
 
 pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
@@ -195,6 +198,15 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "dlna.enabled" => {
                     // Whether televisions find the library by DLNA: off unless someone turns it on.
                     m.insert(key.to_string(), json!(crate::dlna::enabled(&app.db)));
+                }
+                "live.recordings_dir" => {
+                    // Where recordings are written: the folder that was chosen, else the one in the data folder.
+                    m.insert(key.to_string(), json!(crate::live::dvr::folder(&app).to_string_lossy()));
+                }
+                "live.record_early_seconds" | "live.record_late_seconds" => {
+                    // As a number, and the one in force where none was chosen.
+                    let (early, late) = crate::live::dvr::padding(&app.db);
+                    m.insert(key.to_string(), json!(if *key == "live.record_early_seconds" { early } else { late }));
                 }
                 "tmdb.language" => {
                     // "auto", or one language for every title; and what a client may offer to choose from.
@@ -275,6 +287,22 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                     return Err(AppError::bad("outside.router is \"ask\", \"map\" or \"off\""))
                 }
                 "dlna.announce_to" => crate::dlna::clean_named(&text)?,
+                // Empty: back to the folder in the data folder. Otherwise a folder the server can write to.
+                "live.recordings_dir" if text.is_empty() => text,
+                "live.recordings_dir" => {
+                    let dir = std::path::Path::new(&text);
+                    if !dir.is_absolute() {
+                        return Err(AppError::bad(format!("\"{text}\" is not an absolute path")));
+                    }
+                    std::fs::create_dir_all(dir)
+                        .and_then(|_| std::fs::write(dir.join(".kinoteka-can-write"), b""))
+                        .and_then(|_| std::fs::remove_file(dir.join(".kinoteka-can-write")))
+                        .map_err(|e| AppError::bad(format!("the server cannot write to \"{text}\" ({e})")))?;
+                    std::fs::canonicalize(dir).map(|d| d.to_string_lossy().into_owned()).unwrap_or(text)
+                }
+                // Empty: back to a minute early and three late.
+                "live.record_early_seconds" | "live.record_late_seconds" if text.is_empty() => text,
+                "live.record_early_seconds" | "live.record_late_seconds" => crate::live::dvr::padding_value(&text)?,
                 "dlna.name" => text.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string(),
                 _ => text,
             };

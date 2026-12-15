@@ -5,7 +5,9 @@ negotiation, HLS transcoding, subtitles, editing, plugins, request guards,
 access control (home and outside connections, accounts, sign-in) and update
 bundles through the public API. A second server, pointed at local stand-ins
 for TMDB, the theme database and yt-dlp, checks pulling extras and music,
-names in Cyrillic, and fetching details in the language a title is named in.
+names in Cyrillic, and fetching details in the language a title is named in;
+and, against a stand-in television provider (scripts/fake-tv-provider.py),
+live television: a playlist and its guide, watching, and recording.
 
     python3 scripts/smoke-test.py [--binary target/debug/kinoteka] [--media DIR] [--keep]
 
@@ -779,6 +781,11 @@ def main():
         check("offline mode blocks fetching", r.get("http_error") == 403, str(r)[:120])
         r = call("POST", "/update/check")
         check("offline mode blocks update checks", "offline" in (r["state"]["error"] or ""))
+        tv_off = get("/live")
+        r = call("POST", "/live/sources", {"url": "http://tv.example/key/playlist.m3u8"})
+        check("offline mode has no live television: nothing is fetched for it",
+              tv_off.get("enabled") is False and tv_off.get("watchable") is False and tv_off.get("channels") == 0
+              and r.get("http_error") == 403 and "offline" in r.get("body", ""), str(tv_off)[:160] + str(r)[:160])
 
         print("What the server has been doing")
         ops = get("/ops")
@@ -1522,6 +1529,11 @@ def main():
             f.write("# kinoteka: events=library.scan.finished\nimport os, urllib.request\n"
                     "r = urllib.request.Request(os.environ['KINOTEKA_URL'] + '/api/v1/settings', headers={'Authorization': 'Bearer ' + os.environ['KINOTEKA_TOKEN']})\n"
                     f"open({probe2!r}, 'a').write(str(urllib.request.urlopen(r, timeout=10).status) + '\\n')\n")
+        # And one that writes down what live television does.
+        tv_events = os.path.join(tmp, "tv-events.txt")
+        with open(os.path.join(data2, "plugins", "television.py"), "w") as f:
+            f.write("# kinoteka: events=live.*, recording.*\nimport json, sys\ne = json.load(sys.stdin)\n"
+                    f"open({tv_events!r}, 'a').write(e['event'] + '\\n')\n")
         env2 = {**os.environ, "KINOTEKA_TMDB_API": far + "/3", "KINOTEKA_TMDB_IMG": far + "/t/p", "KINOTEKA_THEMES_API": far + "/themes",
                 "KINOTEKA_IP_LOOKUP": f"{far}/ip-gone,{far}/ip"}
         # On every address, as a server reached from outside listens.
@@ -2622,6 +2634,348 @@ def main():
         stand_in.server_close()
         r = call("GET", f"/items/{mid}/fetch/search", headers=home)
         check("a failed lookup never repeats the API key", r.get("http_error") == 503 and "sekret" not in r["body"] and "api_key" not in r["body"], str(r)[:300])
+
+        print("Live television (second server, a stand-in provider)")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            tv_port = sock.getsockname()[1]
+        tv_key = "k3y-n0body-may-see"
+        tv = f"http://127.0.0.1:{tv_port}"
+        provider = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-tv-provider.py"), "--port", str(tv_port), "--key", tv_key,
+                                     "--short", "8", "--flaky-after", "4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def tv_stats():
+                with urllib.request.urlopen(tv + "/stats", timeout=10) as r:
+                    return json.loads(r.read())
+
+            def wait_for(what, seconds=20, every=0.25):
+                """Asks until the answer is something, and gives it; None when that never came."""
+                end = time.time() + seconds
+                while time.time() < end:
+                    try:
+                        found = what()
+                    except Exception:
+                        found = None
+                    if found:
+                        return found
+                    time.sleep(every)
+                return None
+
+            # Everything a client is told, to see at the end that the subscription's key is in none of it.
+            told = []
+
+            def live(method, path="", body=None, headers=home, raw=False):
+                r = call(method, "/live" + path, body, headers=headers, raw=raw)
+                told.append(r[2].decode(errors="replace") if raw and r[2][:1] in (b"{", b"#", b"[") else "" if raw else json.dumps(r, ensure_ascii=False))
+                return r
+
+            def streams_in(path):
+                """What a file holds, a stream each: a transport stream lists its streams under its program too."""
+                try:
+                    return json.loads(ffprobe("-show_entries", "stream=codec_name,height", "-of", "json", path) or "{}").get("streams", [])
+                except ValueError:
+                    return []
+
+            def piece_of(play, headers=home):
+                """The newest piece of a viewer's stream: what its playlist says, and the codecs ffprobe finds in the piece."""
+                st, _, listing = live("GET", f"/play/{play}/index.m3u8", headers=headers, raw=True)
+                names = [l for l in listing.decode(errors="replace").splitlines() if l.startswith("seg-")] if st == 200 else []
+                if not names:
+                    return st, []
+                st, hd, body = live("GET", f"/play/{play}/{names[-1]}", headers=headers, raw=True)
+                with open(os.path.join(tmp, "live-piece.ts"), "wb") as f:
+                    f.write(body)
+                return st, [x.get("codec_name") for x in streams_in(os.path.join(tmp, "live-piece.ts"))]
+
+            def tune(channel, **more):
+                return live("POST", f"/channels/{channel}/play", {"caps": WEB, **more})
+
+            def open_at(number):
+                return tv_stats()["channels"].get(str(number), {}).get("open", 0)
+
+            wait_for(tv_stats, 10)
+            r = live("POST", "/sources", {"url": tv + "/page"})
+            check("a link that answers with a web page is refused, and why is said", r.get("http_error") == 400 and "web page" in r.get("body", ""), str(r)[:200])
+            r = live("POST", "/sources", {"url": f"{tv}/not-the-key/playlist.m3u8"})
+            check("a link the provider refuses is said to be refused", r.get("http_error") == 503 and "403" in r.get("body", ""), str(r)[:200])
+            added = live("POST", "/sources", {"url": f"{tv}/{tv_key}/playlist.m3u8"})
+            check("a playlist link is added: its channels are counted, a film in it is left out",
+                  (added.get("channels"), added.get("on_demand"), added.get("guide"), added.get("name")) == (8, 1, True, "127.0.0.1"), str(added)[:200])
+            again = live("POST", "/sources", {"url": f"{tv}/{tv_key}/playlist.m3u8"})
+            check("the same link is not added twice", again.get("http_error") == 400, str(again)[:160])
+            src = wait_for(lambda: [x for x in live("GET", "/sources")["sources"] if x["guide_at"] and not x["reading"]], 20)
+            src = src[0] if src else {}
+            check("its guide is read by itself, from where the playlist says",
+                  (src.get("with_guide"), src.get("guide_host"), src.get("host"), src.get("error"), src.get("guide_error")) == (5, "127.0.0.1", "127.0.0.1", None, None), str(src)[:300])
+            summary = live("GET")
+            check("everyone is told there is television, with its groups in the playlist's order",
+                  summary.get("channels") == 8 and [(g["name"], g["count"]) for g in summary.get("groups", [])] == [("News", 2), ("Films", 4), ("Кино", 1), ("Radio", 1)]
+                  and summary.get("watchable") is True and summary.get("can_manage") is True, str(summary)[:300])
+            listed = live("GET", "/channels?limit=50")
+            ch = {c["name"]: c for c in listed.get("channels", [])}
+            at = listed.get("at", 0)
+            check("channels come in the playlist's order",
+                  list(ch) == ["First HD", "Far Away", "Old Films", "Short Films", "Flaky", "Gone Dark", "Кино ТВ", "Radio Wave"], str(list(ch)))
+            first, far_away, old, short, flaky, gone, kino, radio = (ch[n]["id"] for n in ch) if len(ch) == 8 else [0] * 8
+            now = ch.get("First HD", {}).get("now") or {}
+            check("a channel the playlist only names finds its guide by that name, quality marks aside: what is on now, and next",
+                  now.get("start", at + 1) <= at < now.get("stop", 0) and now.get("category") == "News" and (ch["First HD"].get("next") or {}).get("start") == now.get("stop"),
+                  str(ch.get("First HD"))[:300])
+            check("a channel is matched by its id where it has one, and a guide in Cyrillic is read",
+                  (ch["Old Films"]["now"] or {}).get("category") == "Film" and (ch["Кино ТВ"]["now"] or {}).get("category") == "Кино"
+                  and ch["Radio Wave"]["guide"] is False and ch["Radio Wave"]["radio"] is True and ch["Radio Wave"]["now"] is None, str(ch.get("Кино ТВ"))[:200])
+            found = [c["name"] for c in live("GET", "/channels?q=" + urllib.parse.quote("кино"))["channels"]]
+            films = [c["name"] for c in live("GET", "/channels?group=Films")["channels"]]
+            check("channels are found by name and by group", found == ["Кино ТВ"] and films == ["Old Films", "Short Films", "Flaky", "Gone Dark"], str(found) + str(films))
+            day = live("GET", f"/channels/{first}/guide?from={at - 3600}&to={at + 4 * 3600}")
+            progs = day.get("programmes", [])
+            check("a channel's guide for a stretch of time is in order and without gaps",
+                  len(progs) >= 9 and all(a["stop"] == b["start"] for a, b in zip(progs, progs[1:])) and day.get("first", at) < at < day.get("last", 0), str(progs[:2])[:300])
+            st, hd, logo = live("GET", f"/channels/{old}/logo", raw=True)
+            st2, _, logo2 = live("GET", f"/channels/{far_away}/logo", raw=True)
+            live("GET", f"/channels/{old}/logo", raw=True)
+            size = (int.from_bytes(logo[16:20], "big"), int.from_bytes(logo[20:24], "big")) if logo[:8] == b"\x89PNG\r\n\x1a\n" else None
+            asked = tv_stats()["asked"]
+            check("a logo is fetched once, made smaller and kept; one the guide has serves a channel whose playlist has none",
+                  st == 200 and size == (320, 180) and hd.get("Content-Type") == "image/png" and st2 == 200 and logo2[:4] == b"\x89PNG"
+                  and (asked.get("logo/102.png"), asked.get("logo/105.png")) == (1, 1) and live("GET", f"/channels/{first}/logo", raw=True)[0] == 404,
+                  str([st, size, st2, asked]))
+
+            # Who may do what: a visitor at home watches; the playlists and recording are the admin's.
+            call("POST", "/users", {"name": "owner", "password": "television is watched here"}, headers=home)
+            call("PUT", "/access", {"home": "watch", "outside": "signin"}, headers=home)
+            token = call("POST", "/auth/login", {"name": "owner", "password": "television is watched here", "token": True}, headers=home).get("token", "")
+            admin = {**home, "Authorization": "Bearer " + token}
+            away = {"X-Forwarded-For": "203.0.113.9", "Authorization": "Bearer " + token}
+            seen = live("GET")
+            refused = [live(m, path, body).get("http_error") for m, path, body in (
+                ("GET", "/sources", None), ("POST", "/sources", {"url": tv + "/x"}), ("DELETE", f"/sources/{added.get('id')}", None), ("GET", "/groups", None),
+                ("POST", "/channels/hide", {"hidden": True, "channel": first}), ("POST", "/recordings", {"channel": first}))]
+            fav = live("POST", f"/channels/{kino}/favorite")
+            starred = [c["name"] for c in live("GET", "/channels?favorites=1")["channels"]]
+            check("a visitor at home sees the channels and stars one, and changes nothing else",
+                  seen.get("can_manage") is False and seen.get("watchable") is True and refused == [403] * 6 and fav.get("favorite") is True and starred == ["Кино ТВ"]
+                  and "folder" not in live("GET", "/recordings"), str(refused) + str(fav) + str(starred))
+            outside_view = live("GET", headers=away)
+            outside_play = live("POST", f"/channels/{first}/play", {"caps": WEB}, headers=away)
+            check("away from home the channels are listed and not played",
+                  outside_view.get("watchable") is False and outside_view.get("channels") == 8 and outside_play.get("http_error") == 403
+                  and "home network" in outside_play.get("body", ""), str(outside_view)[:160] + str(outside_play)[:160])
+
+            # Watching, as a visitor at home.
+            before = tv_stats()["channels"].get("101", {}).get("opened", 0)
+            one = tune(first)
+            st, codecs = piece_of(one.get("play", "x"))
+            check("a channel is tuned in to: a live stream of this viewer's own, the picture as the channel sends it",
+                  one.get("method") == "hls" and one.get("url", "").startswith("/api/v1/live/play/") and (one.get("transcode") or {}).get("copy") is True
+                  and st == 200 and codecs[:2] == ["h264", "aac"] and (one.get("source") or {}).get("codec") == "h264"
+                  and (one.get("channel") or {}).get("name") == "First HD", str(one)[:400] + str(codecs))
+            two = tune(first)
+            opened = tv_stats()["channels"].get("101", {})
+            check("a second viewer joins the same fetch: the provider is connected to once",
+                  two.get("play") not in (None, one.get("play")) and two.get("viewers") == 2 and (opened.get("opened", 0) - before, opened.get("open"), opened.get("most")) == (1, 1, 1),
+                  str(two)[:200] + str(opened))
+            going = wait_for(lambda: (lambda x: x if x.get("state") == "playing" and x.get("flow", {}).get("bytes") else None)(live("GET", f"/play/{one['play']}")), 10)
+            check("the stream says how it is going, and what this viewer fetched of it", bool(going) and going["viewers"] == 2 and going["channel"]["now"] is not None, str(going)[:300])
+            live("DELETE", f"/play/{one['play']}")
+            time.sleep(1)
+            check("one viewer leaving leaves the other watching",
+                  open_at(101) == 1 and piece_of(two["play"])[0] == 200 and live("GET", f"/play/{one['play']}/index.m3u8", raw=True)[0] == 404, str(open_at(101)))
+            live("DELETE", f"/play/{two['play']}")
+            check("when the last viewer leaves, the channel stops being fetched at once",
+                  bool(wait_for(lambda: open_at(101) == 0, 4)) and live("GET", "/sources", headers=admin).get("streams") == [], str(tv_stats()["channels"].get("101")))
+
+            conv = tune(old)
+            piece = wait_for(lambda: (lambda got: got if got[1] else None)(piece_of(conv.get("play", "x"))), 20)
+            mpeg = tv_stats()["channels"].get("102", {})
+            check("a channel no browser plays as it comes (MPEG-2) is converted, over one connection to the provider at a time",
+                  (conv.get("transcode") or {}).get("copy") is False and bool(piece) and piece[1][:2] == ["h264", "aac"] and (conv.get("source") or {}).get("codec") == "mpeg2video"
+                  and (mpeg.get("opened"), mpeg.get("most")) == (2, 1), str(conv)[:300] + str(piece) + str(mpeg))
+            live("DELETE", f"/play/{conv.get('play')}")
+            wait_for(lambda: open_at(102) == 0, 4)
+            again = tune(old)
+            wait_for(lambda: tv_stats()["channels"]["102"]["opened"] >= 3, 6)
+            time.sleep(1)
+            check("what a channel is made of is remembered: the next viewer waits for no trial",
+                  (again.get("transcode") or {}).get("copy") is False and tv_stats()["channels"]["102"]["opened"] == 3, str(again)[:200] + str(tv_stats()["channels"].get("102")))
+            live("DELETE", f"/play/{again.get('play')}")
+            small = tune(first, quality="144")
+            piece = wait_for(lambda: (lambda got: got if got[1] else None)(piece_of(small.get("play", "x"))), 20)
+            height = [x.get("height") for x in streams_in(os.path.join(tmp, "live-piece.ts")) if x.get("height")] if piece else []
+            check("a smaller picture can be asked for", (small.get("transcode") or {}).get("height") == 144 and height == [144], str(small.get("transcode")) + str(height))
+            live("DELETE", f"/play/{small.get('play')}")
+
+            hls = tune(far_away)
+            st, codecs = piece_of(hls.get("play", "x"))
+            check("a channel the provider sends as HLS itself plays the same way", st == 200 and codecs[:2] == ["h264", "aac"] and (hls.get("transcode") or {}).get("copy") is True, str(hls)[:300])
+            live("DELETE", f"/play/{hls.get('play')}")
+            time.sleep(3)
+            asked_then = tv_stats()["asked"].get("iptv/105/index.m3u8", 0)
+            time.sleep(3)
+            check("…and is left alone once nobody watches it", tv_stats()["asked"].get("iptv/105/index.m3u8", 0) == asked_then, str(asked_then))
+            sound = tune(radio)
+            st, codecs = piece_of(sound.get("play", "x"))
+            check("a radio channel plays as sound alone", st == 200 and codecs == ["aac"] and sound.get("source") is None, str(sound.get("source")) + str(codecs))
+            live("DELETE", f"/play/{sound.get('play')}")
+            dark = tune(gone)
+            check("a channel the provider no longer has is said to be gone, at once", dark.get("http_error") == 503 and "no such channel" in dark.get("body", ""), str(dark)[:240])
+            shaky = tune(flaky)
+            time.sleep(11)
+            st, codecs = piece_of(shaky.get("play", "x"))
+            state = live("GET", f"/play/{shaky.get('play')}")
+            check("a channel the provider keeps hanging up on is fetched again and plays on",
+                  st == 200 and codecs[:1] == ["h264"] and state.get("state") == "playing" and tv_stats()["channels"]["106"]["opened"] >= 2, str(state)[:200] + str(tv_stats()["channels"].get("106")))
+            live("DELETE", f"/play/{shaky.get('play')}")
+
+            # Recording, which is the admin's.
+            bad = call("PUT", "/settings", {"live.record_late_seconds": 99999}, headers=admin)
+            call("PUT", "/settings", {"live.record_early_seconds": 0, "live.record_late_seconds": 0}, headers=admin)
+            padding = call("GET", "/settings", headers=admin)
+            kept_in = os.path.realpath(os.path.join(data2, "recordings"))
+            check("how early a recording starts and how late it ends can be set, within reason",
+                  bad.get("http_error") == 400 and (padding.get("live.record_early_seconds"), padding.get("live.record_late_seconds")) == (0, 0)
+                  and os.path.realpath(padding.get("live.recordings_dir", "")) == kept_in, str(bad)[:120] + str(padding.get("live.recordings_dir")))
+            recordings = lambda: {x["id"]: x for x in live("GET", "/recordings", headers=admin)["recordings"]}
+
+            def on_air(channel):
+                """What a channel shows now; when that is about to end, what follows it, once it has begun."""
+                for _ in range(40):
+                    got = live("GET", f"/channels?ids={channel}")
+                    on = got["channels"][0]["now"]
+                    if on and on["stop"] - got["at"] > 25:
+                        return on
+                    time.sleep(1)
+                return {}
+
+            # A programme of the channel whose programmes last eight seconds: one that starts in a few seconds.
+            soon = live("GET", f"/channels/{short}/guide?from={int(time.time())}&to={int(time.time()) + 40}")
+            coming = [p for p in soon["programmes"] if p["start"] >= soon["at"] + 4][0]
+            asked = live("POST", "/recordings", {"channel": short, "start": coming["start"]}, headers=admin)
+            twice = live("POST", "/recordings", {"channel": short, "start": coming["start"]}, headers=admin)
+            marked = [p["recording"] for p in live("GET", f"/channels/{short}/guide?from={coming['start']}&to={coming['stop']}")["programmes"] if p["start"] == coming["start"]]
+            library = {l["id"]: l for l in call("GET", "/libraries", headers=admin)["libraries"]}.get(live("GET").get("recordings_library"), {})
+            check("one press records a programme that is still to come: it waits, named and timed, in a library made for recordings",
+                  asked.get("state") == "scheduled" and (asked.get("title"), asked.get("start"), asked.get("stop")) == (coming["title"], coming["start"], coming["stop"])
+                  and twice.get("id") == asked.get("id") and marked == [{"id": asked.get("id"), "state": "scheduled"}]
+                  and (library.get("name"), library.get("kind"), [os.path.realpath(p) for p in library.get("paths", [])]) == ("Recorded", "homevideos", [kept_in]),
+                  str(asked)[:300] + str(marked) + str(library)[:200])
+            states = [asked.get("state")]
+
+            def follow(ident, until, seconds):
+                """Watches a recording until it reaches a state (and, once recorded, is in the library), noting the states it passes."""
+                def look():
+                    rec = recordings().get(ident)
+                    if rec is None:
+                        return {"state": "gone"}
+                    if rec["state"] not in states:
+                        states.append(rec["state"])
+                    return rec if rec["state"] in until and (rec["state"] != "recorded" or rec["item"]) else None
+                return wait_for(look, seconds, 0.3) or {}
+
+            done = follow(asked.get("id"), ("recorded", "failed"), 60)
+            path = os.path.join(data2, "recordings", "Short Films")
+            files = os.listdir(path) if os.path.isdir(path) else []
+            made = os.path.join(path, files[0]) if files else ""
+            inside = [x.get("codec_name") for x in streams_in(made)] if made else []
+            named = ffprobe("-show_entries", "format_tags=title", "-of", "csv=p=0", made).strip() if made else ""
+            check("…and is recorded when it comes on: as the channel sent it, in one file named after it",
+                  states[:2] == ["scheduled", "recording"] and done.get("state") == "recorded" and 5 <= (done.get("duration") or 0) <= 14 and done.get("note") is None
+                  and len(files) == 1 and files[0].startswith("Short film ") and files[0].endswith(".mkv") and inside == ["h264", "aac"] and named == coming["title"],
+                  str(states) + str(done)[:300] + str(files) + str(inside) + named)
+            item = call("GET", f"/items/{done.get('item')}", headers=home) if done.get("item") else {}
+            plays = call("POST", f"/files/{item['files'][0]['id']}/playback", {"caps": WEB}, headers=home) if item.get("files") else {}
+            check("the recording is a title of its library, named as the programme was, and plays like any other",
+                  (item.get("title"), item.get("studio"), item.get("overview"), item.get("kind")) == (coming["title"], "Short Films", "8 seconds, and over.", "video")
+                  and plays.get("method") in ("direct", "hls"), str({k: item.get(k) for k in ("title", "studio", "overview", "kind")}) + str(plays)[:120])
+            showing = on_air(first)
+            on_now = live("POST", "/recordings", {"channel": first}, headers=admin)
+            follow(on_now.get("id"), ("recording",), 10)
+            time.sleep(5)
+            live("POST", f"/recordings/{on_now.get('id')}/stop", headers=admin)
+            cut = follow(on_now.get("id"), ("recorded", "failed"), 30)
+            check("what is on now is recorded from this moment, and stopping it keeps what there is",
+                  on_now.get("title") == showing.get("title") and cut.get("state") == "recorded" and (cut.get("duration") or 0) >= 2
+                  and "stopped before" in (cut.get("note") or ""), str(on_now)[:200] + str(cut)[:300])
+            on_air(far_away)
+            later = live("GET", f"/channels?ids={far_away}")["channels"][0]["next"]
+            waiting = live("POST", "/recordings", {"channel": far_away, "start": later["start"]}, headers=admin)
+            taken_back = live("DELETE", f"/recordings/{waiting.get('id')}", headers=admin)
+            past = live("POST", "/recordings", {"channel": first, "start": progs[0]["start"] if progs else 0}, headers=admin)
+            unsaid = live("POST", "/recordings", {"channel": flaky}, headers=admin)
+            check("a recording that waits can be taken back; what is over cannot be recorded, nor a channel without a guide unless for so many minutes",
+                  waiting.get("state") == "scheduled" and taken_back.get("ok") is True and waiting.get("id") not in recordings()
+                  and past.get("http_error") == 400 and unsaid.get("http_error") == 400, str([waiting.get("state"), taken_back, past, unsaid])[:400])
+            fetched = tv_stats()["channels"].get("106", {}).get("opened", 0)
+            minute = live("POST", "/recordings", {"channel": flaky, "minutes": 1}, headers=admin)
+            follow(minute.get("id"), ("recording",), 10)
+            # The provider hangs up after four seconds; the recorder comes back for more.
+            twice = wait_for(lambda: tv_stats()["channels"]["106"]["opened"] - fetched >= 2, 20)
+            time.sleep(3)
+            live("POST", f"/recordings/{minute.get('id')}/stop", headers=admin)
+            patched = follow(minute.get("id"), ("recorded", "failed"), 30)
+            check("a channel that hangs up while it is recorded is fetched again, and the recording goes on past it",
+                  minute.get("title") == "Flaky" and bool(twice) and patched.get("state") == "recorded" and (patched.get("duration") or 0) >= 5,
+                  str(patched)[:300])
+
+            # The server stopped in the middle of a recording: the channel is let go with it, and taken up again when it
+            # is back, in a piece of its own; the pieces make one file.
+            longer = live("POST", "/recordings", {"channel": first, "minutes": 3}, headers=admin)
+            follow(longer.get("id"), ("recording",), 10)
+            work = os.path.join(data2, "recordings", ".recording", str(longer.get("id")))
+            time.sleep(4)
+            server.terminate()
+            server.wait(timeout=20)
+            left = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
+            server = subprocess.Popen([binary, "--data", data2, "--bind", f"0.0.0.0:{port}", "--yt-dlp", fake, "--trusted-proxies", "127.0.0.1"],
+                                      stdout=log, stderr=subprocess.STDOUT, env=env2)
+            wait_for(lambda: call("GET", "/ping", headers=home).get("product") == "kinoteka", 15, 0.1)
+            resumed = wait_for(lambda: len([f for f in os.listdir(work) if f.startswith("part-")]) >= 2, 15)
+            time.sleep(4)
+            live("POST", f"/recordings/{longer.get('id')}/stop", headers=admin)
+            whole = follow(longer.get("id"), ("recorded", "failed"), 30)
+            check("a recording outlasts the server stopping: its channel goes with the server, is taken up again when it is back, and the two pieces are one file",
+                  left == [] and bool(resumed) and whole.get("state") == "recorded" and (whole.get("duration") or 0) >= 6
+                  and "a gap" in (whole.get("note") or "") and not os.path.exists(work), str(left) + str(whole)[:300])
+            lost = live("POST", "/recordings", {"channel": gone, "minutes": 1}, headers=admin)
+            why = wait_for(lambda: (recordings().get(lost.get("id")) or {}).get("note"), 15)
+            live("DELETE", f"/recordings/{lost.get('id')}", headers=admin)
+            check("a recording of a channel that is not there says so while it keeps trying, and can be thrown away",
+                  "no such channel" in (why or "") and bool(wait_for(lambda: lost.get("id") not in recordings(), 10)), str(why))
+            live("DELETE", f"/recordings/{done.get('id')}", headers=admin)
+            check("deleting a recording deletes its file", not os.path.exists(made) and done.get("id") not in recordings(), made)
+
+            # The playlist moves on: read again, a channel it no longer has goes, and the rest keep what they had.
+            call("PUT", "/access", {"home": "open", "outside": "off"}, headers=admin)
+            live("PUT", f"/sources/{added.get('id')}", {"url": f"{tv}/{tv_key}/playlist.m3u8?without=108"})
+            fewer = wait_for(lambda: (lambda x: x if x["channels"] == 7 and not x["reading"] else None)(live("GET", "/sources")["sources"][0]), 15) or {}
+            kept = {c["name"]: c["id"] for c in live("GET", "/channels?limit=50")["channels"]}
+            check("a playlist read again loses the channel it no longer has, and the others stay the channels they were",
+                  fewer.get("channels") == 7 and "Кино ТВ" not in kept and kept.get("First HD") == first and kept.get("Radio Wave") == radio, str(fewer)[:200] + str(kept))
+            hidden = live("POST", "/channels/hide", {"hidden": True, "group": "Radio"})
+            only = [c["name"] for c in live("GET", "/channels?hidden=only")["channels"]]
+            check("a group that is switched off leaves the lists, and is listed among what is hidden",
+                  hidden.get("channels") == 1 and live("GET").get("channels") == 6 and only == ["Radio Wave"], str(hidden) + str(only))
+            file_given = live("POST", "/sources", {"name": "From a file", "text": f"#EXTM3U\n#EXTINF:-1,Inside\n{tv}/iptv/{tv_key}/101/mpegts\n#EXTINF:-1,Not a link\nrtp://239.0.0.1:1234\n"})
+            inside = [c for c in live("GET", "/channels?limit=50")["channels"] if c["name"] == "Inside"]
+            sent_in = tune(inside[0]["id"]) if inside else {}
+            check("a playlist given as a file is taken too; not having been read from the home network, it may not send the server to addresses inside it",
+                  (file_given.get("channels"), file_given.get("refused"), file_given.get("name")) == (1, 1, "From a file") and sent_in.get("http_error") == 403
+                  and "home network" in sent_in.get("body", ""), str(file_given)[:200] + str(sent_in)[:200])
+            live("DELETE", f"/sources/{file_given.get('id')}")
+            heard = set(open(tv_events).read().split()) if os.path.exists(tv_events) else set()
+            check("plugins hear of what television does",
+                  {"live.source_added", "live.started", "live.stopped", "recording.scheduled", "recording.started", "recording.finished"} <= heard, str(sorted(heard)))
+            log.flush()
+            written = open(log.name, errors="replace").read()
+            check("the subscription's key is in nothing a client was told, and in nothing the server logged",
+                  len(told) > 60 and not any(tv_key in text for text in told) and tv_key not in written and tv_port and f":{tv_port}/iptv" not in written,
+                  str([text[:200] for text in told if tv_key in text][:2]))
+            live("DELETE", f"/sources/{added.get('id')}")
+            gone_now = live("GET")
+            check("removing the playlist removes its channels; what was recorded stays",
+                  gone_now.get("channels") == 0 and gone_now.get("sources") == 0 and cut.get("id") in recordings() and tv_stats()["channels"]["101"]["open"] == 0, str(gone_now)[:200])
+        finally:
+            provider.terminate()
 
         print("Setup: the data folder, the built-in key, the console wizard (third server)")
         server.terminate()

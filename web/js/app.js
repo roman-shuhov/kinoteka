@@ -15,6 +15,7 @@ import { t, followSetting } from './i18n.js';
 import { searchAssist } from './searchbox.js';
 import { prefs, startPage } from './browse.js';
 import { calendarView } from './calendar.js';
+import { live, loadLive, liveView, channelView, recordedView, recordedName } from './live.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -97,9 +98,13 @@ function paintTabs(current) {
   const tab = (key, label, href) => h('a', { class: 'tab', href, 'aria-current': state.tab === key ? 'page' : null }, label);
   // The start page is every film (or every show): the one library of films it shows has no tab besides.
   const start = startPage(state.libraries);
+  // What was recorded from television is a library like the others, and stands beside the channels it came from.
+  const recorded = state.libraries.find((l) => l.id === live.recordings_library);
   tabs.replaceChildren(...[
     tab('home', start.label, '#/'),
-    ...state.libraries.filter((l) => l !== start.only).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
+    ...state.libraries.filter((l) => l !== start.only && l !== recorded).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
+    live.channels ? tab('live', t('Live TV'), '#/live') : null,
+    recorded ? tab(`library/${recorded.id}`, recordedName(recorded), `#/library/${recorded.id}`) : null,
     tab('collections', t('Collections'), '#/collections'),
     // Every film of a year, a month or a week, the library's and the rest: only where there are films.
     start.kind === 'movie' ? tab('calendar', t('Release calendar'), '#/calendar') : null,
@@ -109,7 +114,9 @@ function paintTabs(current) {
 }
 
 async function loadLibraries() {
-  state.libraries = (await api.get('/libraries')).libraries;
+  // With the libraries, whether there is any television: its channels and its recordings have tabs of their own.
+  const [libs] = await Promise.all([api.get('/libraries'), loadLive()]);
+  state.libraries = libs.libraries;
   state.librariesAt = Date.now();
   paintTabs();
 }
@@ -160,9 +167,11 @@ async function render({ keepScroll = false, restore = false } = {}) {
         break;
       }
       tab = `library/${parts[1]}`;
-      view = views.libraryView(ctx, parts[1]);
+      // The library of recordings shows what is still to be recorded too.
+      view = live.recordings_library !== null && String(live.recordings_library) === parts[1] ? recordedView(ctx, parts[1]) : views.libraryView(ctx, parts[1]);
       break;
     }
+    case 'live': tab = 'live'; view = parts[1] === 'channel' && parts[2] ? channelView(ctx, parts[2]) : liveView(ctx); break;
     case 'item': tab = state.tab; view = views.itemView(ctx, parts[1]); break;
     case 'person': tab = state.tab; view = views.personView(ctx, parts[1]); break;
     case 'collections': tab = 'collections'; view = views.collectionsView(ctx); break;
