@@ -47,8 +47,17 @@ def fetch(url, timeout=60):
 
 
 def ask(**params):
+    """Commons' API. An answer that is an error (too many questions from this address, a busy search) is no answer:
+    waited for and asked again, then raised, so that a film is never taken for missing because Commons was busy."""
     params.update(format="json", formatversion="2")
-    return json.loads(fetch(API + "?" + urllib.parse.urlencode(params)))
+    for attempt in range(6):
+        got = json.loads(fetch(API + "?" + urllib.parse.urlencode(params)))
+        err = got.get("error")
+        if not err:
+            return got
+        if attempt == 5:
+            raise RuntimeError(f"Commons answered {err.get('code')}: {str(err.get('info', ''))[:160]}")
+        time.sleep(15 * (attempt + 1))
 
 
 def files(titles):
@@ -222,9 +231,16 @@ def main():
             if not f:
                 seen = "; ".join(f'{o["title"][5:]} ({round((o.get("duration") or 0) / 60, 1)} min)' for o in others[:8]) or "nothing"
                 say("warning", f"{name}: no file on Commons fits ({entry.get('commons') or entry['search']}); the search found: {seen}")
+                old = meta(name) if s3 is not None else None
+                if old and fits(entry, old.get("source", "")):
+                    # Made before from a file that is this film: Commons not naming it this time (a search that came
+                    # back empty, a file renamed) takes nothing off the host.
+                    say("notice", f"{name}: kept as it was, from {old.get('source')}")
+                    skipped += 1
+                    continue
                 failed += 1
-                # What was kept under this name before is not this film any more (or never was): it goes.
-                if s3 is not None and (old := meta(name)):
+                # What was kept under this name before is not this film (it was made from another file): it goes.
+                if old:
                     s3.delete_object(Bucket=bucket, Key=f"meta/{name}.json")
                     s3.delete_object(Bucket=bucket, Key=old.get("path") or f"v{PROFILE}/{name}")
                     say("notice", f"{name}: what was kept under this name is taken off the host")

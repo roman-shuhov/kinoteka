@@ -105,11 +105,11 @@ MEDIA = [
          credit="F. W. Murnau, 1927. Public domain.", license="Public domain"),
     dict(key="films/movie-camera.mp4", commons="File:Man with a Movie Camera (1929) by Dziga Vertov.webm", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24,
          credit="Dziga Vertov, 1929. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-1.mp4", commons="File:Fantômas - À l'ombre de la guillotine (1913).webm", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24,
+    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
     dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", title=["Juve contre Fantômas", "Juve Against Fantômas"], minutes=61, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-3.mp4", commons="File:Le Mort qui tue (1913).webm", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24,
+    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
 ] + [
     dict(key=f"shows/les-vampires-{n}.mp4", **({"commons": VAMPIRES_FILES[n]} if n in VAMPIRES_FILES else {"search": f"Les Vampires {title}"}),
