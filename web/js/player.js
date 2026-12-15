@@ -5,7 +5,14 @@ import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { refreshTelevisions, findTelevisions } from './castbar.js';
-import { t, tServer } from './i18n.js';
+import { t, tn, tServer } from './i18n.js';
+import { picture, gone, whole, upTo, wait, distance, SLOW_MS } from './flow.js';
+
+/** Whether the numbers are shown in the corner while watching: kept by this browser, off until asked for. */
+const STATS = 'player.stats';
+function statsWanted() {
+  try { return localStorage.getItem(STATS) === '1'; } catch { return false; }
+}
 
 let caps = null;
 
@@ -61,7 +68,10 @@ export async function playItem(item, opts = {}) {
 
   const video = h('video', { playsinline: true, preload: 'auto' });
   const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null,
-    tv: null, tvTimer: 0, tvTick: 0, airplayOn: false, loadAt: 0 };
+    tv: null, tvTimer: 0, tvTick: 0, airplayOn: false, loadAt: 0,
+    // How it travels: the quality asked of a television, the server's count of what this device fetched, how far
+    // away the server is, and whether to show any of it in the corner.
+    tvQuality: 'auto', flow: null, away: distance(), stats: statsWanted(), statsTimer: 0 };
   // A television. The server plays on a Chromecast, or a television with Google Cast, by itself, and this
   // page is then only its remote: any browser will do, and the film plays on when this device sleeps.
   // Safari, and every browser on an iPhone or iPad, can also hand what plays here to an AirPlay device,
@@ -86,6 +96,9 @@ export async function playItem(item, opts = {}) {
   const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Play on a television'), title: t('Play on a television'), onclick: () => toggleTvMenu() }, icon('tv'));
   const onTvText = h('span', {});
   const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), onTvText);
+  // A few numbers in a corner of the picture, for whoever asked for them. It takes no presses and sits clear of
+  // the middle and of the subtitles: the picture stays the picture.
+  const statsBox = h('div', { class: 'p-stats', hidden: true });
   const root = h('div', { class: 'player' },
     video,
     h('div', { class: 'chrome' },
@@ -106,12 +119,14 @@ export async function playItem(item, opts = {}) {
           nextBtn,
           tvBtn,
           optionsBtn,
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Full screen'), onclick: () => fullscreen() }, icon('full'))))));
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Full screen'), onclick: () => fullscreen() }, icon('full'))))),
+    statsBox);
   // ── television ──
   function closeMenu() {
     if (st.menu) { st.menu.remove(); st.menu = null; }
     optionsBtn.setAttribute('aria-expanded', 'false');
     tvBtn.setAttribute('aria-expanded', 'false');
+    paintStats();
   }
   function paintOnTv() {
     const where = st.tv ? st.tv.name : st.airplayOn ? t('AirPlay') : '';
@@ -134,6 +149,7 @@ export async function playItem(item, opts = {}) {
     st.menu = menu;
     tvBtn.setAttribute('aria-expanded', 'true');
     root.querySelector('.chrome').append(menu);
+    paintStats();
     const list = await findTelevisions();
     if (st.menu !== menu) return;
     const entry = (label, small, checked, fn) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked),
@@ -162,7 +178,7 @@ export async function playItem(item, opts = {}) {
     if (first) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t`Connecting to ${tv.name}` }));
     let status;
     try {
-      status = await api.post('/cast/play', { tv: tv.id, file: file.id, start: Math.max(0, at || 0), audio: st.audio, subtitle: st.sub });
+      status = await api.post('/cast/play', { tv: tv.id, file: file.id, start: Math.max(0, at || 0), audio: st.audio, subtitle: st.sub, quality: st.tvQuality });
     } catch (e) {
       if (first && mid.querySelector('.spinner')) mid.replaceChildren();
       toast(e.message, 'error');
@@ -176,17 +192,28 @@ export async function playItem(item, opts = {}) {
       dropSource();
     }
     const now = status.playing;
-    st.tv = { id: tv.id, name: tv.name, state: now.state, position: now.position, duration: now.duration, at: performance.now() };
+    st.tv = { id: tv.id, name: tv.name, state: now.state, position: now.position, duration: now.duration, at: performance.now(), ...travels(now) };
     if (now.duration) st.duration = now.duration;
+    if (now.audio !== undefined && now.audio !== null) st.audio = now.audio;
     paintOnTv();
+    paintStats();
+    // Nothing is watched on this screen meanwhile, so how the film travels is said right here.
     mid.replaceChildren(h('div', { class: 'tv-card' }, icon('tv'), h('b', { class: 'tv-state' }), h('span', { class: 'tv-what' }, title.textContent),
-      h('button', { class: 'btn', type: 'button', onclick: () => backHere() }, t('Play here instead'))));
+      h('small', { class: 'tv-flow' }), h('small', { class: 'tv-gone' }), h('small', { class: 'tv-times' }), h('small', { class: 'tv-slow', hidden: true }),
+      h('div', { class: 'tv-acts' },
+        h('button', { class: 'btn tv-quality', type: 'button', 'aria-haspopup': 'true', onclick: () => toggleMenu(true) }),
+        h('button', { class: 'btn', type: 'button', onclick: () => backHere() }, t('Play here instead')))));
     paintTvState();
     clearTimeout(st.tvTimer);
     clearInterval(st.tvTick);
     st.tvTimer = setTimeout(pollTv, 800);
     st.tvTick = setInterval(paint, 500);
     return true;
+  }
+  /** What a television's status says of how the film travels to it; nothing of it from a server that does not say. */
+  function travels(now) {
+    return { quality: now.quality || 'auto', qualities: now.qualities || [], rates: now.quality_kbps || [], transcode: now.transcode || null,
+      source: now.source || null, flow: now.flow || null, converted: !!now.converted };
   }
   function paintTvState() {
     const now = st.tv;
@@ -196,18 +223,43 @@ export async function playItem(item, opts = {}) {
     playBtn.setAttribute('aria-label', going ? t('Pause') : t('Play'));
     const line = mid.querySelector('.tv-state');
     if (line) line.textContent = { starting: t`Starting on ${now.name}…`, buffering: t`Loading on ${now.name}…`, paused: t`Paused on ${now.name}` }[now.state] || t`Playing on ${now.name}`;
+    const put = (name, words) => {
+      const el = mid.querySelector(name);
+      if (!el) return;
+      el.textContent = words.filter(Boolean).join(' · ');
+      el.hidden = !el.textContent;
+    };
+    const flow = now.flow;
+    // The picture that goes out with what the whole film comes to in it; then what has gone, and how fast it goes.
+    put('.tv-flow', [picture(now), whole(flow)]);
+    put('.tv-gone', [flow ? gone(flow) : '']);
+    // How far away the television is from the server, and the server from this device; and, for a conversion,
+    // how much of it is ready beyond what the television has fetched.
+    put('.tv-times', [flow && flow.tv_ms ? t`Television ${wait(flow.tv_ms)}` : '', st.away.ms !== null ? t`Server ${wait(st.away.ms)}` : '',
+      flow && flow.ahead !== undefined ? t`${Math.round(flow.ahead)} s converted ahead` : '']);
+    const converting = now.converted && !(now.transcode && now.transcode.copy);   // not a picture passed on untouched
+    put('.tv-slow', [flow && converting && flow.wait_ms >= SLOW_MS ? t('The server converts more slowly than the film plays: a lower quality will keep up.') : '']);
+    // The quality asked for, one press from changing it. A server that offers none has no button for it.
+    const quality = mid.querySelector('.tv-quality');
+    if (quality) {
+      quality.textContent = t`Quality: ${now.quality === 'auto' ? t('Automatic') : `${now.quality}p`}`;
+      quality.hidden = !now.qualities.length;
+    }
     paint();
   }
   async function pollTv() {
     const me = st.tv;
     if (!me || st.closed) return;
+    const asked = performance.now();
     const list = await televisions();
     if (st.tv !== me || st.closed) return;
     if (!list) { st.tvTimer = setTimeout(pollTv, 2000); return; }
+    // The answer's own time, there and back, is how far away the server is.
+    st.away.add(performance.now() - asked);
     const tv = list.tvs.find((one) => one.id === me.id);
     const p = tv && tv.playing;
     if (!p || p.file !== file.id) { leaveTv(t`${me.name} is playing something else now.`); return; }
-    Object.assign(me, { state: p.state, position: p.position, duration: p.duration, at: performance.now() });
+    Object.assign(me, { state: p.state, position: p.position, duration: p.duration, at: performance.now(), ...travels(p) });
     if (p.duration) st.duration = p.duration;
     if (p.state === 'ended') { tvEnded(); return; }
     if (p.state === 'stopped' || p.state === 'failed') {
@@ -276,6 +328,7 @@ export async function playItem(item, opts = {}) {
   function dropSource() {
     if (st.hls) { st.hls.destroy(); st.hls = null; }
     if (st.info && st.info.session) api.del(`/hls/${st.info.session}`).catch(() => {});
+    st.flow = null;
     video.removeAttribute('src');
     video.querySelectorAll('track').forEach((track) => track.remove());
     video.load();
@@ -350,8 +403,57 @@ export async function playItem(item, opts = {}) {
       video.append(track);
     }
     applySubtitle();
+    pollStats();
     if (paused) showBigPlay();
     else video.play().catch(() => showBigPlay());
+  }
+
+  // ── how it travels ──
+  /** The seconds of film this device holds beyond where it plays; null before it holds any. */
+  function buffered() {
+    const p = video.currentTime;
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= p + 0.5 && video.buffered.end(i) >= p) return video.buffered.end(i) - p;
+    }
+    return video.buffered.length ? 0 : null;
+  }
+  function paintStats() {
+    // On a television the card in the middle says it; under an open menu the corner is the menu's.
+    const show = st.stats && !st.tv && !st.menu && !!st.info && !st.closed;
+    statsBox.hidden = !show;
+    if (!show) return;
+    const info = st.info;
+    const lines = [[picture(info), whole(st.flow)].filter(Boolean).join(' · '), st.flow ? gone(st.flow) : ''];
+    const held = st.airplayOn ? null : buffered();
+    lines.push([st.away.ms !== null ? t`Server ${wait(st.away.ms)}` : '', held !== null ? t`${Math.round(held)} s buffered` : ''].filter(Boolean).join(' · '));
+    const dropped = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().droppedVideoFrames : 0;
+    if (dropped > 0) lines.push(tn(dropped, '{0} frame dropped', '{0} frames dropped'));
+    const converting = info.method === 'hls' && !(info.transcode && info.transcode.copy);   // not a picture passed on untouched
+    if (st.flow && converting && st.flow.wait_ms >= SLOW_MS) lines.push(t('The server converts more slowly than the film plays.'));
+    statsBox.replaceChildren(...lines.filter(Boolean).map((line) => h('span', {}, line)));
+  }
+  /** Asks the server what it has sent of this film, every two seconds while the numbers are shown. */
+  async function pollStats() {
+    clearTimeout(st.statsTimer);
+    if (st.closed || !st.stats) { paintStats(); return; }
+    const play = st.info && st.info.play;
+    if (play && !st.tv && !document.hidden) {
+      const asked = performance.now();
+      try {
+        const told = await api.get(`/plays/${play}`);
+        st.away.add(performance.now() - asked);
+        if (st.info && st.info.play === play) st.flow = told.flow;
+      } catch { /* a server that does not count, or a film it counts no longer: what this browser knows is shown */ }
+      if (st.closed) return;
+    }
+    paintStats();
+    clearTimeout(st.statsTimer);
+    st.statsTimer = setTimeout(pollStats, 2000);
+  }
+  function toggleStats() {
+    st.stats = !st.stats;
+    try { localStorage.setItem(STATS, st.stats ? '1' : '0'); } catch { /* storage unavailable: it lasts as long as this page */ }
+    pollStats();
   }
 
   function applySubtitle() {
@@ -435,11 +537,14 @@ export async function playItem(item, opts = {}) {
   function toggleMenu(force) {
     const open = force !== undefined ? force : !(st.menu && st.menu.dataset.kind === 'options');
     closeMenu();
-    optionsBtn.setAttribute('aria-expanded', String(open && !!st.info));
-    if (!open || !st.info) return;
-    const info = st.info;
-    const item = (label, checked, fn, disabled) =>
-      h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked), disabled, onclick: () => { toggleMenu(false); fn(); optionsBtn.focus(); } }, label);
+    // A film sent to a television straight from its page was never asked for here: the file's own lists say
+    // what sound and subtitles it has.
+    const info = st.info || (st.tv ? { audio: file.audio || [], subtitles: file.subtitles || [], qualities: [] } : null);
+    optionsBtn.setAttribute('aria-expanded', String(open && !!info));
+    if (!open || !info) return;
+    const item = (label, checked, fn, disabled, small) =>
+      h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(checked), disabled, onclick: () => { toggleMenu(false); fn(); optionsBtn.focus(); } },
+        h('span', { class: 'grow' }, label), small ? h('small', { class: 'roomy' }, small) : null);
     const sections = [];
     if (info.audio.length > 1) {
       sections.push(h('h3', {}, t('Audio')), info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); })));
@@ -448,13 +553,31 @@ export async function playItem(item, opts = {}) {
     const subtitle = (id) => { st.sub = id; if (st.tv) castTo(st.tv, tvPosition()); else applySubtitle(); };
     sections.push(h('h3', {}, t('Subtitles')), item(t('Off'), st.sub === null, () => subtitle(null)),
       info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported)));
-    if (info.qualities.length && !st.tv) {
+    // Each quality with what it sends in a second, and the most the whole film comes to in it: what to weigh
+    // against a narrow line, or a metered one.
+    const about = (rates, i) => (rates && rates[i] ? [fmt.rate(rates[i]), upTo(rates[i], st.duration)].filter(Boolean).join(' · ') : '');
+    if (st.tv) {
+      // A television is handed the film again in the quality chosen, from where it is.
+      const tv = st.tv;
+      const now = !tv.transcode ? t('original file') : tv.transcode.copy ? t('original picture, repackaged') : t`converting to ${tv.transcode.height}p`;
+      const choose = (q) => { st.tvQuality = q; castTo(tv, tvPosition()); };
+      if (tv.qualities.length) {
+        sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), tv.quality === 'auto', () => choose('auto')),
+          tv.qualities.map((q, i) => item(`${q}p`, tv.quality === String(q), () => choose(String(q)), false, about(tv.rates, i))));
+      }
+    } else if (info.qualities.length) {
       const now = info.method !== 'hls' ? t('original file') : info.transcode.copy ? t('original picture, repackaged') : t`converting to ${info.transcode.height}p`;
       sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
-        info.qualities.map((q) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); })));
+        info.qualities.map((q, i) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); }, false, about(info.quality_kbps, i))));
+    }
+    if (!st.tv) {
+      sections.push(h('h3', {}, t('How it travels')),
+        h('button', { type: 'button', role: 'menuitemcheckbox', 'aria-checked': String(st.stats), onclick: () => { toggleMenu(false); toggleStats(); optionsBtn.focus(); } },
+          h('span', { class: 'grow' }, t('Show the numbers in the corner'))));
     }
     st.menu = h('div', { class: 'menu', role: 'menu', 'data-kind': 'options' }, sections);
     root.querySelector('.chrome').append(st.menu);
+    paintStats();
     const checked = st.menu.querySelector('[aria-checked="true"]') || st.menu.querySelector('button');
     if (checked) checked.focus();
   }
@@ -505,6 +628,7 @@ export async function playItem(item, opts = {}) {
       case 'MediaRewind': skip(-30); break;
       case 'f': fullscreen(); break;
       case 'm': video.muted = !video.muted; break;
+      case 'i': if (st.tv) handled = false; else toggleStats(); break;
       case 'Escape': case 'Backspace': case 'BrowserBack': case 'GoBack':
         if (st.menu) { toggleMenu(false); optionsBtn.focus(); } else if (document.fullscreenElement && e.key === 'Escape') handled = false; else close();
         break;
@@ -553,6 +677,7 @@ export async function playItem(item, opts = {}) {
     if (!video.paused && Date.now() - st.lastReport > 10000) report('progress');
   });
   video.addEventListener('progress', paint);
+  document.addEventListener('visibilitychange', onShown);
   video.addEventListener('durationchange', () => {
     if (!st.duration && isFinite(video.duration)) st.duration = video.duration;
     paint();
@@ -597,8 +722,10 @@ export async function playItem(item, opts = {}) {
     st.closed = true;
     clearTimeout(idleTimer);
     clearTimeout(st.tvTimer);
+    clearTimeout(st.statsTimer);
     clearInterval(st.tvTick);
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('visibilitychange', onShown);
     removeEventListener('pagehide', onPageHide);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     dropSource();
@@ -609,6 +736,8 @@ export async function playItem(item, opts = {}) {
     if (opts.onClose) opts.onClose();
   }
   const onPageHide = () => report('stop');
+  // Back in view: the numbers are asked for again at once, not at the next turn of their clock.
+  function onShown() { if (!document.hidden && st.stats && !st.closed) pollStats(); }
   const close = openOverlay(root, shutdown);
   current = { close };
   document.addEventListener('keydown', onKey, true);

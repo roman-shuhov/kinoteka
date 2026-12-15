@@ -76,7 +76,7 @@ An app pairs once, on the home network, and from then on carries a token of its 
 | `GET /devices` | For admins: every paired app with `user` (the account it was paired under, or `null`), `outside`, `last_seen`, `address`, `outside_seen`, `played`, and its `recent` log; and `outside` with what the router said |
 | `PUT /devices/{id}` `{name, outside}` | Renames an app, or allows it (`outside: true`) to connect from outside |
 | `DELETE /devices/{id}` | Unpairs it; its token stops working at once |
-| `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play` or `television`), `item`, `file`, `title`, `address`, `outside` |
+| `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play`, `television`, or `kept` for a film taken along to watch later), `item`, `file`, `title`, `address`, `outside` |
 
 The first phone or tablet paired is allowed out by itself; a television, and every other app, waits for the owner. `outside`, as an app receives it:
 
@@ -183,23 +183,29 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 2. The answer says which way to go:
 
    ```json
-   {"method": "direct", "url": "/api/v1/files/12/stream", "duration": 8160.0, "audio": […], "subtitles": […], "chapters": […],
-    "qualities": [1080, 720, 480, 360], "reasons": []}
+   {"method": "direct", "url": "/api/v1/files/12/stream?play=9c41…", "play": "9c41…", "variant": "original", "duration": 8160.0,
+    "audio": […], "subtitles": […], "chapters": […],
+    "qualities": [1080, 720, 480, 360], "quality_kbps": [8383, 4303, 2059, 1141],
+    "source": {"width": 1920, "height": 1080, "codec": "h264", "hdr": false, "kbps": 9400, "bytes": 9588000000}, "reasons": []}
    ```
 
    or
 
    ```json
-   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…",
-    "transcode": {"width": 1920, "height": 1080, "video_kbps": 9000, "hardware": false, "tonemap": false, "segment_seconds": 10.427,
+   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…", "play": "3f9c…", "variant": "5b0e61c2a94d7f33",
+    "transcode": {"width": 1920, "height": 1080, "video_kbps": 9000, "hardware": false, "tonemap": false, "segment_seconds": 10.427, "segments": 1093,
                   "copy": true, "audio_copy": false},
     "reasons": ["container mkv is not supported by this device", "audio codec dts is not supported by this device"], …}
    ```
 
+   `qualities` are the heights `quality` may ask for, and `quality_kbps` what a conversion to each sends in a second at most, in the same order: picture and sound as they travel, with what packing them into a transport stream adds. It is what a player on a narrow line weighs them against. A quality comes to at most that rate for the film's length (`quality_kbps × 125 × duration` bytes), which a player can say before anything is asked for. `source` is the film's own picture, with the whole file's bit rate and its size in `bytes`. A quality above what the device says it shows (`max_height`) is the most it shows. Each file in an item's detail carries the same `qualities` and `quality_kbps`, so a page can offer them before anything is asked for.
+
+   `variant` is a word for the picture that goes out: `original` for the file as it is, and for a conversion sixteen hex digits that are the same whenever the same file is converted to the same picture and sound (whoever asks, from wherever in the film, on whichever encoder). The conversion's playlist lists `transcode.segments` pieces, `seg-0.ts` onwards, each `segment_seconds` long but the last; a piece of one conversion is as good as that piece of another under the same `variant`. An app that keeps pieces of a film may therefore answer a player, or a television it drives, with the ones it has. A picture that is passed on untouched (`transcode.copy`, below) has a word of its own, which is never a conversion's: its pieces are as long as the film's keyframes make them.
+
    - **direct**: `GET` the URL with range requests.
    - **hls**: hand the URL to the platform player (AVPlayer, ExoPlayer/Media3, hls.js). It is a normal VOD playlist of MPEG-TS segments with H.264 + AAC; seeking anywhere is fine. Changing audio track or quality means asking for a new playback and continuing at the same position.
 
-   `transcode.copy` says how the stream is made. `false`: everything is converted, in segments of one length (`segment_seconds`, about four seconds). `true`: nothing about the picture needed converting, so it is the film's own H.264, passed on bit for bit (`width`, `height` and `video_kbps` are then the film's own); the segments start at the film's keyframes and differ in length, `segment_seconds` being the longest. `audio_copy` says the same of the sound, which is otherwise stereo AAC. A device away from home gets a copied picture only when the film is no larger than a conversion may be (the whole file's bitrate against the converter's limit for a picture of that size, 8 Mbit/s at 1080p); a larger film is converted for it as before, and `reasons` says so. A player needs to know none of this to play the stream. One that finds it cannot play a copied picture after all asks again with `"force_transcode": true`, which always converts.
+   `transcode.copy` says how the stream is made. `false`: everything is converted, in segments of one length (`segment_seconds`, about four seconds). `true`: nothing about the picture needed converting, so it is the film's own H.264, passed on bit for bit (`width`, `height` and `video_kbps` are then the film's own); the segments start at the film's keyframes and differ in length, `segment_seconds` being the longest. `audio_copy` says the same of the sound, which is otherwise stereo AAC. A device away from home gets a copied picture only when the film is no larger than a conversion may be (the whole file's bitrate against the converter's limit for a picture of that size, 8 Mbit/s at 1080p); a larger film is converted for it as before, and `reasons` says so. A `quality` asked for by name, up to the film's own height, is always a conversion to that quality's rate (`quality_kbps`); `auto`, or more than the film has, leaves the picture as it is where it can be. A player needs to know none of this to play the stream. One that finds it cannot play a copied picture after all asks again with `"force_transcode": true`, which always converts.
 
 3. Subtitles are WebVTT: each entry in `subtitles` has a `url` (`supported: false` marks image-based tracks that cannot be converted).
 
@@ -212,9 +218,37 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 
    `event` is `start`, `progress` (every ~10 s), `pause`, `resume`, `stop` or `ended`. An item becomes "played" near its end.
 
+   What was watched where the server could not be reached is told afterwards with `"at"`, when it happened (seconds since 1970; a time ahead of the server's counts as now). The title's place is then set only if nothing newer is known: watched or marked since, the answer is `{"ok": true, "played": false, "stale": true}` and nothing changes. Plugins are not told that a film starts or stops for something that happened more than two minutes ago.
+
 5. When an HLS session is over: `DELETE /api/v1/hls/{session}`. Forgotten sessions stop by themselves after two idle minutes.
 
+6. To show how the film travels, ask now and then (every two seconds is plenty) with the `play` id of the answer:
+
+   ```http
+   GET /api/v1/plays/3f9c…
+   {"file": 12, "item": 3, "method": "hls",
+    "flow": {"bytes": 431958272, "kbps": 6190, "requests": 108, "wait_ms": 3, "ahead": 92.1, "total": 5270000000, "estimate": true}}
+   ```
+
+   The server counts what it sends of the film as it leaves: `bytes` since this playback was asked for, `kbps` over the last ten seconds, the `requests` made for it (segments, or parts of the file) and `wait_ms`, how long the last of them took to begin. For a conversion, `ahead` is the seconds of it ready beyond what has been asked for: none left, with a long wait, means the server converts more slowly than the film plays. `total` is what the whole film comes to in this picture, from its first second to its last: the file's own size when it goes as it is, and for a conversion a reckoning (`estimate` is true), which starts at the most the quality's rate allows and is drawn toward what the segments made so far weigh, as an easy film weighs less. A file as it is is counted through the `?play=` in its address; the same address without it is served uncounted. How far away the server is, a player measures itself: the time this call took, there and back. `404` once the playback is let go (`DELETE /hls/{session}`), or six hours after anything last asked for it.
+
 `POST /items/{id}/played` and `DELETE /items/{id}/played` mark a title (or a whole show or season) watched or unwatched.
+
+### Keeping a film on the device
+
+A paired app that may watch away from home may take a film along, to watch where it cannot reach the server:
+
+```http
+POST /api/v1/files/12/keep
+{"caps": {…}, "audio": 1, "quality": "720", "start": 0}
+```
+
+It is answered as for playback (`method`, `url`, `variant`, `transcode`, `subtitles`…), with `total`, what the whole of it comes to in bytes, and `estimate`, whether that is a reckoning. Nothing is counted as watched; the owner sees in the device's log that the film was kept (`what` is `kept`). A film to keep is the file as it is or a conversion, never the film's own picture repackaged (`transcode.copy` is `false` here whatever the file): every piece but the last is `segment_seconds` long, which the rule for `start` below counts on.
+
+- **direct**: fetch the URL by ranges, in the app's own time.
+- **hls**: fetch `index.m3u8` beside the master playlist and then every piece it lists. The server converts as the pieces are asked for, so the first of them take as long as converting takes. The conversion is let go after a day in which nothing was asked of it: ask to keep the file again with `start` at the first piece still missing (`start = piece × segment_seconds`), and go on under the new `session` if its `variant` is the same; if it is not, the file or the server's ways have changed, and the pieces kept so far belong to another picture.
+
+`DELETE /api/v1/hls/{session}` when all of it is fetched. `403` for a browser, and for a device the owner has not let watch away from home: keeping a film is taking it out of the house.
 
 ### On a television
 
@@ -222,17 +256,28 @@ The server plays on Chromecasts and televisions with Google Cast by itself; an a
 
 | Call | What it does |
 |---|---|
-| `GET /cast` | The televisions: `id`, `name`, `model`, `address`, `by_hand`, and `playing` (`null`, or what it plays from here: `item`, `file`, `title`, `state`, `position`, `duration`, `error`, `converted`, `audio`, `subtitle`, `by`). `state` is `starting`, `buffering`, `playing`, `paused`, `ended`, `stopped` or `failed`; `error` says why it stopped when that did not come from here. `search_failed` says why the server cannot look for televisions, when it cannot. The first call starts the search: ask again a moment later |
-| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0"}` plays a file on a television from `start`. A television that plays something from here already is handed the new film. Answers `{"tv": "…", "playing": {…}}`: the television's id, and what it plays as in `GET /cast` |
+| `GET /cast` | The televisions: `id`, `name`, `model`, `address`, `by_hand`, and `playing` (`null`, or what it plays from here: `item`, `file`, `title`, `state`, `position`, `duration`, `error`, `converted`, `audio`, `subtitle`, `by`, and how the film travels, below). `state` is `starting`, `buffering`, `playing`, `paused`, `ended`, `stopped` or `failed`; `error` says why it stopped when that did not come from here. `search_failed` says why the server cannot look for televisions, when it cannot. The first call starts the search: ask again a moment later |
+| `POST /cast/play` | `{"tv": "…", "file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "quality": "720"}` plays a file on a television from `start`. `quality` is `auto` (as when left out) or a height: the film is converted down to it. A television that plays something from here already is handed the new film: the same film again from where it is, with another `quality`, `audio` or `subtitle`, is how those are changed. Answers `{"tv": "…", "playing": {…}}`: the television's id, and what it plays as in `GET /cast` |
 | `POST /cast/control` | `{"tv": "…", "action": "pause"}`: `play`, `pause`, `stop`, or `seek` with a `position` |
 | `POST /cast/tvs` | `{"address": "192.168.3.20", "name": "Bedroom"}` adds a television by its address (`:port` when it is not 8009), once it has answered as one |
 | `DELETE /cast/tvs/{id}` | Forgets a television added by hand |
 | `GET /cast/media/{key}/{file}` | What a television fetches: the playlist and segments of a conversion, or the file (`film`), and `poster.jpg`, `subtitles.vtt`. Needs no sign-in: the key is the television's, for one film, until it stops. Open to every origin, as Google's player on the television reads it from a page of its own. A key handed out by `POST /cast/away` opens nothing without the token of the app it was handed to |
-| `POST /cast/away` | An app plays on a television it found itself and drives it, as the server cannot reach that television (away from home, through a VPN into home, or on a network at home the server does not see): the app fetches the film here and passes it on. `{"file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "tv": "Hotel TV", "tv_id": "<its Cast id>", "tv_address": "10.0.5.20"}` answers `key`, `item`, `file`, `url` (what to hand the television, under `/api/v1/cast/media/{key}/`), `content_type`, `title`, `subtitle`, `poster`, `start`, `duration`, `converted` and `text` (`url`, `name`, `language`, or `null`). For paired apps only. Where the server reaches that television itself (the same Cast id, or, from home, the same address), it answers `409` with `tv` and `name`, the server's own television, for the app to play on through `POST /cast/play` instead |
-| `POST /cast/away/{key}` | `{"state": "playing", "position": 801.2, "duration": 7200}`: how the television plays, every few seconds and at each change. The place in the film is kept as for a television at home; `ended`, `stopped` or `failed` end it. Answers `404` once the film is let go: after `DELETE`, or ten minutes in which the app said nothing and fetched nothing |
+| `POST /cast/away` | An app plays on a television it found itself and drives it, as the server cannot reach that television (away from home, through a VPN into home, or on a network at home the server does not see): the app fetches the film here and passes it on. `{"file": 12, "start": 754.7, "audio": 1, "subtitle": "s0", "quality": "480", "tv": "Hotel TV", "tv_id": "<its Cast id>", "tv_address": "10.0.5.20"}` answers `key`, `item`, `file`, `url` (what to hand the television, under `/api/v1/cast/media/{key}/`), `content_type`, `title`, `subtitle`, `poster`, `start`, `duration`, `converted`, `text` (`url`, `name`, `language`, or `null`), and how the film travels, below. `quality` as for `POST /cast/play`: the app knows what the way home carries, and asks for what fits it. For paired apps only. Where the server reaches that television itself (the same Cast id, or, from home, the same address), it answers `409` with `tv` and `name`, the server's own television, for the app to play on through `POST /cast/play` instead. With `"have": "<variant>"` the app says which picture of the film it holds all of (see Keeping a film on the device): when that is the picture this television would be sent, the answer says `"kept": true`, nothing is converted here, and of the film only a conversion's two playlists (`master.m3u8`, `index.m3u8`) are still answered under the key; the app passes on the pieces it holds, and tells how the television plays as ever. An app that holds some of the picture leaves `have` out, and may pass on the pieces it has when the answer's `variant` is the word they were kept under |
+| `POST /cast/away/{key}` | `{"state": "playing", "position": 801.2, "duration": 7200}`: how the television plays, every few seconds and at each change. The place in the film is kept as for a television at home; `ended`, `stopped` or `failed` end it. Answers `ok` with how the film travels, below: what the app has fetched of it as the server counted, for its screen to show beside what it measures itself (the time this call took is how far away home is). Answers `404` once the film is let go: after `DELETE`, or ten minutes in which the app said nothing and fetched nothing |
 | `DELETE /cast/away/{key}` | The app stopped the television: the place in the film is kept and the key taken back |
 
 The place in the film is kept by the server while a television plays it: there is no progress to report.
+
+How the film travels is told the same way in `playing`, in the answer of `POST /cast/away` and in that of each `POST /cast/away/{key}`:
+
+```json
+{"converted": true, "quality": "auto", "qualities": [1080, 720, 480, 360], "quality_kbps": [8383, 4303, 2059, 1141],
+ "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": true, "tonemap": false, "segment_seconds": 4.004},
+ "source": {"width": 3840, "height": 2160, "codec": "hevc", "hdr": true, "kbps": 45200, "bytes": 46104000000},
+ "flow": {"bytes": 431958272, "kbps": 6190, "requests": 108, "wait_ms": 3, "ahead": 92.1, "total": 5270000000, "estimate": true, "tv_ms": 4}}
+```
+
+`quality` is what was asked for (`auto`, or a height), `qualities` what can be asked for (a television is sent 1080p at most) and `quality_kbps` what each sends in a second; `transcode` is the conversion (`null` when the file goes as it is; with `copy` set when it is the film's own picture repackaged, which a television at home is sent where it decodes it, and one an app drives away from home only for a film no larger than a conversion) and `source` the film's own picture. What an app holds of a film is a conversion, so `have` is held against the conversion first: a film the app holds all of is never sent again as its own picture. `flow` counts what the television, or the app that passes the film on, has fetched with its key, as in `GET /plays/{id}`; `tv_ms` is the television's answer to the server's sign of life, there and back, and is not there for a television an app drives. Beside them, `variant` is the word for this picture of the film (`original`, or a conversion's own), and `kept` says that the app driving the television holds all of it and passes on its own: then `flow` counts nothing, and says no `total` for a conversion.
 
 ### Televisions without the app (DLNA)
 

@@ -180,7 +180,7 @@ def main():
         tv.js(f"(KT.nav.open(KT.detailPage({bunny['id']})), 1)"); tv.wait(900)
         tv.press("Enter"); tv.wait(3500)
         v = tv.video()
-        check("a film the browser decodes plays as it is", v and not v["paused"] and v["t"] > 1 and v["src"].endswith("/stream") and v["error"] is None, v)
+        check("a film the browser decodes plays as it is", v and not v["paused"] and v["t"] > 1 and v["src"].split("?")[0].endswith("/stream") and v["error"] is None, v)
         tv.shot("03-playing")
         tv.wait(3500)
         check("the bar over the film goes away by itself", not tv.js("document.querySelector('.osd').classList.contains('show')"))

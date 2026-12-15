@@ -51,6 +51,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
+# Already part of the build through hyper; named here to count a film's bytes as they leave.
+http-body = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 

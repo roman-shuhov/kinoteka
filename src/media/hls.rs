@@ -22,7 +22,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -91,6 +91,11 @@ pub struct Session {
     run: tokio::sync::Mutex<Run>,
     last_access: AtomicI64,
     last_seg: AtomicU32,
+    /// Every segment below this one is complete, as of the last look.
+    ready: AtomicU32,
+    /// How many segments have been made so far, over every run, and what they weighed together.
+    made: AtomicU32,
+    made_bytes: AtomicU64,
     hw_disabled: AtomicBool,
     /// Why nothing more of a copied picture is handed out, once something of it was found not to be as planned.
     given_up: OnceLock<&'static str>,
@@ -182,6 +187,18 @@ fn starts_anew(segment: &[u8]) -> bool {
     true
 }
 
+/// How many segments the first reckoning of a conversion's size counts for, against those made since.
+const DOUBT: f64 = 8.0;
+
+/// What a whole conversion of `count` segments comes to, in bytes. Before any is made, the most its rate allows
+/// (`most`); a film that is easy to encode weighs less, so each segment made (`made` of them, `bytes` together)
+/// draws the reckoning toward what they have weighed.
+fn reckon(most: u64, count: u32, made: u32, bytes: u64) -> u64 {
+    let count = count.max(1) as f64;
+    let each = (bytes as f64 + DOUBT * most as f64 / count) / (made as f64 + DOUBT);
+    (each * count).round() as u64
+}
+
 fn signal(child: &Child, sig: libc::c_int) {
     if let Some(pid) = child.id() {
         // SAFETY: plain kill(2) on a child process we own and have not reaped.
@@ -194,6 +211,37 @@ fn signal(child: &Child, sig: libc::c_int) {
 impl Session {
     fn seg_path(&self, n: u32) -> PathBuf {
         self.dir.join(format!("seg-{n}.ts"))
+    }
+
+    /// Writes down how far the conversion has got, for whoever asks without waiting for the encoder.
+    fn note_ready(&self, run: &Run) {
+        let ready = match run.head {
+            Some(h) if run.finished => h + 1,
+            Some(h) => h,
+            None => run.start,
+        };
+        self.ready.store(ready, Ordering::Relaxed);
+    }
+
+    /// The seconds of film asked for so far, and the seconds converted: the second runs ahead of the first while
+    /// the encoder keeps up.
+    pub fn lead(&self) -> (f64, f64) {
+        // Where that many segments end: all of one length in a conversion, the film's own in a copy.
+        let at = |segments: u32| self.spec.segment_start(segments.min(self.spec.seg_count)).min(self.spec.duration);
+        (at(self.last_seg.load(Ordering::Relaxed) + 1), at(self.ready.load(Ordering::Relaxed)))
+    }
+
+    /// A segment is whole: what it weighs goes into what the whole conversion is reckoned to come to.
+    fn weigh(&self, n: u32) {
+        if let Ok(meta) = std::fs::metadata(self.seg_path(n)) {
+            self.made.fetch_add(1, Ordering::Relaxed);
+            self.made_bytes.fetch_add(meta.len(), Ordering::Relaxed);
+        }
+    }
+
+    /// What the whole conversion is reckoned to come to, in bytes: see `reckon`.
+    pub fn whole(&self) -> u64 {
+        reckon(self.spec.most_bytes(), self.spec.seg_count, self.made.load(Ordering::Relaxed), self.made_bytes.load(Ordering::Relaxed))
     }
 
     fn pace(&self) -> &'static Pace {
@@ -249,10 +297,15 @@ impl Session {
     fn refresh(&self, run: &mut Run) {
         let mut next = run.head.map(|h| h + 1).unwrap_or(run.start);
         while self.seg_path(next).exists() {
+            // The one before it is whole now that the encoder has moved on.
+            if let Some(whole) = run.head {
+                self.weigh(whole);
+            }
             run.head = Some(next);
             run.failures = 0;
             next += 1;
         }
+        self.note_ready(run);
         self.check(run);
         let Some(child) = run.child.as_mut() else { return };
         if let Ok(Some(status)) = child.try_wait() {
@@ -260,6 +313,9 @@ impl Session {
             run.paused = false;
             if status.success() {
                 run.finished = true;
+                if let Some(last) = run.head {
+                    self.weigh(last);
+                }
             } else {
                 run.failures += 1;
                 let log = run.stderr.lock().unwrap().trim().to_string();
@@ -275,6 +331,7 @@ impl Session {
                     self.memory.unfit.lock().unwrap().insert(self.file_id);
                 }
             }
+            self.note_ready(run);
         }
     }
 
@@ -351,6 +408,7 @@ impl Session {
             stderr: log,
             checked: 0,
         };
+        self.note_ready(run);
         Ok(())
     }
 
@@ -462,6 +520,7 @@ impl Session {
             self.wipe().await;
             run.head = None;
             run.finished = false;
+            self.note_ready(&run);
         }
         idle <= IDLE_FORGET
     }
@@ -522,6 +581,9 @@ impl HlsManager {
             }),
             last_access: AtomicI64::new(now()),
             last_seg: AtomicU32::new(first),
+            ready: AtomicU32::new(first),
+            made: AtomicU32::new(0),
+            made_bytes: AtomicU64::new(0),
             hw_disabled: AtomicBool::new(false),
             given_up: OnceLock::new(),
             memory: self.memory.clone(),
@@ -555,6 +617,11 @@ impl HlsManager {
             s.last_access.store(now(), Ordering::Relaxed);
         }
         s
+    }
+
+    /// A session, for a look at it: unlike `get`, this does not count as the film being fetched.
+    pub fn peek(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions.lock().unwrap().get(id).cloned()
     }
 
     pub async fn close(&self, id: &str) {
@@ -685,5 +752,17 @@ mod tests {
         assert!(starts_anew(&tables));
         assert!(starts_anew(&[0x00; 376]));
         assert!(starts_anew(&[tables, sound].concat()));
+    }
+
+    #[test]
+    fn a_conversion_is_reckoned_at_its_most_and_then_by_what_it_weighs() {
+        // A hundred segments, a megabyte each at most: before any is made, the most.
+        assert_eq!(reckon(100_000_000, 100, 0, 0), 100_000_000);
+        // Eight made at half that draw it half way down; many more, nearly all the way.
+        assert_eq!(reckon(100_000_000, 100, 8, 4_000_000), 75_000_000);
+        assert_eq!(reckon(100_000_000, 100, 92, 46_000_000), 54_000_000);
+        // What weighs as much as allowed stays where it was, and nothing divides by nothing.
+        assert_eq!(reckon(100_000_000, 100, 50, 50_000_000), 100_000_000);
+        assert_eq!(reckon(0, 0, 0, 0), 0);
     }
 }

@@ -11,7 +11,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 ## Playback
 
-- Passing the picture on untouched for more films: H.264 in MP4 whose sound a device cannot play, and HEVC (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is. H.264 in Matroska is passed on today.
+- Passing the picture on untouched for more films: H.264 in MP4 whose sound a device cannot play, and HEVC (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is. H.264 in Matroska is passed on today. And for films kept on a device: today a kept film is the file as it is or a conversion, where a film no larger than a conversion could be kept as its own picture, once the apps take pieces of uneven length.
 - A limit on what goes out to a device away from home, and versions made ahead for it, so that a film's full bitrate never has to fit through the home's upload.
 - Burn-in of image-based subtitles (PGS, VobSub).
 - Optional pre-conversion of a library in the background, for weak servers.

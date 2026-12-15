@@ -123,6 +123,18 @@ pub struct Decision {
 }
 
 pub const QUALITIES: &[(u32, u32)] = &[(2160, 25000), (1440, 16000), (1080, 8000), (720, 4000), (480, 1800), (360, 900)];
+/// The word for a file that goes as it is, where a conversion has one of its own (`TranscodeSpec::variant`).
+pub const ORIGINAL: &str = "original";
+/// The sound of every conversion: stereo AAC.
+const AUDIO_KBPS: u32 = 160;
+
+/// What a conversion sends in a second at most, in kilobits, for a picture and sound at these rates together: their
+/// own, and what packing them into a transport stream adds. That is about a fiftieth of them and some sixty
+/// kilobits whatever they are (the stream's own tables, and the room left over in each frame's last packet), as
+/// measured on conversions held at their rate.
+fn packed(kbps: u32) -> u32 {
+    (kbps as f64 * 1.02).round() as u32 + 60
+}
 
 fn kbps_for(height: u32) -> u32 {
     QUALITIES.iter().rev().find(|(h, _)| *h >= height).map(|(_, k)| *k).unwrap_or(25000)
@@ -238,7 +250,8 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         return Decision { method: Method::Direct, reasons, audio_ord };
     };
 
-    let wanted_height: Option<u32> = req.quality.as_deref().and_then(|q| q.trim_end_matches('p').parse().ok());
+    // A quality above what the device shows is the most it shows: asking for more is no way round its limit.
+    let wanted_height: Option<u32> = asked_height(req.quality.as_deref()).map(|h| caps.max_height.map_or(h, |max| h.min(max)));
     // Stays true while nothing asks for the picture itself to be made anew: then only its wrapping is in the way.
     let mut picture_fits = true;
     let mut sound_fits = true;
@@ -249,6 +262,10 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
     if let Some(h) = wanted_height {
         if h < video.height {
             reasons.push(format!("quality limited to {h}p"));
+        }
+        // A quality asked for by name is asked for with its rate (`quality_rates`), which only a conversion keeps
+        // to, at the film's own size too. More than the film has is the server's own choice again.
+        if h <= video.height {
             picture_fits = false;
         }
     }
@@ -322,7 +339,8 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         vaapi: if hw_allowed { tools.vaapi_device.clone() } else { None },
         may_copy: picture_fits && passes_on(video),
         may_copy_sound: sound_fits,
-        no_bigger: probe.bitrate > 0 && probe.bitrate <= (kbps_for(height) as i64 + if audio_ord.is_some() { 160 } else { 0 }) * 1000,
+        no_bigger: probe.bitrate > 0
+            && probe.bitrate <= (kbps_for(height) + if audio_ord.is_some() { AUDIO_KBPS } else { 0 }) as i64 * 1000,
         copy: None,
     };
     Decision { method: Method::Transcode(Box::new(spec)), reasons, audio_ord }
@@ -333,7 +351,79 @@ pub fn quality_options(src_height: u32) -> Vec<u32> {
     QUALITIES.iter().map(|(h, _)| *h).filter(|h| *h <= src_height.max(360)).collect()
 }
 
+/// What a conversion to each of these heights sends in a second at most, picture and sound as they travel, in
+/// kilobits: what a player on a narrow line weighs a quality against.
+pub fn quality_rates(heights: &[u32]) -> Vec<u32> {
+    heights.iter().map(|h| packed(kbps_for(*h) + AUDIO_KBPS)).collect()
+}
+
+/// A film's own picture, as a player is told of it: its size and codec, and the whole file's bit rate and bytes.
+pub fn source_told(probe: &Probe, bytes: i64) -> Option<serde_json::Value> {
+    probe.video.as_ref().map(|v| {
+        serde_json::json!({
+            "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr,
+            "kbps": (probe.bitrate / 1000).max(0), "bytes": bytes.max(0),
+        })
+    })
+}
+
+/// The height a quality asks for: `720` or `720p`. Nothing for `auto`, or for anything else.
+pub fn asked_height(quality: Option<&str>) -> Option<u32> {
+    quality.and_then(|q| q.trim().trim_end_matches('p').parse().ok()).filter(|h| *h > 0)
+}
+
 impl TranscodeSpec {
+    /// What the conversion sends in a second at most, picture and sound as they travel, in kilobits. For a picture
+    /// passed on untouched it is the whole file's rate, which is what such a stream comes to at most over the film.
+    pub fn kbps(&self) -> u32 {
+        packed(self.video_kbps + if self.audio_ord.is_some() { AUDIO_KBPS } else { 0 })
+    }
+
+    /// The most the whole conversion comes to, in bytes: what it may send in a second, for the film's length.
+    pub fn most_bytes(&self) -> u64 {
+        (self.kbps() as f64 * 125.0 * self.duration.max(0.0)) as u64
+    }
+
+    /// The conversion as a player is told of it. `copy` says that its picture is the film's own, passed on untouched
+    /// (the size and the rate are then the film's, and the segments differ in length, `segment_seconds` being the
+    /// longest); `audio_copy` says the same of its sound.
+    pub fn describe(&self) -> serde_json::Value {
+        serde_json::json!({
+            "width": self.width, "height": self.height, "video_kbps": self.video_kbps,
+            "hardware": self.vaapi.is_some(), "tonemap": self.tonemap, "segment_seconds": self.seg_dur,
+            "segments": self.seg_count,
+            "copy": self.copy.is_some(), "audio_copy": self.copy.as_ref().is_some_and(|c| c.sound),
+        })
+    }
+
+    /// What tells this conversion of a file (its `file` id and `size`) from any other: the same word for the same
+    /// picture and sound cut into the same pieces, whoever asks and whenever. A piece of one conversion, by its
+    /// number, is as good as that piece of another under the same word, so an app that keeps pieces of a film may
+    /// answer with them. Which encoder made a piece is no part of it: a conversion may change encoders on the way.
+    ///
+    /// A picture passed on untouched has a word of its own, apart from every conversion's: its pieces are cut where
+    /// the film's keyframes are, and match only pieces cut at the same places, with sound that came the same way.
+    pub fn variant(&self, file: i64, size: i64) -> String {
+        let mut words = format!(
+            "{file} {size} v{} a{:?} {}x{} {}k {}/{} gop{} n{} d{} t{}",
+            self.video_index,
+            self.audio_ord,
+            self.width,
+            self.height,
+            self.video_kbps,
+            self.fps_num,
+            self.fps_den,
+            self.gop,
+            self.seg_count,
+            self.deinterlace,
+            self.tonemap
+        );
+        if let Some(plan) = &self.copy {
+            words.push_str(&format!(" copy s{} o{} e{} {:?}", plan.sound, plan.origin, plan.end, plan.cuts));
+        }
+        crate::util::sha256_hex(words.as_bytes())[..16].to_string()
+    }
+
     /// Turns the plan into one that passes the picture on untouched, cut into segments at the film's own
     /// keyframes. Says whether it did: it does not when the plan calls for a new picture, when a decoder cannot
     /// start at every keyframe (a segment has to be playable by itself), or when the keyframes are too far apart
@@ -480,7 +570,7 @@ impl TranscodeSpec {
             if plan.sound {
                 push(&["-c:a", "copy"]);
             } else {
-                push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]);
+                push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", &format!("{AUDIO_KBPS}k")]);
             }
         }
         push(&["-avoid_negative_ts", "disabled", "-max_muxing_queue_size", "4096", "-f", "segment"]);
@@ -582,7 +672,7 @@ impl TranscodeSpec {
             ]);
         }
         if self.audio_ord.is_some() {
-            push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]);
+            push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", &format!("{AUDIO_KBPS}k")]);
         }
         a
     }
@@ -600,7 +690,7 @@ impl TranscodeSpec {
                 plan.codecs
             );
         }
-        let audio_bps = if self.audio_ord.is_some() { 160_000 } else { 0 };
+        let audio_bps = if self.audio_ord.is_some() { AUDIO_KBPS as u64 * 1000 } else { 0 };
         let codecs = if self.audio_ord.is_some() {
             format!("{},mp4a.40.2", h264_codec_string(self.height, fps))
         } else {
@@ -727,6 +817,56 @@ mod tests {
     }
 
     #[test]
+    fn a_quality_above_what_the_device_shows_is_the_most_it_shows() {
+        let tools = Tools::default();
+        let tv = Caps { max_height: Some(1080), ..Caps::baseline() };
+        let ask = |quality: &str| PlayRequest { caps: Some(tv.clone()), quality: Some(quality.into()), ..Default::default() };
+        // 2160p asked of a 1080p screen: converted down, not sent as it is.
+        let d = decide(&probe("mp4", "h264", "aac", 3840, 2160, 24.0), Path::new("/x.mp4"), &ask("2160"), &tools, true);
+        assert_eq!((spec(&d).width, spec(&d).height, spec(&d).video_kbps), (1920, 1080, 8000));
+        let d = decide(&probe("mp4", "h264", "aac", 3840, 2160, 24.0), Path::new("/x.mp4"), &ask("720p"), &tools, true);
+        assert_eq!((spec(&d).height, spec(&d).video_kbps), (720, 4000));
+        // What fits the screen as it is still goes as it is.
+        let d = decide(&probe("mp4", "h264", "aac", 1920, 1080, 24.0), Path::new("/x.mp4"), &ask("2160"), &tools, true);
+        assert!(matches!(d.method, Method::Direct), "{:?}", d.reasons);
+        assert_eq!(quality_rates(&quality_options(1080)), vec![8383, 4303, 2059, 1141]);
+        assert_eq!(asked_height(Some("auto")), None);
+        assert_eq!((asked_height(Some(" 480p ")), asked_height(Some("0")), asked_height(None)), (Some(480), None, None));
+        let d = decide(&probe("mkv", "hevc", "aac", 1920, 1080, 24.0), Path::new("/x.mkv"), &ask("auto"), &tools, true);
+        let told = spec(&d).describe();
+        assert_eq!(
+            (told["height"].as_u64(), told["video_kbps"].as_u64(), told["hardware"].as_bool()),
+            (Some(1080), Some(8000), Some(false))
+        );
+        // Picture and sound at 8160 kilobits a second travel as 8383: a hundred seconds of that, at most.
+        assert_eq!((spec(&d).kbps(), spec(&d).most_bytes()), (8383, 104_787_500));
+    }
+
+    #[test]
+    fn a_conversion_is_known_by_what_it_makes() {
+        let tools = Tools::default();
+        let film = probe("mkv", "hevc", "aac", 1920, 1080, 24.0);
+        let made = |quality: &str, start: f64, audio: Option<u32>| {
+            let ask = PlayRequest { quality: Some(quality.into()), start: Some(start), audio, ..Default::default() };
+            let d = decide(&film, Path::new("/x.mkv"), &ask, &tools, true);
+            (spec(&d).variant(7, 1000), spec(&d).describe()["segments"].as_u64())
+        };
+        let (word, pieces) = made("720", 0.0, None);
+        // Sixteen hex digits, and as many pieces as the playlist lists: a hundred seconds in pieces of four.
+        assert!(word.len() == 16 && word.chars().all(|c| c.is_ascii_hexdigit()), "{word}");
+        assert_eq!(pieces, Some(25));
+        // Asked again from further on, or with hardware allowed or not: the same pieces under the same word.
+        assert_eq!(made("720", 60.0, None).0, word);
+        let ask = PlayRequest { quality: Some("720".into()), ..Default::default() };
+        assert_eq!(spec(&decide(&film, Path::new("/x.mkv"), &ask, &tools, false)).variant(7, 1000), word);
+        // Another quality, another file, or the same file changed: another word.
+        assert_ne!(made("480", 0.0, None).0, word);
+        let d = decide(&film, Path::new("/x.mkv"), &ask, &tools, true);
+        assert_ne!(spec(&d).variant(8, 1000), word);
+        assert_ne!(spec(&d).variant(7, 1001), word);
+    }
+
+    #[test]
     fn portrait_video_keeps_aspect() {
         let tools = Tools::default();
         let d = decide(&probe("mkv", "h264", "aac", 1080, 1920, 30.0), Path::new("/x.mkv"), &PlayRequest::default(), &tools, true);
@@ -762,6 +902,33 @@ mod tests {
             Method::Transcode(s) => *s,
             Method::Direct => panic!("expected a stream to be planned"),
         }
+    }
+
+    #[test]
+    fn a_picture_passed_on_has_a_word_of_its_own() {
+        let p = film();
+        let converted = planned(&p, &phone());
+        let passed_on = copied(&p, &phone(), &KEYFRAMES);
+        let word = passed_on.variant(7, 1000);
+        // Never a conversion's word: its pieces are cut where the film's keyframes are, not every four seconds.
+        assert!(word.len() == 16 && word != converted.variant(7, 1000), "{word}");
+        let told = passed_on.describe();
+        assert_eq!((told["copy"].as_bool(), told["audio_copy"].as_bool(), told["segments"].as_u64()), (Some(true), Some(false), Some(12)));
+        assert_eq!(converted.describe()["copy"].as_bool(), Some(false));
+        // Asked for again from further on: the same pieces under the same word.
+        assert_eq!(copied(&p, &PlayRequest { start: Some(60.0), ..phone() }, &KEYFRAMES).variant(7, 1000), word);
+        // Another file, or the same film cut elsewhere: other pieces.
+        assert_ne!(passed_on.variant(8, 1000), word);
+        assert_ne!(copied(&p, &phone(), &KEYFRAMES[..12]).variant(7, 1000), word);
+        // Sound that is the film's own and sound made anew do not mix under one word either.
+        let mut aac = film();
+        (aac.audio[0].codec, aac.audio[0].profile) = ("aac".into(), Some("LC".into()));
+        let mut without_aac = phone();
+        without_aac.caps.as_mut().unwrap().audio.clear();
+        let (its_own, made_anew) = (copied(&aac, &phone(), &KEYFRAMES), copied(&aac, &without_aac, &KEYFRAMES));
+        assert!(its_own.copy.as_ref().unwrap().sound && !made_anew.copy.as_ref().unwrap().sound);
+        assert_eq!(its_own.describe()["audio_copy"].as_bool(), Some(true));
+        assert_ne!(its_own.variant(7, 1000), made_anew.variant(7, 1000));
     }
 
     #[test]
@@ -827,6 +994,10 @@ mod tests {
         let s = planned(&p, &PlayRequest { audio: Some(1), ..phone() });
         assert!(s.may_copy && !s.may_copy_sound);
 
+        // A quality above the film's own is no quality asked for: the picture is passed on as for `auto`.
+        assert!(planned(&film(), &PlayRequest { quality: Some("2160".into()), ..phone() }).may_copy);
+        assert!(planned(&film(), &PlayRequest { quality: Some("auto".into()), ..phone() }).may_copy);
+
         // Anything that calls for a new picture rules it out.
         let not = |change: &dyn Fn(&mut Probe, &mut PlayRequest)| {
             let (mut p, mut req) = (film(), phone());
@@ -837,6 +1008,8 @@ mod tests {
         };
         not(&|_, req| req.force_transcode = true);
         not(&|_, req| req.quality = Some("720".into()));
+        // The film's own size asked for by name is asked for at that quality's rate: a conversion as well.
+        not(&|_, req| req.quality = Some("1080p".into()));
         not(&|_, req| req.caps.as_mut().unwrap().max_height = Some(720));
         not(&|p, _| p.video.as_mut().unwrap().codec = "hevc".into());
         not(&|p, _| p.video.as_mut().unwrap().codec = "mpeg4".into());

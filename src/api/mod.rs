@@ -55,6 +55,8 @@ pub struct App {
     pub access: Access,
     /// Televisions, and what plays on them.
     pub cast: Arc<crate::cast::Cast>,
+    /// What goes out of each film a browser or an app plays itself.
+    pub plays: crate::flow::Plays,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
     /// Accounts, sessions and the access switches.
@@ -236,6 +238,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
         | "/hls/{sid}/{file}"
+        | "/plays/{id}"
         | "/auth/sessions"
             if read =>
         {
@@ -244,7 +247,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         "/cast" | "/connect" | "/connect/qr.svg" | "/devices/self" if read => Need::Viewer,
         // Pairing is for whoever may watch at home; the handler refuses it from outside.
         "/devices" if *method == Method::POST => Need::Viewer,
-        "/items/{id}/progress" | "/files/{id}/playback" | "/auth/password" | "/cast/play" | "/cast/control" if *method == Method::POST => {
+        "/items/{id}/progress" | "/files/{id}/playback" | "/files/{id}/keep" | "/auth/password" | "/cast/play" | "/cast/control"
+            if *method == Method::POST =>
+        {
             Need::Viewer
         }
         // A television has nobody signed in: the key in the address is what lets it in.
@@ -474,6 +479,7 @@ fn media_only_allows(app: &App, pattern: &str, path: &str) -> bool {
         "/api/v1/files/{id}/stream"
         | "/api/v1/files/{id}/frame"
         | "/api/v1/files/{id}/playback"
+        | "/api/v1/files/{id}/keep"
         | "/api/v1/files/{id}/subtitles/{track}" => check(crate::devices::file_is_media),
         _ => true,
     }
@@ -565,9 +571,11 @@ pub fn router(state: AppState) -> Router {
         .route("/files/{id}/stream", get(play::stream))
         .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))
+        .route("/files/{id}/keep", post(play::keep))
         .route("/files/{id}/subtitles/{track}", get(play::subtitle))
         .route("/hls/{sid}/{file}", get(play::hls_file))
         .route("/hls/{sid}", delete(play::hls_close))
+        .route("/plays/{id}", get(play::play_flow))
         .route("/sessions", get(play::sessions))
         .route("/connect", get(system::connect))
         .route("/connect/qr.svg", get(system::connect_qr))

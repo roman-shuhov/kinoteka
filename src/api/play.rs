@@ -2,8 +2,9 @@
 
 use super::{blocking, AppState};
 use crate::error::{AppError, Result};
+use crate::flow::counted;
 use crate::images::Rendered;
-use crate::media::decide::{decide, quality_options, Method, PlayRequest, TranscodeSpec};
+use crate::media::decide::{decide, quality_options, quality_rates, source_told, Method, PlayRequest, TranscodeSpec, ORIGINAL};
 use crate::media::subs;
 use crate::media::tools::Tools;
 use crate::model::{self, FileRow};
@@ -39,8 +40,12 @@ pub(crate) async fn serve_path(path: &std::path::Path, mime: Option<&str>, req: 
     }
 }
 
-/// The untouched file, for direct play and downloads.
+/// The untouched file, for direct play and downloads. With `?play=` and the id its playback was given, what goes
+/// out is counted for `GET /plays/{id}`.
 pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Request) -> Result<Response> {
+    let asked = std::time::Instant::now();
+    let play = req.uri().query().and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("play=")));
+    let play = play.and_then(|p| app.plays.get(p)).filter(|p| p.file == id && p.session.is_none());
     let file = load_file(&app, id)?;
     let path = std::path::Path::new(&file.path);
     // Browsers refuse QuickTime's own type even when they can play the content.
@@ -57,7 +62,14 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
         "aac" => Some("audio/aac"),
         _ => None,
     };
-    Ok(serve_path(path, mime, req, "private, no-cache").await)
+    let res = serve_path(path, mime, req, "private, no-cache").await;
+    Ok(match play {
+        Some(play) => {
+            play.flow.asked(asked.elapsed());
+            counted(res, &play.flow)
+        }
+        None => res,
+    })
 }
 
 pub async fn playback(
@@ -67,17 +79,64 @@ pub async fn playback(
     Json(req): Json<PlayRequest>,
 ) -> Result<Json<Value>> {
     let file = load_file(&app, id)?;
-    if let Some(device) = &who.device {
-        // The owner sees which device watched what. Asking again to change sound or quality is no new film.
-        let (item, seen) = (file.item_id, &who.seen);
-        let _ = blocking(|| -> Result<()> {
-            let c = app.db.get()?;
-            if !crate::devices::started_lately(&c, device.id, item) {
-                crate::devices::log(&c, device.id, "play", Some(item), Some(file.id), seen)?;
-            }
-            Ok(())
-        });
+    // The owner sees which device watched what. Asking again to change sound or quality is no new film.
+    note(&app, &who, &file, "play");
+    Ok(Json(plan(&app, &file, &req, Some(who.seen.home)).await?))
+}
+
+/// `POST /files/{id}/keep`: a paired app takes a film with it, to watch where it cannot reach the server. It is
+/// answered as for watching (the file as it is, or a conversion in the quality asked for) with what the whole of it
+/// comes to, and fetches every piece of it in its own time: the file by ranges, a conversion segment by segment
+/// (the playlist lists them all). Asked again with `start`, a conversion goes on from there under the same
+/// `variant`, however long ago it was begun. Only for a device that may watch away from home: keeping a film is
+/// taking it out of the house.
+pub async fn keep(
+    State(app): State<AppState>,
+    Extension(who): Extension<crate::auth::Who>,
+    Path(id): Path<i64>,
+    Json(req): Json<PlayRequest>,
+) -> Result<Json<Value>> {
+    let device =
+        who.device.as_ref().ok_or_else(|| AppError::Forbidden("only a paired app keeps films to watch without the server".into()))?;
+    if !device.outside {
+        return Err(AppError::Forbidden(
+            "this device watches at home only: the owner lets it take films along in Settings, under Phones and other devices".into(),
+        ));
     }
+    let file = load_file(&app, id)?;
+    // A film to keep is the file as it is or a conversion, never the film's own picture repackaged: keeping was
+    // built on a conversion's pieces, each as long as the next, and no app has kept a copy's pieces yet.
+    let mut out = plan(&app, &file, &req, None).await?;
+    // Nothing is counted as watched: the owner sees that the film was taken along, and by which device.
+    note(&app, &who, &file, "kept");
+    let (total, estimate) = match out.get("session").and_then(Value::as_str).and_then(|id| app.hls.peek(id)) {
+        Some(session) => (session.whole(), true),
+        None => (file.size.max(0) as u64, false),
+    };
+    out["total"] = json!(total);
+    out["estimate"] = json!(estimate);
+    Ok(Json(out))
+}
+
+/// Writes down that a device began `what` with a film (`play` here, `kept` to watch later), once for the few
+/// minutes in which it may ask again.
+fn note(app: &AppState, who: &crate::auth::Who, file: &FileRow, what: &str) {
+    let Some(device) = &who.device else { return };
+    let (item, seen) = (file.item_id, &who.seen);
+    let _ = blocking(|| -> Result<()> {
+        let c = app.db.get()?;
+        if !crate::devices::started_lately(&c, device.id, item, what, seen) {
+            crate::devices::log(&c, device.id, what, Some(item), Some(file.id), seen)?;
+        }
+        Ok(())
+    });
+}
+
+/// How a file reaches whoever asks for it: as it is, its picture as it is in another wrapping, or converted, with
+/// what a player needs to know of each. `watched_from` says whether it is asked for at home, by someone who watches
+/// it now: only then may the picture be passed on untouched (`pass_on`), away from home only that of a film no
+/// larger than a conversion. `None` is a film asked for to keep.
+async fn plan(app: &AppState, file: &FileRow, req: &PlayRequest, watched_from: Option<bool>) -> Result<Value> {
     let Some(probe) = file.probe.clone() else {
         return Err(AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"));
     };
@@ -86,30 +145,37 @@ pub async fn playback(
     }
     let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let mut decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
-    if let Method::Transcode(spec) = &mut decision.method {
-        if !pass_on(&app, &tools, spec, &probe, file.id, who.seen.home) && spec.may_copy && !spec.no_bigger && !who.seen.home {
+    let mut decision = decide(&probe, std::path::Path::new(&file.path), req, &tools, hw_allowed);
+    if let (Method::Transcode(spec), Some(home)) = (&mut decision.method, watched_from) {
+        if !pass_on(app, &tools, spec, &probe, file.id, home) && spec.may_copy && !spec.no_bigger && !home {
             decision.reasons.push("away from home a film this large is converted, so that no more is sent than before".into());
         }
     }
 
+    let qualities = probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default();
     let mut out = json!({
         "file_id": file.id,
         "item_id": file.item_id,
         "duration": probe.duration,
-        "audio": model::audio_list(&file),
+        "audio": model::audio_list(file),
         "audio_selected": decision.audio_ord,
-        "subtitles": model::subtitle_list(&file),
+        "subtitles": model::subtitle_list(file),
         "chapters": probe.chapters,
-        "qualities": probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default(),
-        "source": probe.video.as_ref().map(|v| json!({ "width": v.width, "height": v.height, "codec": v.codec, "hdr": v.hdr })),
+        "quality_kbps": quality_rates(&qualities),
+        "qualities": qualities,
+        "source": source_told(&probe, file.size),
         "reasons": decision.reasons,
     });
     let o = out.as_object_mut().unwrap();
     match decision.method {
         Method::Direct => {
+            // The id in the address is what the file's bytes are counted under as they go out.
+            let play = crate::util::random_hex(8);
+            app.plays.begin(&play, file.id, file.item_id, None, file.size);
             o.insert("method".into(), json!("direct"));
-            o.insert("url".into(), json!(format!("/api/v1/files/{}/stream", file.id)));
+            o.insert("url".into(), json!(format!("/api/v1/files/{}/stream?play={play}", file.id)));
+            o.insert("play".into(), json!(play));
+            o.insert("variant".into(), json!(ORIGINAL));
         }
         Method::Transcode(spec) => {
             // A picture that is passed on untouched needs no encoder for it.
@@ -118,21 +184,20 @@ pub async fn playback(
                     "this file needs transcoding, but ffmpeg with H.264 encoding is not available on the server",
                 ));
             }
-            let info = json!({
-                "width": spec.width, "height": spec.height, "video_kbps": spec.video_kbps,
-                "hardware": spec.vaapi.is_some(), "tonemap": spec.tonemap, "segment_seconds": spec.seg_dur,
-                "copy": spec.copy.is_some(), "audio_copy": spec.copy.as_ref().is_some_and(|c| c.sound),
-            });
+            let info = spec.describe();
             let duration = spec.duration;
+            o.insert("variant".into(), json!(spec.variant(file.id, file.size)));
             let session = app.hls.create(file.item_id, file.id, *spec, req.start.unwrap_or(0.0)).await;
+            app.plays.begin(&session.id, file.id, file.item_id, Some(session.id.clone()), file.size);
             o.insert("method".into(), json!("hls"));
             o.insert("session".into(), json!(session.id));
+            o.insert("play".into(), json!(session.id));
             o.insert("url".into(), json!(format!("/api/v1/hls/{}/master.m3u8", session.id)));
             o.insert("transcode".into(), info);
             o.insert("duration".into(), json!(duration));
         }
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// Has the picture passed on untouched instead of converted, where the film, this ffmpeg and the owner allow it
@@ -154,7 +219,28 @@ pub(crate) fn text_response(mime: &'static str, body: impl Into<Body>) -> Respon
 }
 
 pub async fn hls_file(State(app): State<AppState>, Path((sid, file)): Path<(String, String)>) -> Result<Response> {
-    hls_answer(&app, &sid, &file).await
+    let asked = std::time::Instant::now();
+    let res = hls_answer(&app, &sid, &file).await?;
+    // The segments are the film; the two playlists are a few words about it.
+    Ok(match app.plays.get(&sid).filter(|_| file.ends_with(".ts")) {
+        Some(play) => {
+            play.flow.asked(asked.elapsed());
+            counted(res, &play.flow)
+        }
+        None => res,
+    })
+}
+
+/// `GET /plays/{id}`: how a film a browser or an app plays itself is going out, under the id its playback was
+/// given. A player times this call for its own distance to the server.
+pub async fn play_flow(State(app): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
+    let play = app.plays.get(&id).ok_or_else(|| AppError::not_found("this film is not being counted (any more)"))?;
+    Ok(Json(json!({
+        "file": play.file,
+        "item": play.item,
+        "method": if play.session.is_some() { "hls" } else { "direct" },
+        "flow": crate::flow::told(&play.flow, play.session.as_deref(), &app.hls, play.bytes),
+    })))
 }
 
 /// A playlist or a segment of a conversion.
@@ -177,6 +263,7 @@ pub(crate) async fn hls_answer(app: &AppState, sid: &str, file: &str) -> Result<
 }
 
 pub async fn hls_close(State(app): State<AppState>, Path(sid): Path<String>) -> Json<Value> {
+    app.plays.end(&sid);
     app.hls.close(&sid).await;
     Json(json!({ "ok": true }))
 }

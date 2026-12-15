@@ -4,6 +4,7 @@
 import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
 import { t } from './i18n.js';
+import { picture } from './flow.js';
 
 export const LIVE = ['starting', 'buffering', 'playing', 'paused'];
 let bar = null;
@@ -68,10 +69,13 @@ function paint(live) {
     const p = tv.playing;
     const going = p.state !== 'paused';
     const where = { starting: t`Starting on ${tv.name}`, buffering: t`Loading on ${tv.name}`, paused: t`Paused on ${tv.name}` }[p.state] || t`On ${tv.name}`;
+    // The picture that goes out, and how fast it goes now: the rest is on the remote, in the player.
+    const travels = [picture(p), p.flow && p.flow.kbps ? fmt.rate(p.flow.kbps) : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'cast-row' },
       icon('tv'),
       h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),
-        h('span', {}, p.duration ? t`${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where)),
+        h('span', {}, p.duration ? t`${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where),
+        travels ? h('span', { class: 'travels' }, travels) : null),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? t`Pause on ${tv.name}` : t`Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
         icon(going ? 'pause' : 'play')),
       h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, t('Stop')));
