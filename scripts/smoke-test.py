@@ -1219,6 +1219,42 @@ def main():
               and other.get("variant") not in (None, "original", small.get("variant")), str([again.get("variant"), small.get("variant"), other.get("variant"), st]))
         for kept in (small, again, other):
             call("DELETE", f"/hls/{kept.get('session')}", headers=phone)
+        # A film the phone holds, on a television near it: when what it holds is the picture the television would be
+        # sent, the phone passes on its own, and nothing is converted here again.
+        def converting():
+            return len(call("GET", "/sessions", headers=owner).get("sessions", []))
+        before = converting()
+        told_before = len(plugin_heard())
+        own = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV", "quality": "360", "have": small.get("variant")}, headers=phone)
+        k = own.get("key", "x")
+        lists = [call("GET", f"/cast/media/{k}/{n}", headers=phone, raw=True) for n in ("master.m3u8", "index.m3u8", "seg-0.ts")]
+        check("a film the phone holds all of, in the picture a television would be sent, is not converted again: its playlists are all that is answered",
+              own.get("kept") is True and own.get("variant") == small.get("variant") and own.get("converted") is True
+              and own.get("url") == f"/api/v1/cast/media/{k}/master.m3u8" and converting() == before
+              and lists[0][0] == 200 and b"index.m3u8" in lists[0][2] and lists[1][2].decode().count("\nseg-") == pieces and lists[2][0] == 404,
+              str([own, before, converting(), [l[0] for l in lists]])[:500])
+        beat = call("POST", f"/cast/away/{k}", {"state": "playing", "position": 14, "duration": 60}, headers=phone)
+        place = (call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}).get("position", 0)
+        check("where the television is in it is kept all the same, and nothing is counted as fetched",
+              beat.get("ok") is True and beat.get("kept") is True and beat.get("flow", {}).get("bytes") == 0 and "total" not in beat.get("flow", {})
+              and abs(place - 14) < 0.5, str([beat, place])[:300])
+        call("DELETE", f"/cast/away/{k}", headers=phone)
+        another = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV", "quality": "360", "have": "0123456789abcdef"}, headers=phone)
+        during = converting()
+        as_it_is = call("POST", "/cast/away", {"file": bunny["id"], "tv": "Hotel TV", "have": "original"}, headers=phone)
+        check("another picture than the phone holds is converted here as ever; a file held as it is counts where the television plays it as it is",
+              another.get("kept") is False and another.get("variant") == small.get("variant") and during == before + 1
+              and as_it_is.get("kept") is True and as_it_is.get("converted") is False
+              and as_it_is.get("url", "").endswith("/film") and as_it_is.get("flow", {}).get("total") == bunny["size"],
+              str([another.get("kept"), another.get("variant"), small.get("variant"), before, during, as_it_is])[:400])
+        for handed_over in (another, as_it_is):
+            call("DELETE", f"/cast/away/{handed_over.get('key', 'x')}", headers=phone)
+        call("DELETE", f"/items/{bunny_item}/played", headers=phone)
+        # Plugins hear that it began and stopped: both words are let through before the next checks count them.
+        for _ in range(50):
+            if len(plugin_heard()) >= told_before + 2:
+                break
+            time.sleep(0.1)
         mine = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"][0]
         check("the owner sees that the film was taken along, once, and that is no film watched",
               [r.get("what") for r in mine["recent"][:2]].count("kept") == 1 and mine["recent"][0].get("title") == "Big Buck Bunny"
