@@ -132,6 +132,28 @@ async fn static_handler(uri: Uri, req_headers: axum::http::HeaderMap) -> Respons
     res
 }
 
+/// `GET /tv`: the pages for a television's browser and remote, under `/tv/`.
+async fn tv_redirect() -> Response {
+    (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, "/tv/")]).into_response()
+}
+
+/// `GET /tv/`: the television pages' first page.
+async fn tv_index(req_headers: axum::http::HeaderMap) -> Response {
+    static_handler(Uri::from_static("/tv/index.html"), req_headers).await
+}
+
+/// `GET /tv/hello`: tells the app on an LG or Samsung television that a Kinoteka server with television pages is at
+/// this address, before the app opens them. The app's own first page is a file on the television, so every origin
+/// may read this; it says nothing but that, not even the server's name.
+async fn tv_hello() -> Response {
+    let mut res = Json(json!({ "product": "kinoteka", "tv": 1 })).into_response();
+    let h = res.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
 async fn api_not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "error": "no such endpoint" }))).into_response()
 }
@@ -177,6 +199,10 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
     // A television that finds the library by DLNA has nobody signed in. These answer only on the home network,
     // and only while the owner has DLNA switched on; they check that themselves.
     if pattern.starts_with("/dlna/") {
+        return Need::Anyone;
+    }
+    // The television pages are files of the web client like any other, and say nothing by themselves.
+    if matches!(pattern, "/tv" | "/tv/" | "/tv/hello") && matches!(*method, Method::GET | Method::HEAD) {
         return Need::Anyone;
     }
     let Some(p) = pattern.strip_prefix("/api/v1") else { return Need::Admin };
@@ -566,6 +592,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .merge(crate::dlna::routes())
+        .route("/tv", get(tv_redirect))
+        .route("/tv/", get(tv_index))
+        .route("/tv/hello", get(tv_hello))
         .fallback(static_handler)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -574,6 +603,22 @@ pub fn router(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_television_pages_are_as_open_as_the_web_client() {
+        for (method, pattern, path) in [
+            (Method::GET, Some("/tv"), "/tv"),
+            (Method::GET, Some("/tv/"), "/tv/"),
+            (Method::HEAD, Some("/tv/hello"), "/tv/hello"),
+            (Method::GET, None, "/tv/js/base.js"),
+            (Method::GET, None, "/js/old-browser.js"),
+        ] {
+            assert_eq!(need(&method, pattern, path), Need::Anyone, "{method} {path}");
+        }
+        // Asking is all there is: nothing may be sent there, and the API stays as closed as it was.
+        assert_eq!(need(&Method::POST, Some("/tv/hello"), "/tv/hello"), Need::Admin);
+        assert_eq!(need(&Method::GET, None, "/api/tv"), Need::Admin);
+    }
 
     #[test]
     fn host_guard() {

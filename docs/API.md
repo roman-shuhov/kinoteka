@@ -243,6 +243,19 @@ With DLNA switched on, smart televisions, game consoles and players such as VLC 
 
 Televisions browse folders: `0` the top, `L{id}` a library of films, shows or home videos, `F{id}` a show, a season or a folder, `I{id}` something that plays, `C` the collections, `K{id}` one, `R` the newest sixty. Photos and hidden titles are never listed. A file most televisions cannot play as it is (DTS or TrueHD sound, 10-bit H.264, AV1, VP9) has the converted stream first. Each television that browses or plays is a device of platform `dlna` in `GET /devices`, named by what it says of itself; a film it starts is written in its log as `dlna`, and plugins hear `playback.started` with `television`. It cannot be let out: `PUT /devices/{id}` with `outside: true` is refused.
 
+### The television pages
+
+`/tv/` is a client of this API like any other, for a television's browser and remote. It is made of plain files (`web/tv/`), served like the web client's and as open as they are. Beyond the API it needs two things from the server:
+
+| Call | What it does |
+|---|---|
+| `GET /tv/` | The pages. `GET /tv` leads there |
+| `GET /tv/hello` | `{"product": "kinoteka", "tv": 1}`: a server with television pages is at this address. An app's first page asks it before opening them. That page is a file on the television, so the answer may be read from any origin (`Access-Control-Allow-Origin: *`); it says nothing else, not even the server's name |
+
+The pages take two things from the address they are opened with. `?shell=webos` or `?shell=tizen` says Kinoteka's app on that television opened them: Back on the first page then leaves the app, and their Settings offer to choose another server (which goes back one page, to the app's own, with `window.name` set to `kinoteka:choose`). `&name=` is what the television pairs as.
+
+They pair with `POST /devices` (`platform` `webos`, `tizen`, or `tv` for any other browser), keep the token in the browser's own storage, and ask `POST /files/{id}/playback` like every client, saying what the television decodes. Televisions' browsers under-report what they play, so on webOS and Tizen the usual formats (H.264, AAC, MP3, AC-3, E-AC-3, in MP4 or MKV) are taken for granted, and a file that then fails is asked for again as H.264 and AAC in MP4, at 1080p or less.
+
 ## Changing things
 
 | Request | Effect |

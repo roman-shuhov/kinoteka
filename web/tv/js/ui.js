@@ -1,0 +1,232 @@
+/* The pieces pages are made of: tiles, buttons, lists to choose from, and the pile of pages itself. */
+(function () {
+  'use strict';
+  var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
+
+  // ── Pages ───────────────────────────────────────────────────────────────
+  // A page: {el, start(), again(), stop(), onKey, onBack, onEdge}. Pages pile up; Back takes the top one away.
+  var nav = KT.nav = { stack: [] };
+  var app = function () { return document.getElementById('app'); };
+
+  nav.open = function (page) {
+    var under = nav.stack[nav.stack.length - 1];
+    if (under) under.el.classList.add('under');
+    nav.stack.push(page);
+    app().appendChild(page.el);
+    page.layer = F.push(page.el, {
+      onKey: page.onKey,
+      onEdge: page.onEdge,
+      onBack: function () {
+        if (page.onBack && page.onBack() === true) return;
+        nav.back();
+      }
+    });
+    if (page.start) page.start();
+    return page;
+  };
+
+  nav.back = function () {
+    if (nav.stack.length < 2) {
+      KT.ask(t('Leave Kinoteka?'), [t('Stay'), t('Leave')]).then(function (answer) {
+        if (answer === 1) KT.platform.exit();
+      });
+      return;
+    }
+    var page = nav.stack.pop();
+    if (page.stop) page.stop();
+    F.pop(page.layer);
+    page.el.parentNode.removeChild(page.el);
+    var now = nav.stack[nav.stack.length - 1];
+    now.el.classList.remove('under');
+    if (!F.current) F.first();
+    if (now.again) now.again();
+  };
+
+  /** Takes every page away and starts over with this one. */
+  nav.reset = function (page) {
+    while (nav.stack.length) {
+      var old = nav.stack.pop();
+      if (old.stop) old.stop();
+      F.pop(old.layer);
+      if (old.el.parentNode) old.el.parentNode.removeChild(old.el);
+    }
+    return nav.open(page);
+  };
+
+  /** A page that slides: `inner` holds what scrolls under whatever is appended to `el` before `view`. */
+  KT.page = function (name) {
+    var inner = h('div', { 'class': 'inner' });
+    var view = h('div', { 'class': 'view' }, inner);
+    var el = h('div', { 'class': 'page ' + name }, view);
+    return { el: el, view: view, inner: inner };
+  };
+
+  // ── Buttons ─────────────────────────────────────────────────────────────
+  KT.button = function (label, act, kind) {
+    var el = h('div', { 'class': 'btn f' + (kind ? ' ' + kind : ''), role: 'button' }, label);
+    el._act = act;
+    return el;
+  };
+
+  // ── Tiles ───────────────────────────────────────────────────────────────
+  function art(src, width, title, alt) {
+    if (!src) return h('div', { 'class': 'blank' }, title || '');
+    var img = h('img', { src: KT.url(src, width), alt: alt || '' });
+    // A picture that does not come leaves the title in its place.
+    img.onerror = function () {
+      if (img.parentNode) img.parentNode.replaceChild(h('div', { 'class': 'blank' }, title || ''), img);
+    };
+    return img;
+  }
+
+  function progress(state) {
+    if (!state || state.played || !state.duration || !state.position) return null;
+    var part = Math.max(2, Math.min(100, Math.round(100 * state.position / state.duration)));
+    return h('div', { 'class': 'prog' }, h('i', { style: 'width:' + part + '%' }));
+  }
+
+  /** A film, a show, or a series of films standing for all of them. */
+  KT.tile = function (it, act, grouped) {
+    var series = grouped && it.series ? it.series : null;
+    var title = series ? series.name : it.title;
+    var sub = series ? KT.count(series.count, ['film', 'films'], ['фильм', 'фильма', 'фильмов'])
+      : (it.kind === 'show' && it.unplayed ? KT.count(it.unplayed, ['new episode', 'new episodes'], ['новая серия', 'новые серии', 'новых серий'])
+        : (it.year || ''));
+    var el = h('div', { 'class': 'tile f', role: 'button', 'aria-label': title },
+      h('div', { 'class': 'art' },
+        art(it.images && (it.images.poster || it.images.thumb), 320, title),
+        series ? h('div', { 'class': 'stack' }, String(series.count)) : null,
+        it.state && it.state.played ? h('div', { 'class': 'seen' }) : null,
+        progress(it.state)),
+      h('div', { 'class': 'name' }, title),
+      h('div', { 'class': 'sub' }, String(sub)));
+    el._act = function () { act(it, el); };
+    el._item = it;
+    return el;
+  };
+
+  /** A wide tile: an episode, an extra, something to go on with. */
+  KT.wide = function (options, act) {
+    var el = h('div', { 'class': 'wide f', role: 'button', 'aria-label': options.title },
+      h('div', { 'class': 'art' },
+        art(options.image, 480, options.title),
+        options.badge ? h('div', { 'class': 'badge' }, options.badge) : null,
+        options.seen ? h('div', { 'class': 'seen' }) : null,
+        progress(options.state)),
+      h('div', { 'class': 'name' }, options.title),
+      h('div', { 'class': 'sub' }, options.sub || ''));
+    el._act = function () { act(el); };
+    return el;
+  };
+
+  /** A collection: its own poster, a studio's logo, a person's portrait, or up to four of its films. */
+  KT.collectionTile = function (c, act) {
+    var picture;
+    if (c.kind === 'studio' && c.logo) {
+      picture = h('div', { 'class': 'art logo' }, art(c.logo, 320, c.name));
+    } else if (c.poster) {
+      picture = h('div', { 'class': 'art' }, art(c.poster, 320, c.name));
+    } else {
+      var covers = (c.covers || []).slice(0, 4);
+      picture = h('div', { 'class': 'art quad n' + covers.length },
+        covers.length ? KT.map(covers, function (src) { return art(src, 160, ''); }) : h('div', { 'class': 'blank' }, c.name));
+    }
+    var el = h('div', { 'class': 'tile f', role: 'button', 'aria-label': c.name },
+      picture,
+      h('div', { 'class': 'name' }, c.name),
+      h('div', { 'class': 'sub' }, KT.count(c.count, ['film', 'films'], ['фильм', 'фильма', 'фильмов'])));
+    el._act = function () { act(c, el); };
+    return el;
+  };
+
+  /** A row that slides sideways under a heading. */
+  KT.row = function (title, tiles, note) {
+    // A row is entered where it was left, and the first time at its start.
+    if (tiles.length) tiles[0].classList.add('lead');
+    var track = h('div', { 'class': 'track fg' }, tiles);
+    return h('div', { 'class': 'part' },
+      title ? h('h2', {}, title, note ? h('span', { 'class': 'note' }, note) : null) : null,
+      h('div', { 'class': 'row' }, track));
+  };
+
+  // ── Over the page ───────────────────────────────────────────────────────
+  var spinner = null, waits = 0;
+  /** Shows that something is on its way, after a moment (a quick answer never flashes it). */
+  KT.busy = function (on) {
+    waits = Math.max(0, waits + (on ? 1 : -1));
+    if (!spinner) {
+      spinner = h('div', { 'class': 'busy' }, h('i', {}));
+      document.body.appendChild(spinner);
+    }
+    KT.toggle(spinner, 'show', waits > 0);
+  };
+
+  var toast = null, toastTimer = null;
+  /** A line at the foot of the screen for a few seconds. */
+  KT.say = function (text) {
+    if (!toast) {
+      toast = h('div', { 'class': 'toast' });
+      document.body.appendChild(toast);
+    }
+    KT.put(toast, h('span', {}, text));
+    toast.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 4200);
+  };
+
+  /** A list to choose from. options: [{label, note, value, on}]. Answers the value, or undefined when left by Back. */
+  KT.pick = function (title, options) {
+    return new Promise(function (resolve) {
+      var list = h('div', { 'class': 'inner' });
+      var sheet = h('div', { 'class': 'sheet' }, h('h2', {}, title), h('div', { 'class': 'view' }, list));
+      var veil = h('div', { 'class': 'veil' }, sheet);
+      var layer;
+      var done = function (value) {
+        F.pop(layer);
+        document.body.removeChild(veil);
+        resolve(value);
+      };
+      var first = null;
+      KT.each(options, function (o) {
+        var row = h('div', { 'class': 'opt f' + (o.on ? ' picked' : '') },
+          h('span', { 'class': 'label' }, o.label), o.note ? h('span', { 'class': 'note' }, o.note) : null);
+        row._act = function () { done(o.value); };
+        if (o.on) first = row;
+        list.appendChild(row);
+      });
+      document.body.appendChild(veil);
+      layer = F.push(veil, { onBack: function () { done(undefined); } });
+      if (!F.set(first)) F.first(veil);
+    });
+  };
+
+  /** A question with a few answers. Answers the position of the one chosen; Back is the first. */
+  KT.ask = function (text, answers, detail) {
+    return new Promise(function (resolve) {
+      var buttons = h('div', { 'class': 'answers fg' });
+      var box = h('div', { 'class': 'sheet ask' }, h('h2', {}, text), detail ? h('p', {}, detail) : null, buttons);
+      var veil = h('div', { 'class': 'veil' }, box);
+      var layer;
+      var done = function (i) {
+        F.pop(layer);
+        document.body.removeChild(veil);
+        resolve(i);
+      };
+      KT.each(answers, function (label, i) {
+        buttons.appendChild(KT.button(label, function () { done(i); }, i === answers.length - 1 ? 'primary' : ''));
+      });
+      document.body.appendChild(veil);
+      layer = F.push(veil, { onBack: function () { done(0); } });
+      F.first(veil);
+    });
+  };
+
+  /** A whole page of one message, with what to do about it. */
+  KT.messagePage = function (title, text, buttons) {
+    var p = KT.page('message');
+    var row = h('div', { 'class': 'answers fg' });
+    KT.each(buttons || [], function (b, i) { row.appendChild(KT.button(b.label, b.act, i === 0 ? 'primary first' : '')); });
+    KT.put(p.inner, h('div', { 'class': 'mark' }), h('h1', {}, title), text ? h('p', {}, text) : null, row);
+    return { el: p.el, start: function () { F.first(); } };
+  };
+})();

@@ -689,7 +689,8 @@ function devicesSection(ctx, c, paired, outsideMode) {
         h('img', { class: 'qr', src: '/api/v1/connect/qr.svg', alt: t('A QR code with this address'), width: '176', height: '176' }),
         h('div', {}, h('p', { class: 'address' }, c.address),
           c.code ? h('p', { class: 'hint' }, t('Kinoteka’s apps for televisions find this server on their own on this network. Where one does not, type this code into it:'), ' ',
-            h('b', { class: 'code' }, c.code)) : null))] : null,
+            h('b', { class: 'code' }, c.code)) : null,
+          h('p', { class: 'hint' }, t('A television without the app can open this in its browser:'), ' ', h('b', {}, `${c.address.replace(/\/+$/, '')}/tv/`))))] : null,
     h('h3', {}, t('Paired apps')),
     paired.length
       ? [h('p', { class: 'hint' }, outsideMode === 'off'

@@ -15,6 +15,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -797,9 +798,11 @@ def main():
         check("once allowed, it watches from outside", "rows" in over_tls("GET", "/home", headers=roku))
         lg = call("POST", "/devices", {"name": "", "platform": "webos"}).get("device", {})
         samsung = call("POST", "/devices", {"name": "", "platform": "tizen"}).get("device", {})
+        other_tv = call("POST", "/devices", {"name": "", "platform": "tv"}).get("device", {})
         check("a television that pairs is named for what it is and stays at home",
-              (lg.get("name"), lg.get("outside"), samsung.get("name"), samsung.get("outside")) == ("LG TV", False, "Samsung TV", False), f"{lg} {samsung}")
-        for tv in (lg, samsung):
+              (lg.get("name"), lg.get("outside"), samsung.get("name"), samsung.get("outside"), other_tv.get("name"), other_tv.get("outside"))
+              == ("LG TV", False, "Samsung TV", False, "Television", False), f"{lg} {samsung} {other_tv}")
+        for tv in (lg, samsung, other_tv):
             call("DELETE", f"/devices/{tv.get('id')}", headers=owner)
         started = over_tls("POST", f"/files/{mfile['id']}/playback", {"caps": {"containers": ["mp4", "mkv"], "video": ["h264", "hevc"], "audio": ["aac"]}}, headers=roku)
         listed = call("GET", "/devices", headers=owner).get("devices", [])
@@ -921,6 +924,25 @@ def main():
         check("nothing for the photos, and nothing for outside", st_photo == 500 and st_away == 403, str([st_photo, st_away]))
         call("PUT", "/settings", {"dlna.enabled": False}, headers=owner)
         check("switched off, it is gone", dl("GET", "/dlna/description.xml")[0] == 404 and call("GET", "/dlna", headers=owner).get("running") is False)
+
+        print("The pages for a television's browser")
+        st, hd, tv_page = dl("GET", "/tv")
+        check("/tv leads to the television pages, with the web client's rules on what a page may load",
+              st == 200 and b'src="js/main.js"' in tv_page and "script-src 'self'" in (hd.get("Content-Security-Policy") or ""), f"{st} {tv_page[:120]}")
+        named = [u.decode() for u in re.findall(rb'(?:src|href)="([^"]+)"', tv_page)]
+        parts = [urllib.parse.urljoin("/tv/", u) for u in named]
+        named_css = [u.decode() for u in re.findall(rb'url\("([^"]+)"\)', dl("GET", "/tv/tv.css")[2])]
+        parts += [urllib.parse.urljoin("/tv/tv.css", u) for u in named_css]
+        missing = [u for u in parts if dl("GET", u)[0] != 200]
+        foreign = [u for u in named + named_css if "//" in u]
+        check("every file the pages name is there, and none of them is anywhere else", len(parts) >= 14 and not missing and not foreign, f"{missing} {foreign}")
+        st, hd, hello = dl("GET", "/tv/hello", headers={"Origin": "file://"})
+        check("an app's first page, which is a file on the television, may ask whether a server with these pages is here",
+              st == 200 and json.loads(hello) == {"product": "kinoteka", "tv": 1} and hd.get("Access-Control-Allow-Origin") == "*", f"{st} {hello[:120]}")
+        check("and that is all it is: nothing is taken there", dl("POST", "/tv/hello", "{}", headers={"Content-Type": "application/json"})[0] in (403, 405))
+        st, _, client = dl("GET", "/")
+        check("a browser too old for the web client is sent to the television pages",
+              st == 200 and b'<script nomodule src="/js/old-browser.js">' in client and b"/tv/" in dl("GET", "/js/old-browser.js")[2])
         call("PUT", "/access", {"home": "signin"}, headers=owner)
 
         print("Playing on a television")

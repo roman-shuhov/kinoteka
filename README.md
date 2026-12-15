@@ -320,7 +320,18 @@ Ready-made examples are in [`examples/plugins`](examples/plugins): an event log,
 
 ## Apps
 
-The server is built API-first so that native apps are thin clients: [docs/API.md](docs/API.md) describes the endpoints and the playback handshake. It announces itself on the home network (mDNS, `_kinoteka._tcp`), so an app at home finds it without being told; where an app is on another network, the few letters under *Settings → Phones and other devices* say where the server is (`xu` for 192.168.2.10), and the QR code there opens the web client on a phone. Today the bundled web client covers phones (add it to the home screen), desktops and TV browsers — it is fully usable with a remote's arrow keys, and `?tv=1` switches to a larger layout. Native Android/Android TV and iOS/tvOS apps are on the [roadmap](ROADMAP.md).
+The server is built API-first so that native apps are thin clients: [docs/API.md](docs/API.md) describes the endpoints and the playback handshake. It announces itself on the home network (mDNS, `_kinoteka._tcp`), so an app at home finds it without being told; where an app is on another network, the few letters under *Settings → Phones and other devices* say where the server is (`xu` for 192.168.2.10), and the QR code there opens the web client on a phone. Today the bundled web client covers phones (add it to the home screen), desktops and TV browsers — it is fully usable with a remote's arrow keys, and `?tv=1` switches to a larger layout. A television also has pages of its own, at `/tv/`. Native Android/Android TV and iOS/tvOS apps are on the [roadmap](ROADMAP.md).
+
+### In a television's browser
+
+`http://<server>:8321/tv/` is Kinoteka for a remote: films, shows and collections as tiles, a title's page with its seasons, extras and cast, search, and a player with sound tracks and subtitles. One thing is picked out at a time; the arrows move, OK opens, Back goes up. *Settings → Phones and other devices* shows the address to type.
+
+- **Old televisions too.** The pages are plain scripts with no build step, written for the browsers televisions keep for life (LG's webOS from 2016, Samsung's Tizen from 2017). A browser too old for the web client is sent to them from the server's address by itself.
+- **A television only watches.** It pairs by itself and is listed under *Settings → Phones and other devices* as an LG TV, a Samsung TV or a Television. It sees films and shows, never photos, changes nothing in the library, and stays at home. It cannot sign in, so the home network has to be *Open* or *Watch freely*.
+- **Converted films.** LG's and Samsung's browsers play the server's converted stream themselves; any other browser is handed hls.js from the web client's files, and only then.
+- **For apps.** An app for a television can be a first page that finds the server and opens these pages: `GET /tv/hello` tells it a server that has them is at an address ([docs/API.md](docs/API.md), "The television pages").
+
+They load nothing from anywhere but the server. Not yet run on a television: they are driven in Chrome at a television's size (`scripts/tv-walkthrough.py`).
 
 ## Updates and releasing
 
@@ -429,11 +440,14 @@ cargo test                                   # unit tests
 scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
 python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, names and languages, setup, updates
 python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
+python3 scripts/tv-walkthrough.py http://127.0.0.1:8321   # the television pages with a remote's keys (needs playwright and Chrome; see its first lines)
 ```
 
 Run as root (in a container, say), the smoke test also checks that the server hands its data folder over and gives up root; otherwise it checks the message for a folder it cannot write to.
 
 In debug builds the web client is read from `web/` at run time, so UI changes need no rebuild. There is no JavaScript build step.
+
+The television pages (`web/tv/`) are held to what a 2016 television's browser reads: JavaScript as it was in 2009 (`var` and `function`; no arrow functions, classes, template strings, `let`, `const`, `fetch` or modules, though `Promise` is there), flexbox with its `-webkit-` names, no CSS variables, grid, `gap` or `inset`, and keys told by `keyCode`. `for f in web/tv/js/*.js; do npx acorn@8 --ecma5 "$f" > /dev/null; done` catches newer syntax.
 
 ## Status
 
@@ -441,7 +455,7 @@ Version 0.3 adds the two install paths (container, systemd service), the setup w
 
 Checked on every change by this repository's workflows, on GitHub's Linux x86-64 machines: the unit tests, the end-to-end smoke test, and the container path for real: the image is built, started as a container and played from (`scripts/test-image.py`), and installed with `scripts/install.sh` on Docker Compose. The web client is driven in Chrome during development.
 
-Not yet run for real: playing on a television (casting, by the server at home and by the apps away from it, is tested against a stand-in Chromecast, `scripts/fake-chromecast.py`, written from the Cast protocol as other open-source senders speak it, and AirPlay in a browser with it made up; no Chromecast or Apple TV has played a film from it yet), DLNA (checked with requests written from the UPnP and DLNA specifications and from what Samsung televisions send; no television has browsed it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
+Not yet run for real: the television pages (driven in Chrome at a television's size with a remote's keys; no television's own browser has opened them yet), playing on a television (casting, by the server at home and by the apps away from it, is tested against a stand-in Chromecast, `scripts/fake-chromecast.py`, written from the Cast protocol as other open-source senders speak it, and AirPlay in a browser with it made up; no Chromecast or Apple TV has played a film from it yet), DLNA (checked with requests written from the UPnP and DLNA specifications and from what Samsung televisions send; no television has browsed it yet), `kinoteka install` on a machine with real systemd (it was run as root against a stand-in for `systemctl`), hardware encoding (implemented with automatic fallback, never run on real hardware), and the release workflow. TMDB, YouTube downloads through yt-dlp and GitHub releases are tested against local stand-ins: fetching in a title's language, and which answer of a search is taken for a title, are checked against a stand-in written from TMDB's documentation, not against TMDB itself. How many titles of a real library the automatic fetch places on its own is therefore not known yet, and the downloads of a run over the library were made by a stand-in for yt-dlp, not from YouTube. See [ROADMAP.md](ROADMAP.md) for what is next.
 
 ## License
 

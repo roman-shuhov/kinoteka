@@ -662,6 +662,7 @@ export default {
   'Point a phone’s camera at the code to open Kinoteka there, or type the address.': 'Наведите камеру телефона на код, чтобы открыть там Kinoteka, или введите адрес.',
   'A QR code with this address': 'QR-код с этим адресом',
   'Kinoteka’s apps for televisions find this server on their own on this network. Where one does not, type this code into it:': 'Приложения Kinoteka для телевизоров сами находят этот сервер в этой сети. Если какое-то не нашло, введите в нём этот код:',
+  'A television without the app can open this in its browser:': 'Телевизор без приложения может открыть в своём браузере:',
   'On a phone, point the camera at the code to open it. Added to the home screen from the browser’s menu, it opens like an app.': 'На телефоне наведите камеру на код, чтобы открыть. Если добавить на главный экран через меню браузера, она будет открываться как приложение.',
   'Anyone on the home network can still add accounts and change these switches. Choose “Watch freely” for the home network to require an admin sign-in for that.': 'В домашней сети любой по-прежнему может добавлять учётные записи и переключать эти настройки. Чтобы для этого требовался вход администратора, выберите для домашней сети «Смотреть свободно».',
   'Kinoteka, home': 'Kinoteka, главная',
