@@ -890,23 +890,33 @@ function dlnaSection(ctx, status, settings, tvs) {
 
 /** How a phone or a television app at home reaches the server: a QR code, the address, and the code an app takes;
  *  then every app paired with it, with what each watched. */
-function devicesSection(ctx, c, paired, outsideMode) {
+function devicesSection(ctx, c, paired, outsideMode, passes) {
   const row = (d) => {
     const where = d.outside_seen && d.outside_seen >= d.last_seen - 60 ? t`from outside, ${d.address}` : d.address;
     const owner = d.user ? d.user.name : t('the household');
     const recent = (d.recent || []).map((r) => h('li', {}, h('span', { class: 'when' }, fmt.ago(r.at)), ' ',
       r.what === 'television' ? t`${r.title} on a television` : r.what === 'kept' ? t`${r.title}, kept on the device` : r.title,
       r.outside ? h('span', { class: 'away' }, ` · ${t('away')}`) : null));
-    return h('li', { class: d.outside ? '' : 'pending' },
+    const ended = d.guest && d.ends_at && d.ends_at * 1000 <= Date.now();
+    // A guest's phone came by a pass: who it is, and until when. One of the household's phones may hand passes out.
+    const guestLine = d.guest ? (ended ? t('Guest, its pass has ended') : d.ends_at ? t`Guest until ${until(d.ends_at)}` : t('Guest, until taken back')) : null;
+    const phone = !d.guest && !['tvos', 'androidtv', 'roku', 'webos', 'tizen', 'tv', 'dlna'].includes(d.platform);
+    return h('li', { class: d.outside && !ended ? '' : 'pending' },
       h('div', { class: 'main' }, h('b', {}, d.name),
-        h('span', {}, [PLATFORMS[d.platform] ? t(PLATFORMS[d.platform]) : d.platform, owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
+        h('span', {}, [PLATFORMS[d.platform] ? t(PLATFORMS[d.platform]) : d.platform, guestLine || owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
         recent.length ? h('details', { class: 'fine' }, h('summary', {}, tn(d.played, 'Watched {0} time', 'Watched {0} times')), h('ul', { class: 'watched' }, recent)) : null),
-      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.outside, 'aria-label': t`${d.name} may watch away from home`,
+      d.guest ? null : h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: d.outside, 'aria-label': t`${d.name} may watch away from home`,
         onchange: (e) => run(null, async () => {
           await api.put(`/devices/${d.id}`, { outside: e.target.checked });
           toast(e.target.checked ? t`${d.name} may watch away from home` : t`${d.name} watches at home only`);
           ctx.refresh();
         }) }), h('span', {}, t('Away from home'))),
+      phone ? h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!d.share, 'aria-label': t`${d.name} hands out guest passes`,
+        onchange: (e) => run(null, async () => {
+          await api.put(`/devices/${d.id}`, { share: e.target.checked });
+          toast(e.target.checked ? t`${d.name} hands out guest passes` : t`${d.name} no longer hands out guest passes`);
+          ctx.refresh();
+        }) }), h('span', {}, t('Guest passes'))) : null,
       h('button', { class: 'btn small', type: 'button', onclick: () => renameDevice(ctx, d) }, t('Rename')),
       h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
         if (!await confirmDialog(t`Unpair ${d.name}?`, t('It stops working at once. Opening the app at home pairs it again.'), t('Unpair'), true)) return;
@@ -931,7 +941,67 @@ function devicesSection(ctx, c, paired, outsideMode) {
           : t('Apps pair by themselves the first time they open at home. The first phone or tablet may watch away from home at once; allow any other here.')),
         h('p', { class: 'hint' }, t('An app that may watch away from home may also keep films on its device, to watch where it cannot reach the server.')),
         h('ul', { class: 'list devices' }, paired.map(row))]
-      : h('p', { class: 'hint' }, t('No app has paired yet. An app pairs by itself the first time it opens on the home network.')));
+      : h('p', { class: 'hint' }, t('No app has paired yet. An app pairs by itself the first time it opens on the home network.')),
+    passesPart(ctx, passes, outsideMode));
+}
+
+const LASTS = [['hour', 'An hour'], ['day', 'A day'], ['week', 'A week'], ['always', 'Until taken back']];
+
+/** When a pass ends, as the clock here says it: "Today, 21:30", "Wed, 16 Dec, 09:00". */
+const until = (ts) => `${fmt.dayName(ts)}, ${fmt.time(ts)}`;
+
+/** Guest passes: watching handed to somebody else's phone for a while, as a QR code or a link; the passes handed
+ *  out, with the phone each paired, each taken back at a press. */
+function passesPart(ctx, passes, outsideMode) {
+  const lasts = h('select', { 'aria-label': t('How long') }, LASTS.map(([v, label]) => h('option', { value: v }, t(label))));
+  lasts.value = 'day';
+  const label = h('input', { type: 'text', maxlength: '60', placeholder: t('For whom (optional)'), autocomplete: 'off' });
+  const make = (e) => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      const made = await api.post('/devices/passes', { lasts: lasts.value, label: label.value.trim() });
+      label.value = '';
+      await showPass(made);
+      ctx.refresh();
+    });
+  };
+  const state = (p) => ({
+    waiting: t('Not used yet'),
+    in_use: p.device ? t`Used by ${p.device.name}` : t('In use'),
+    ended: t('Ended'),
+    lapsed: t('Never used'),
+    unpaired: t('Its phone was unpaired'),
+  }[p.state] || p.state);
+  const row = (p) => h('li', { class: p.state === 'ended' || p.state === 'lapsed' || p.state === 'unpaired' ? 'pending' : '' },
+    h('div', { class: 'main' }, h('b', {}, p.label || t(LASTS.find(([v]) => v === p.lasts)?.[1] || p.lasts)),
+      h('span', {}, [state(p), p.ends_at ? t`until ${until(p.ends_at)}` : t('until taken back'), p.made_by ? t`made by ${p.made_by}` : null].filter(Boolean).join(' · '))),
+    h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+      if (!await confirmDialog(t('Take this pass back?'), p.device ? t`${p.device.name} stops working at once.` : t('Its code stops working.'), t('Take back'), true)) return;
+      await run(null, async () => { await api.del(`/devices/passes/${p.id}`); toast(t('The pass is taken back')); });
+      ctx.refresh();
+    } }, t('Take back')));
+  return [h('h3', {}, t('Guest passes')),
+    h('p', { class: 'hint' }, t('A pass lets somebody else’s phone watch, at home and away, for as long as you choose: films and shows, live television, the online library, and films kept on the phone. Scanned or opened on their phone, it opens Kinoteka, or its store page first.')),
+    outsideMode === 'off' ? h('p', { class: 'hint bad' }, t('Outside access is off, so a guest can join and watch at home only.')) : null,
+    h('form', { class: 'btn-row', onsubmit: make }, lasts, label, h('button', { class: 'btn primary', type: 'submit' }, t('Make a pass'))),
+    passes.length ? h('ul', { class: 'list devices' }, passes.map(row)) : null];
+}
+
+/** A pass just made: its QR code and its link, shown this once. */
+async function showPass(made) {
+  const qr = h('div', { class: 'pass-qr' });
+  if (made.qr) qr.innerHTML = made.qr;
+  const link = h('input', { type: 'text', readonly: true, value: made.link, onfocus: (e) => e.target.select() });
+  const lasting = made.pass.ends_at ? t`It works until ${until(made.pass.ends_at)}.` : t('It works until you take it back.');
+  await dialog(t('Guest pass'), (close) => ({
+    body: h('div', { class: 'pass' }, qr,
+      h('p', {}, t('Point the guest’s phone camera at the code, or send them the link. It pairs one phone, once.'), ' ', lasting),
+      link),
+    footer: [
+      navigator.share ? h('button', { class: 'btn', type: 'button', onclick: () => navigator.share({ title: t('Kinoteka guest pass'), url: made.link }).catch(() => {}) }, t('Share')) : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => run(null, async () => { await navigator.clipboard.writeText(made.link); toast(t('Link copied')); }) }, t('Copy link')),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => close() }, t('Done'))],
+  }));
 }
 
 function pluginsSection(ctx, data, info) {
@@ -1041,10 +1111,11 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin, passes] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
     api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null),
-    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null), api.get('/pin').catch(() => null)]);
+    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null), api.get('/pin').catch(() => null),
+    api.get('/devices/passes').catch(() => ({ passes: [] }))]);
   // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
   const apps = paired.devices.filter((d) => d.platform !== 'dlna');
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
@@ -1065,7 +1136,7 @@ export async function settingsView(ctx) {
       onlineSection(ctx, library),
       televisionsSection(ctx, cast),
       dlnaSection(ctx, dlna, settings, tvs),
-      devicesSection(ctx, reach, apps, access.outside),
+      devicesSection(ctx, reach, apps, access.outside, passes.passes),
       deviceSection(),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),

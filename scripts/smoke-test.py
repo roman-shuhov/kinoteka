@@ -1047,14 +1047,62 @@ def main():
         call("DELETE", f"/devices/{second['device']['id']}", headers=owner)
         check("an unpaired device is cut off at once", over_tls("GET", "/home", headers=roku).get("http_error") == 401)
 
+        print("Guest passes")
+        # A phone the owner lets share hands out a pass; somebody else's phone redeems it from outside, watches until it
+        # ends, and is cut off when it is taken back.
+        import base64 as b64
+        refused_make = call("POST", "/devices/passes", {"lasts": "hour"}, headers=phone).get("http_error")
+        mine_self = call("GET", "/devices/self", headers=phone).get("device", {})
+        let_share = call("PUT", "/devices/self", {"share": True}, headers=phone)
+        made = call("POST", "/devices/passes", {"lasts": "hour", "label": "Anna"}, headers=phone)
+        link = made.get("link", "")
+        told = json.loads(b64.urlsafe_b64decode(link.split("#", 1)[-1] + "=" * (-len(link.split("#", 1)[-1]) % 4)) or b"{}") if "#" in link else {}
+        check("a phone hands out guest passes once it may: at home with the home network open it lets itself",
+              refused_make == 403 and mine_self.get("share") is False and mine_self.get("may_let_share") is True and let_share.get("ok") is True
+              and made.get("key", "").startswith("kp_") and link.startswith("https://kinotk.com/join#") and made.get("pass", {}).get("state") == "waiting"
+              and told.get("key") == made.get("key") and told.get("server", {}).get("id") and told.get("outside", {}).get("certificate") == presented
+              and told.get("until") == made["pass"].get("ends_at") and told.get("home", "").startswith("http://127.0.0.1"), str(made)[:300] + str(told)[:300])
+        call("PUT", "/access", {"outside": "devices"})
+        guest_join = {"key": made.get("key", ""), "name": "Anna's phone", "platform": "android"}
+        plain_redeem = call("POST", "/devices/redeem", guest_join, headers=outside).get("http_error")
+        wrong = over_tls("POST", "/devices/redeem", {**guest_join, "key": "kp_" + "x" * 43}, headers=outside)
+        joined = over_tls("POST", "/devices/redeem", guest_join, headers=outside)
+        guest_phone = {**outside, "Authorization": "Bearer " + joined.get("token", "")}
+        again = over_tls("POST", "/devices/redeem", {**guest_join, "name": "Someone else"}, headers=outside)
+        check("somebody else's phone redeems the pass from outside over the server's TLS, once; a wrong key or plain HTTP gets nobody in",
+              plain_redeem == 403 and wrong.get("http_error") == 403 and joined.get("token", "").startswith("kd_")
+              and joined.get("device", {}).get("guest") is True and joined["device"].get("ends_at") == made["pass"].get("ends_at")
+              and again.get("http_error") == 403 and "used already" in again.get("body", ""), str(joined)[:300] + str(again)[:200])
+        check("the guest watches from outside, as a paired phone does, and hands out nothing",
+              "rows" in over_tls("GET", "/home", headers=guest_phone)
+              and over_tls("POST", "/devices/passes", {"lasts": "hour"}, headers=guest_phone).get("http_error") == 403)
+        owner_sees = call("GET", "/devices/passes").get("passes", [])
+        phone_sees = call("GET", "/devices/passes", headers=phone).get("passes", [])
+        guests = [d for d in call("GET", "/devices").get("devices", []) if d.get("guest")]
+        check("an admin sees every pass and its guest; a phone sees the passes it handed out",
+              [p.get("state") for p in owner_sees] == ["in_use"] and owner_sees[0].get("device", {}).get("name") == "Anna's phone"
+              and owner_sees[0].get("made_by") == "Smoke iPhone" and len(phone_sees) == 1
+              and [(g.get("name"), g.get("outside"), g.get("ends_at") is not None) for g in guests] == [("Anna's phone", True, True)], str(owner_sees)[:300])
+        back = call("DELETE", f"/devices/passes/{made.get('pass', {}).get('id')}", headers=phone)
+        cut_off = over_tls("GET", "/home", headers=guest_phone).get("http_error")
+        check("taking the pass back cuts its guest off at once", back.get("unpaired") is True and cut_off == 403, str(back) + str(cut_off))
+        forever = call("POST", "/devices/passes", {"lasts": "always"})
+        kept_on = over_tls("POST", "/devices/redeem", {"key": forever.get("key", ""), "platform": "ios"}, headers=outside)
+        check("a pass may last until it is taken back", forever.get("pass", {}).get("ends_at") is None and kept_on.get("device", {}).get("ends_at") is None
+              and kept_on["device"].get("name") == "iPhone", str(kept_on)[:200])
+        call("DELETE", f"/devices/passes/{forever.get('pass', {}).get('id')}")
+        call("PUT", "/devices/self", {"share": False}, headers=phone)
+        call("PUT", "/access", {"outside": "signin"})
+
         call("PUT", "/access", {"home": "watch"})
         who = get("/auth/me")
         check("watch mode: home connections watch without sign-in", who["role"] == "viewer" and get("/home").get("http_error") is None, str(who)[:160])
         check("watch mode: managing needs an admin sign-in", call("PUT", "/settings", {"server.name": "x"}).get("http_error") == 403)
         r = call("DELETE", f'/users/{[u for u in call("GET", "/users", headers=owner)["users"] if u["name"] == "owner"][0]["id"]}', headers=owner)
         check("the last admin cannot be removed", r.get("http_error") == 400, str(r)[:160])
-        for _ in range(60):
-            if os.path.exists(probe_file) and len(open(probe_file).read().split()) >= 4:
+        # Every change of access runs the probe; the one that counts is the run after home went to watch mode.
+        for _ in range(100):
+            if os.path.exists(probe_file) and open(probe_file).read().split()[-2:] == ["403", "200"]:
                 break
             time.sleep(0.1)
         probes = open(probe_file).read().split() if os.path.exists(probe_file) else []
@@ -2945,9 +2993,13 @@ def main():
                   and "folder" not in live("GET", "/recordings"), str(refused) + str(fav) + str(starred))
             outside_view = live("GET", headers=away)
             outside_play = live("POST", f"/channels/{first}/play", {"caps": WEB}, headers=away)
-            check("away from home the channels are listed and not played",
-                  outside_view.get("watchable") is False and outside_view.get("channels") == 8 and outside_play.get("http_error") == 403
-                  and "home network" in outside_play.get("body", ""), str(outside_view)[:160] + str(outside_play)[:160])
+            away_listing = wait_for(lambda: (lambda st: st if st == 200 else None)(
+                live("GET", f"/play/{outside_play.get('play', 'x')}/index.m3u8", headers=away, raw=True)[0]), 20)
+            live("DELETE", f"/play/{outside_play.get('play', 'x')}", headers=away)
+            wait_for(lambda: open_at(101) == 0, 4)
+            check("away from home the channels are listed and played too, fetched and relayed by the server",
+                  outside_view.get("watchable") is True and outside_view.get("channels") == 8 and outside_play.get("method") == "hls"
+                  and away_listing == 200, str(outside_view)[:160] + str(outside_play)[:160])
 
             # Watching, as a visitor at home.
             before = tv_stats()["channels"].get("101", {}).get("opened", 0)

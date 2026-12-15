@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A guest pass to a Kinoteka library</title>
+<meta name="description" content="Somebody has shared their Kinoteka film library with you. Open it in the Kinoteka app.">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b1612">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<style>
+  .join { max-width: 34rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  .join h1 { font-size: clamp(1.7rem, 6vw, 2.4rem); margin: 0 0 .6rem; }
+  .join .until { color: var(--brass, #d9b76c); font-weight: 600; margin: 0 0 1.5rem; }
+  .join .actions { display: flex; flex-direction: column; gap: .75rem; margin: 1.5rem 0; }
+  .join .actions .btn { justify-content: center; text-align: center; }
+  .join ol { padding-left: 1.2rem; line-height: 1.6; }
+  .join .fine { font-size: .9rem; opacity: .75; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="wordmark" href="/" aria-label="Kinoteka, home">Kinoteka</a>
+  </div>
+</header>
+<main id="main" class="join">
+  <section id="pass" hidden>
+    <h1>You are invited to <span id="server">a Kinoteka library</span></h1>
+    <p class="until" id="until"></p>
+    <p class="lede">Somebody has shared their film library with you: films and shows, live television and more, on this phone, at home or anywhere.</p>
+
+    <div class="actions" id="android" hidden>
+      <a class="btn primary" id="android-open" href="#">Open in Kinoteka</a>
+      <p class="fine">Without Kinoteka on this phone, this takes you to Google Play first; once it is installed, Kinoteka opens with the pass.</p>
+    </div>
+
+    <div id="ios" hidden>
+      <div class="actions">
+        <a class="btn primary" id="ios-open" href="#">Open in Kinoteka</a>
+        <a class="btn" id="ios-store" href="https://apps.apple.com/app/id6846684048">Get Kinoteka from the App Store</a>
+      </div>
+      <ol>
+        <li>No Kinoteka yet? Get it from the App Store.</li>
+        <li>Come back to this page and press <b>Open in Kinoteka</b>.</li>
+      </ol>
+    </div>
+
+    <div id="elsewhere" hidden>
+      <p>Open this link on the phone or tablet that should join: send it to yourself, or scan the code on the screen it came from with that phone's camera.</p>
+      <p>Kinoteka is on the App Store and Google Play.</p>
+    </div>
+
+    <p class="fine">The pass pairs one phone, once. Its key stays on your phone: it is after the <code>#</code> of this page's address, which browsers never send to kinotk.com.</p>
+  </section>
+
+  <section id="nothing" hidden>
+    <h1>This is not a whole guest pass</h1>
+    <p class="lede">The link was cut short. Ask for it again, or scan its QR code with your phone's camera.</p>
+    <p><a class="btn" href="/">What is Kinoteka?</a></p>
+  </section>
+</main>
+<script>
+(() => {
+  const raw = location.hash.slice(1);
+  let pass = null;
+  try {
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), (c) => c.charCodeAt(0));
+    const text = new TextDecoder().decode(bytes);
+    pass = JSON.parse(text);
+  } catch (e) { pass = null; }
+  if (!pass || !pass.key || !pass.server) {
+    document.getElementById('nothing').hidden = false;
+    return;
+  }
+  document.getElementById('pass').hidden = false;
+  document.getElementById('server').textContent = pass.server.name || 'a Kinoteka library';
+  document.title = `A guest pass to ${pass.server.name || 'a Kinoteka library'}`;
+  const until = document.getElementById('until');
+  if (pass.until) {
+    const when = new Date(pass.until * 1000);
+    until.textContent = when.getTime() <= Date.now() ? 'This pass has ended: ask for a new one.'
+      : `Until ${when.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  } else {
+    until.textContent = 'Until it is taken back';
+  }
+  const ua = navigator.userAgent;
+  const android = /Android/i.test(ua);
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const app = 'group.termit.kinoteka';
+  if (android) {
+    // Chrome opens the app with the pass, or Google Play without it; Play hands the pass to the app's first start.
+    const play = `https://play.google.com/store/apps/details?id=${app}&referrer=${encodeURIComponent('kinoteka_pass=' + raw)}`;
+    document.getElementById('android-open').href =
+      `intent://join?p=${raw}#Intent;scheme=kinoteka;package=${app};S.browser_fallback_url=${encodeURIComponent(play)};end`;
+    document.getElementById('android').hidden = false;
+  } else if (ios) {
+    document.getElementById('ios-open').href = `kinoteka://join?p=${raw}`;
+    document.getElementById('ios').hidden = false;
+  } else {
+    document.getElementById('elsewhere').hidden = false;
+  }
+})();
+</script>
+</body>
+</html>

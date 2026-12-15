@@ -28,6 +28,7 @@ mod media;
 mod model;
 mod ops;
 mod outside;
+mod passes;
 mod pin;
 mod plugins;
 mod portal;

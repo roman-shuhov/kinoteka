@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -312,6 +312,27 @@ CREATE TABLE portal_matches(
 
 /// Version 18: a film pinned from the release calendar before the library has it: its details, trailers and extras,
 /// and no film (see `wanted`).
+/// Version 19: guest passes (see `passes`). A pass is a one-time key that pairs somebody else's phone as a guest, for a
+/// while or until it is taken back; a device the owner lets share may hand passes out.
+const SCHEMA_V19: &str = r#"
+ALTER TABLE devices ADD COLUMN guest INTEGER NOT NULL DEFAULT 0;   -- 1: paired by a guest pass
+ALTER TABLE devices ADD COLUMN ends_at INTEGER;                    -- a guest's: when its pass ends (NULL: when it is taken back)
+ALTER TABLE devices ADD COLUMN share INTEGER NOT NULL DEFAULT 0;   -- 1: may hand out guest passes
+CREATE TABLE guest_passes(
+  id INTEGER PRIMARY KEY,
+  key_hash TEXT NOT NULL UNIQUE,          -- SHA-256 of the pass's key; the key itself is never stored
+  label TEXT NOT NULL DEFAULT '',         -- whom it is for, as its maker wrote it
+  lasts TEXT NOT NULL,                    -- hour, day, week or always
+  made_at INTEGER NOT NULL,
+  made_by TEXT NOT NULL DEFAULT '',       -- an account's or a device's name
+  ends_at INTEGER,                        -- when the access it gives ends (NULL: when it is taken back)
+  redeem_by INTEGER NOT NULL,             -- when its key stops pairing anybody
+  made_by_device INTEGER REFERENCES devices(id) ON DELETE SET NULL,  -- the device that made it, if one did
+  device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,  -- the phone it paired
+  redeemed_at INTEGER
+);
+"#;
+
 const SCHEMA_V18: &str = r#"
 ALTER TABLE items ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0;   -- 1: pinned, no film yet: only its details, trailers and extras
 "#;
@@ -647,6 +668,9 @@ impl Db {
                 }
                 if version < 18 {
                     tx.execute_batch(SCHEMA_V18)?;
+                }
+                if version < 19 {
+                    tx.execute_batch(SCHEMA_V19)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

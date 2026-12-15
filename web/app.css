@@ -1150,3 +1150,7 @@ label.check input { margin-top: .2rem; accent-color: var(--brass); }
 .card.ghost:hover .pin-film, .card.ghost:focus-within .pin-film, .card.ghost .pin-film:focus-visible, .card.ghost .pin-film[disabled] { opacity: 1; }
 @media (hover: none) { .card.ghost .pin-film { opacity: 1; } }
 .card.ghost .pin-film svg { width: .95rem; height: .95rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* A guest pass just made: its QR code over its link. */
+.pass-qr svg { display: block; width: min(260px, 70vw); height: auto; margin: 0 auto 14px; border-radius: 12px; }
+.pass input[readonly] { width: 100%; font-family: ui-monospace, monospace; font-size: 0.8rem; }

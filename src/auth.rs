@@ -486,6 +486,16 @@ impl Auth {
     }
 
     /// Re-checks the password of a signed-in account (before changing it).
+    /// Counts an attempt at something guessed like a password (a guest pass's key) against the same limits.
+    pub fn admit_attempt(&self, seen: &Seen) -> Result<()> {
+        self.throttle.lock().unwrap().admit(seen.ip, seen.home, now())
+    }
+
+    /// The attempt was right: it is given back, as a correct password's is.
+    pub fn attempt_succeeded(&self, seen: &Seen) {
+        self.throttle.lock().unwrap().succeeded(seen.ip, seen.home);
+    }
+
     pub async fn confirm_password(&self, user: i64, password: &str, seen: &Seen) -> Result<()> {
         self.throttle.lock().unwrap().admit(seen.ip, seen.home, now())?;
         let _permit = self.gate.acquire().await.map_err(|_| AppError::unavailable("shutting down"))?;

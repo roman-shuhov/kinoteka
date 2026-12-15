@@ -17,19 +17,12 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// A channel is fetched for the house it is paid for: it is watched on the home network.
-fn at_home(who: &Who) -> Result<()> {
-    if !who.seen.home {
-        return Err(AppError::Forbidden("live television is watched on the home network".into()));
-    }
-    Ok(())
-}
-
 /// `GET /live`: whether there is any television here, and how its channels are grouped. What decides whether a
 /// client shows its Live TV tab at all.
 pub async fn summary(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
     let mut out = blocking(|| live::summary(&app))?;
-    out["watchable"] = json!(who.seen.home && !app.cfg.offline);
+    // At home and away: a channel is fetched by the server, for the house it is paid for, and relayed from there.
+    out["watchable"] = json!(!app.cfg.offline);
     // Who may add playlists and set recordings: whoever manages the server.
     out["can_manage"] = json!(who.is_admin());
     Ok(Json(out))
@@ -306,7 +299,6 @@ pub async fn play(
     Json(body): Json<PlayBody>,
 ) -> Result<Json<Value>> {
     live::check_online(&app.cfg)?;
-    at_home(&who)?;
     let ch = blocking(|| live::channel(&*app.db.get()?, id))?;
     let (source, target) = (ch.source_url.clone(), ch.url.clone());
     if !tokio::task::spawn_blocking(move || live::may_fetch(&source, &target)).await? {
@@ -340,8 +332,7 @@ fn viewer(app: &AppState, id: &str) -> Result<std::sync::Arc<live::stream::Viewe
 
 /// `GET /live/play/{id}`: how a viewer's stream is going, with what the channel shows now. Asking counts as
 /// watching.
-pub async fn play_status(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<String>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn play_status(State(app): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>> {
     let viewer = viewer(&app, &id)?;
     let mut out = app.live.streams.told(&viewer);
     out["channel"] = blocking(|| live::channel_json(&*app.db.get()?, viewer.channel, now())).unwrap_or(Value::Null);
@@ -350,12 +341,7 @@ pub async fn play_status(State(app): State<AppState>, Extension(who): Extension<
 }
 
 /// `GET /live/play/{id}/{file}`: the stream's playlist (`index.m3u8`) and the pieces it lists.
-pub async fn play_file(
-    State(app): State<AppState>,
-    Extension(who): Extension<Who>,
-    Path((id, file)): Path<(String, String)>,
-) -> Result<Response> {
-    at_home(&who)?;
+pub async fn play_file(State(app): State<AppState>, Path((id, file)): Path<(String, String)>) -> Result<Response> {
     let viewer = viewer(&app, &id)?;
     if file == "index.m3u8" {
         return Ok(text_response("application/vnd.apple.mpegurl", app.live.streams.playlist(&viewer).await?));

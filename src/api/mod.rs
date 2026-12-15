@@ -298,6 +298,12 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         "/live/play/{id}" if *method == Method::DELETE => Need::Viewer,
         // Pairing is for whoever may watch at home; the handler refuses it from outside.
         "/devices" if *method == Method::POST => Need::Viewer,
+        // A guest pass is redeemed by a phone nobody knows yet: its key is what lets it in (the handler counts wrong
+        // ones as wrong passwords). Passes are handed out by an admin or a phone allowed to: the handlers see to that.
+        "/devices/redeem" if *method == Method::POST => Need::Anyone,
+        "/devices/passes" if matches!(*method, Method::GET | Method::POST) => Need::Viewer,
+        "/devices/passes/{id}" if *method == Method::DELETE => Need::Viewer,
+        "/devices/self" if *method == Method::PUT => Need::Viewer,
         "/items/{id}/progress" | "/files/{id}/playback" | "/files/{id}/keep" | "/auth/password" | "/cast/play" | "/cast/control"
             if *method == Method::POST =>
         {
@@ -437,10 +443,13 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
     // A paired app's token is what lets a device in from outside, so it is looked at before anything is refused.
     let device = if plugin { None } else { token.as_deref().and_then(|t| app.devices.resolve(t, &seen)) };
     if !seen.home {
+        // A guest pass is redeemed from wherever its phone is, its key the credential: over the server's own TLS only.
+        let redeeming = *req.method() == Method::POST && path == "/api/v1/devices/redeem";
         let refused = match (modes.outside, &device) {
             (Outside::Off, _) => Some(Refused::Off),
             (_, Some(d)) if !d.outside => Some(Refused::DeviceNotAllowed),
             (_, Some(_)) if !seen.https => Some(Refused::Plain),
+            (_, None) if redeeming => (!seen.https).then_some(Refused::Plain),
             (Outside::Devices, None) => Some(Refused::DevicesOnly),
             _ => None,
         };
@@ -601,7 +610,10 @@ pub fn router(state: AppState) -> Router {
         .route("/access", get(auth::access_get).put(auth::access_put))
         .route("/access/outside/lookup", post(auth::outside_lookup))
         .route("/devices", get(devices::list).post(devices::pair))
-        .route("/devices/self", get(devices::this_one))
+        .route("/devices/self", get(devices::this_one).put(devices::this_one_update))
+        .route("/devices/passes", get(devices::passes_list).post(devices::pass_make))
+        .route("/devices/passes/{id}", delete(devices::pass_take_back))
+        .route("/devices/redeem", post(devices::redeem))
         .route("/devices/{id}", put(devices::update).delete(devices::remove))
         .route("/devices/{id}/log", get(devices::log))
         .route("/setup", get(system::setup_state))

@@ -35,6 +35,11 @@ pub struct Device {
     pub user: Option<UserRef>,
     /// May connect from outside the home network.
     pub outside: bool,
+    /// Paired by a guest pass (see `passes`): it watches until `ends_at`, and its token stops working then.
+    pub guest: bool,
+    pub ends_at: Option<i64>,
+    /// May hand out guest passes, as the owner allowed.
+    pub share: bool,
 }
 
 struct Cached {
@@ -97,7 +102,24 @@ impl Devices {
             "INSERT INTO devices(name, platform, token_hash, user_id, outside, created_at, last_seen, address) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
             params![name, platform, token_hash(&token), user.map(|u| u.id), first, t, seen.ip.to_string()],
         )?;
-        let device = Device { id: c.last_insert_rowid(), name, user: user.cloned(), outside: first };
+        let device =
+            Device { id: c.last_insert_rowid(), name, user: user.cloned(), outside: first, guest: false, ends_at: None, share: false };
+        Ok((device, token))
+    }
+
+    /// Pairs a guest's phone by its pass (see `passes::redeem`), wherever it is: it may come in from outside, and
+    /// watches until `ends_at`.
+    pub fn pair_guest(&self, c: &Connection, name: &str, platform: &str, ends_at: Option<i64>, seen: &Seen) -> Result<(Device, String)> {
+        let token = format!("{PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<32>()?));
+        let platform: String = platform.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(20).collect();
+        let name = clean_name(name, &platform);
+        let t = now();
+        c.execute(
+            "INSERT INTO devices(name, platform, token_hash, user_id, outside, created_at, last_seen, address, guest, ends_at)
+             VALUES(?1, ?2, ?3, NULL, 1, ?4, ?4, ?5, 1, ?6)",
+            params![name, platform, token_hash(&token), t, seen.ip.to_string(), ends_at],
+        )?;
+        let device = Device { id: c.last_insert_rowid(), name, user: None, outside: true, guest: true, ends_at, share: false };
         Ok((device, token))
     }
 
@@ -112,19 +134,26 @@ impl Devices {
         {
             let cache = self.cache.lock().unwrap();
             if let Some(c) = cache.get(&key) {
-                if c.checked.elapsed() < Duration::from_secs(2) && t - c.touched < 300 {
+                if c.checked.elapsed() < Duration::from_secs(2) && t - c.touched < 300 && !c.device.ends_at.is_some_and(|end| end <= t) {
                     return Some(c.device.clone());
                 }
             }
         }
         let found = crate::api::blocking(|| -> Option<Device> {
             let c = self.db.get().ok()?;
-            let (id, name, user_id, outside, last_seen): (i64, String, Option<i64>, bool, i64) = c
-                .query_row("SELECT id, name, user_id, outside, last_seen FROM devices WHERE token_hash=?1", [&key], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                })
+            type Row = (i64, String, Option<i64>, bool, i64, bool, Option<i64>, bool);
+            let (id, name, user_id, outside, last_seen, guest, ends_at, share): Row = c
+                .query_row(
+                    "SELECT id, name, user_id, outside, last_seen, guest, ends_at, share FROM devices WHERE token_hash=?1",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                )
                 .optional()
                 .ok()??;
+            // A guest whose pass has ended is nobody now.
+            if ends_at.is_some_and(|end| end <= t) {
+                return None;
+            }
             let user = match user_id {
                 Some(u) => Some(user_get(&c, u).ok()?),
                 None => None,
@@ -135,7 +164,7 @@ impl Devices {
                     params![t, seen.ip.to_string(), !seen.home, id],
                 );
             }
-            Some(Device { id, name, user, outside })
+            Some(Device { id, name, user, outside, guest, ends_at, share })
         });
         let mut cache = self.cache.lock().unwrap();
         match &found {
@@ -201,7 +230,7 @@ pub fn started_lately(c: &Connection, device: i64, item: i64, what: &str, seen: 
 pub fn list(c: &Connection, recent: i64) -> Result<Vec<Value>> {
     let mut stmt = c.prepare(
         "SELECT d.id, d.name, d.platform, d.user_id, u.name, d.outside, d.created_at, d.last_seen, d.address, d.outside_seen,
-                (SELECT COUNT(*) FROM device_log l WHERE l.device_id=d.id AND l.what<>'kept')
+                (SELECT COUNT(*) FROM device_log l WHERE l.device_id=d.id AND l.what<>'kept'), d.guest, d.ends_at, d.share
          FROM devices d LEFT JOIN users u ON u.id=d.user_id ORDER BY d.last_seen DESC, d.id DESC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -216,6 +245,9 @@ pub fn list(c: &Connection, recent: i64) -> Result<Vec<Value>> {
             "address": r.get::<_, String>(8)?,
             "outside_seen": r.get::<_, Option<i64>>(9)?,
             "played": r.get::<_, i64>(10)?,
+            "guest": r.get::<_, bool>(11)?,
+            "ends_at": r.get::<_, Option<i64>>(12)?,
+            "share": r.get::<_, bool>(13)?,
         }))
     })?;
     let mut out: Vec<Value> = rows.collect::<rusqlite::Result<_>>()?;
@@ -245,11 +277,18 @@ pub fn log_of(c: &Connection, device: i64, limit: i64, offset: i64) -> Result<Ve
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn update(c: &Connection, id: i64, name: Option<&str>, outside: Option<bool>) -> Result<()> {
-    let platform: String = c
-        .query_row("SELECT platform FROM devices WHERE id=?1", [id], |r| r.get(0))
+pub fn update(c: &Connection, id: i64, name: Option<&str>, outside: Option<bool>, share: Option<bool>) -> Result<()> {
+    let (platform, guest): (String, bool) = c
+        .query_row("SELECT platform, guest FROM devices WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .ok_or_else(|| AppError::not_found("no such device"))?;
+    if let Some(share) = share {
+        if share && (guest || stays_home(&platform)) {
+            // Passing access on is for the household's own phones.
+            return Err(AppError::bad("only the household's own phones and tablets hand out guest passes"));
+        }
+        c.execute("UPDATE devices SET share=?1 WHERE id=?2", params![share, id])?;
+    }
     if let Some(name) = name {
         c.execute("UPDATE devices SET name=?1 WHERE id=?2", params![clean_name(name, &platform), id])?;
     }
@@ -317,7 +356,7 @@ mod tests {
         assert_eq!(address, "203.0.113.9");
         assert!(outside_seen.is_some());
         // Allowed, renamed, removed: the change is seen at once.
-        update(&c, second.id, Some("Living room"), Some(true)).unwrap();
+        update(&c, second.id, Some("Living room"), Some(true), None).unwrap();
         devices.forget();
         let again = devices.resolve(&token2, &seen("192.168.1.30", true)).unwrap();
         assert!(again.outside);
@@ -347,7 +386,51 @@ mod tests {
         // The owner may still let a television out by hand.
         let c = devices.db.get().unwrap();
         let id: i64 = c.query_row("SELECT id FROM devices WHERE platform='androidtv'", [], |r| r.get(0)).unwrap();
-        update(&c, id, None, Some(true)).unwrap();
+        update(&c, id, None, Some(true), None).unwrap();
+        // A television does not hand out guest passes.
+        assert!(update(&c, id, None, None, Some(true)).is_err());
+    }
+
+    #[test]
+    fn a_guest_pass_pairs_one_phone_once_from_outside_until_it_ends_and_taking_it_back_unpairs_it() {
+        let (_dir, db) = db();
+        let devices = Devices::new(db.clone());
+        let c = db.get().unwrap();
+        let away = seen("203.0.113.50", false);
+        let made = crate::passes::make(&c, "hour", "Anna", "Roma", None).unwrap();
+        assert!(made.key.starts_with(crate::passes::PREFIX));
+        assert!(made.ends_at.is_some_and(|end| end > now() + 3500));
+        assert_eq!(crate::passes::list(&c, None).unwrap()[0]["state"], "waiting");
+        // A wrong key pairs nobody; the right one pairs a guest who may come in from outside, once.
+        assert!(crate::passes::redeem(&c, &devices, "kp_wrong", "Anna's phone", "android", &away).is_err());
+        let (guest, token) = crate::passes::redeem(&c, &devices, &made.key, "Anna's phone", "android", &away).unwrap();
+        assert!(guest.guest && guest.outside && !guest.share);
+        assert_eq!(guest.ends_at, made.ends_at);
+        assert!(crate::passes::redeem(&c, &devices, &made.key, "Someone else", "ios", &away).is_err());
+        assert_eq!(devices.resolve(&token, &away).map(|d| d.id), Some(guest.id));
+        let listed = crate::passes::list(&c, None).unwrap();
+        assert_eq!(listed[0]["state"], "in_use");
+        assert_eq!(listed[0]["device"]["name"], "Anna's phone");
+        // A guest does not pass access on.
+        assert!(update(&c, guest.id, None, None, Some(true)).is_err());
+        // Its pass ends: its token stops working at once.
+        c.execute("UPDATE devices SET ends_at=?1 WHERE id=?2", params![now() - 1, guest.id]).unwrap();
+        devices.forget();
+        assert!(devices.resolve(&token, &away).is_none());
+        // Another pass, taken back once used: its phone is unpaired.
+        let second = crate::passes::make(&c, "always", "", "Roma", None).unwrap();
+        assert!(second.ends_at.is_none());
+        let (other, token2) = crate::passes::redeem(&c, &devices, &second.key, "", "ios", &away).unwrap();
+        assert_eq!(other.name, "iPhone");
+        assert!(crate::passes::take_back(&c, second.id, None).unwrap());
+        devices.forget();
+        assert!(devices.resolve(&token2, &away).is_none());
+        // A phone takes back only what it handed out.
+        let (owner, _) = devices.pair("Roma's iPhone", "ios", None, &seen("192.168.1.20", true)).unwrap();
+        let mine = crate::passes::make(&c, "day", "", "Roma's iPhone", Some(owner.id)).unwrap();
+        assert_eq!(crate::passes::list(&c, Some(owner.id)).unwrap().len(), 1);
+        assert!(crate::passes::take_back(&c, made.id, Some(owner.id)).is_err());
+        assert!(!crate::passes::take_back(&c, mine.id, Some(owner.id)).unwrap());
     }
 
     #[test]
