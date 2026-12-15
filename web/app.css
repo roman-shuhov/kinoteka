@@ -167,11 +167,11 @@ select { appearance: none; padding-right: 2.2rem; background-image: linear-gradi
 /* Three lines: a long title (Harry Potter and the Philosopher's Stone) is read whole. */
 .card .title { margin-top: .5rem; font-weight: 500; font-size: .9375rem; line-height: 1.22; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; hyphens: auto; }
 .card .sub { color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* No artwork yet: an index card with the title typed on it. */
+/* No artwork yet: the title on a plain frame. (Ruled lines, as on an index card, read as a picture that failed.) */
 .blank { position: absolute; inset: 0; padding: 14% 10% 10%; display: flex; align-items: flex-start; font-weight: 500; line-height: 1.2; color: var(--ink-2);
-  background: repeating-linear-gradient(to bottom, transparent 0 1.55em, var(--line) 1.55em calc(1.55em + 1px)) 0 1.1em, var(--raise); overflow-wrap: anywhere; }
-/* On a wide card the title starts a line from the top, whatever the card's width. */
-.card.wide .blank, .episode .blank, .poster.wide .blank { padding: 1.1em 1.1em .8em; }
+  background: linear-gradient(160deg, var(--hi) 0%, var(--raise) 75%); overflow-wrap: anywhere; overflow: hidden; }
+/* On a wide card the title stands at the frame's foot, as on a film's own title card. */
+.card.wide .blank, .episode .blank, .poster.wide .blank { padding: .9em 1.1em; align-items: flex-end; }
 /* No poster, but a wide picture: that picture, with the name where a poster has its title. */
 .blank.still { padding: 0; align-items: flex-end; color: var(--ink); }
 .blank.still img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
