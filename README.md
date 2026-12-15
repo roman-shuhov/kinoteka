@@ -358,6 +358,10 @@ To publish your own builds:
 
 Builds made by that workflow look for updates in the repository they were built from; others can set it in Settings. In containers, self-update is off (`KINOTEKA_NO_SELF_UPDATE=1`): pull a new image instead.
 
+## What the server is doing
+
+Settings → Ops shows what the server has been doing since it started: the requests it answered and the data it sent, in the last hour minute by minute and in all; how long answers usually took, and how long the slow ones; the same by what was asked for (pages, lists and details, pictures, films and music); what is going on right now (films going out, conversions, scans, load, memory); and the room on each disk the data and the libraries are on, with what Kinoteka keeps there itself. Nothing of it is written down or sent anywhere: the count begins again with the server.
+
 ## Configuration
 
 | Flag | Environment | Default | |

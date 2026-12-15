@@ -760,6 +760,34 @@ def main():
         r = call("POST", "/update/check")
         check("offline mode blocks update checks", "offline" in (r["state"]["error"] or ""))
 
+        print("What the server has been doing")
+        ops = get("/ops")
+        kinds = {k["kind"]: k for k in ops["kinds"]}
+        check("every answer is counted by what was asked for, with its bytes and how long it was waited for",
+              ops["hour"]["requests"] == ops["total"]["requests"] > 100 and ops["hour"]["sent"] == ops["total"]["sent"] > 500_000
+              and kinds["data"]["requests"] > 50 and kinds["pictures"]["requests"] >= 3 and kinds["pictures"]["sent"] > 1000
+              and kinds["media"]["requests"] >= 5 and kinds["media"]["sent"] > 100_000
+              and sum(k["requests"] for k in ops["kinds"]) == ops["hour"]["requests"]
+              and ops["hour"]["usual_ms"] is not None and ops["hour"]["long_ms"] >= ops["hour"]["usual_ms"]
+              and ops["minutes"][-1]["ago"] == 0 and sum(m["requests"] for m in ops["minutes"]) == ops["hour"]["requests"]
+              and sum(m["sent"] for m in ops["minutes"]) == ops["hour"]["sent"], str(ops["hour"]) + str({k: (v["requests"], v["sent"]) for k, v in kinds.items()}))
+        call("GET", "/ping", headers={"Host": "attacker.example.com"}, raw=True)
+        call("GET", "/no-such-thing")
+        later = get("/ops")
+        check("what was turned away is counted, and looking at the count is not",
+              later["total"]["requests"] == ops["total"]["requests"] + 2 and get("/ops")["total"]["requests"] == later["total"]["requests"],
+              f'{ops["total"]["requests"]} then {later["total"]["requests"]}')
+        check("what failed is counted apart: a refusal is the asker's doing, not the server's", later["total"]["failed"] == 0, str(later["total"]))
+        held = [h for d in ops["disks"] for h in d["holds"]]
+        check("the disks the data and the libraries are on are told once each, with the room on them",
+              sorted(held) == ["Home videos", "Movies", "Photos", "Shows", "data"] and len(ops["disks"]) <= 2
+              and all(d["total"] >= d["free"] > 0 for d in ops["disks"])
+              and [k["what"] for k in ops["kept"]] == ["database", "artwork", "cache", "conversions"] and ops["kept"][0]["bytes"] > 10_000
+              and ops["kept"][2]["bytes"] > 0, str(ops["disks"]) + str(ops["kept"]))
+        check("…and what the machine is busy with right now",
+              ops["now"]["cores"] >= 1 and ops["now"]["scanning"] == 0 and isinstance(ops["now"]["playing"], int) and isinstance(ops["now"]["converting"], int)
+              and ops["uptime"] >= 1 and ops["version"] and ops["started_at"] > 1_700_000_000, str(ops["now"]))
+
         print("A folder that goes away (a disk unplugged, a network share offline)")
 
         def rescan():
@@ -2569,6 +2597,8 @@ def main():
         call("DELETE", f"/libraries/{dark_lib}", headers=home)
         off = call("GET", "/fetch")
         check("the automatic fetch is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
+        off = call("GET", "/ops")
+        check("what the server has been doing is the owner's business", off.get("http_error") in (401, 403), str(off)[:120])
         stand_in.shutdown()
         stand_in.server_close()
         r = call("GET", f"/items/{mid}/fetch/search", headers=home)

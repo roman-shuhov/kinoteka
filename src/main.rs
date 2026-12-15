@@ -24,6 +24,7 @@ mod install;
 mod lang;
 mod media;
 mod model;
+mod ops;
 mod outside;
 mod plugins;
 mod pull;
@@ -490,6 +491,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         access: access::Access::new(net_policy),
         cast: Arc::new(cast::Cast::default()),
         plays: flow::Plays::default(),
+        ops: Arc::new(ops::Ops::default()),
         dlna: dlna::Dlna::default(),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         devices: devices::Devices::new(db.clone()),

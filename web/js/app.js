@@ -6,6 +6,7 @@ import { installNavigation } from './nav.js';
 import { overlayOpen } from './overlay.js';
 import * as views from './views.js';
 import { settingsView } from './settings.js';
+import { opsView } from './ops.js';
 import { who, loadWho, signInForm, accountSheet } from './auth.js';
 import { stopMusic } from './music.js';
 import { setupWizard } from './setup.js';
@@ -169,7 +170,8 @@ async function render({ keepScroll = false, restore = false } = {}) {
     case 'calendar': tab = 'calendar'; view = calendarView(ctx); break;
     // The search has its place on the start page now, over the tiles; an old address goes there.
     case 'search': history.replaceState(null, '', `#/${api.query({ q: query.get('q') || '' })}`); tab = 'home'; view = views.homeView({ ...ctx, query: parseHash().query }); break;
-    case 'settings': view = settingsView(ctx); break;
+    // Settings, and beside them the owner's page of what the server is doing.
+    case 'settings': view = parts[1] === 'ops' && who.can_manage ? opsView(ctx) : settingsView(ctx); break;
     case 'setup': if (who.can_manage) { showSetup(); return; } view = views.homeView(ctx); break;
     default: view = Promise.resolve(h('div', { class: 'empty' }, h('h1', {}, t('Not here')), h('p', {}, t('There is no such page.')), h('a', { class: 'btn', href: '#/' }, t('Go to the start page'))));
   }

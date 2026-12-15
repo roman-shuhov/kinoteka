@@ -24,6 +24,42 @@ pub async fn ping(State(app): State<AppState>, Extension(who): Extension<Who>) -
     Json(json!({ "product": "kinoteka", "name": name, "version": VERSION, "id": id, "api": 1 }))
 }
 
+/// What the server is doing, for its owner: requests answered, bytes sent and how long answers took, over the last
+/// hour and since the start; what is going on right now; and the room on the disks its data and libraries are on.
+pub async fn ops(State(app): State<AppState>) -> Result<Json<Value>> {
+    let converting = app.hls.list().await.iter().filter(|s| s.running && !s.paused).count();
+    let mut out = app.ops.told();
+    let more = blocking(|| -> Result<Value> {
+        let c = app.db.get()?;
+        let mut places = vec![("data".to_string(), app.cfg.data_dir.clone())];
+        let mut stmt = c.prepare("SELECT name, paths FROM libraries ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (name, paths) = row?;
+            for path in serde_json::from_str::<Vec<String>>(&paths).unwrap_or_default() {
+                places.push((name.clone(), path.into()));
+            }
+        }
+        let disks: Vec<Value> = crate::ops::disks(&places)
+            .into_iter()
+            .map(|d| json!({ "path": d.path, "holds": d.holds, "total": d.total, "free": d.free }))
+            .collect();
+        let kept: Vec<Value> = app.ops.kept(&app.cfg).into_iter().map(|(what, bytes)| json!({ "what": what, "bytes": bytes })).collect();
+        let scanning = app.scanner.status().iter().filter(|s| s.running).count();
+        let mut now = crate::ops::machine();
+        now["playing"] = json!(app.plays.going_out());
+        now["converting"] = json!(converting);
+        now["scanning"] = json!(scanning);
+        Ok(json!({ "disks": disks, "kept": kept, "now": now }))
+    })?;
+    out["version"] = json!(VERSION);
+    out["started_at"] = json!(app.started_at);
+    for key in ["disks", "kept", "now"] {
+        out[key] = more[key].clone();
+    }
+    Ok(Json(out))
+}
+
 pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
     let tools = app.probed_tools().await;
     let sessions = app.hls.list().await;

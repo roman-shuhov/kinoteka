@@ -810,3 +810,77 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
   .cal-ring { max-width: 30rem; }
 }
 @media (prefers-reduced-motion: reduce) { .cal-ring .seg path { transition: none; } }
+
+/* ───────────── Ops: what the server is doing, from Settings ─────────────
+   Numbers first, then the hour minute by minute. One quiet hue for the columns: a step of the brass that sits
+   inside the band for marks on these surfaces (the brass itself is kept for what is focused or pressed). */
+.ops { --ops-mark: #b8964c; max-width: 66rem; }
+.ops section { margin-top: 2.4rem; }
+.ops section > h2 { font-size: 1.5rem; font-weight: 500; margin-bottom: .8rem; }
+.ops .hint { color: var(--ink-3); font-size: .875rem; margin-top: .7rem; max-width: 72ch; }
+.ops .bad { color: var(--alarm); display: inline-flex; align-items: center; gap: .35rem; }
+.ops .bad svg { width: 1.05em; height: 1.05em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ops-up { color: var(--ink-3); font-size: .9375rem; padding-bottom: .35rem; }
+.ops-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem; }
+.ops-tile { background: var(--raise); border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1rem 1rem; min-width: 0; }
+.ops-tile .label { color: var(--ink-2); font-size: .875rem; }
+.ops-tile .value { font-size: 2rem; font-weight: 600; line-height: 1.15; margin-top: .15rem; overflow-wrap: anywhere; }
+.ops-tile .aside { color: var(--ink-3); font-size: .875rem; margin-top: .2rem; }
+.ops-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: .75rem; margin-top: .75rem; }
+.ops-chart { margin: 0; background: var(--raise); border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1rem .8rem; min-width: 0; }
+.ops-chart figcaption { color: var(--ink-2); font-size: .875rem; margin-bottom: .7rem; }
+.ops-chart .frame { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem; }
+.ops-chart .ticks { display: flex; flex-direction: column; justify-content: space-between; text-align: right; color: var(--ink-3); font-size: .75rem;
+  font-variant-numeric: tabular-nums; line-height: 1; height: 8.5rem; margin: -.375rem 0; }
+/* Three hairlines, one off the surface: top, middle and the baseline the columns stand on. */
+.ops-chart .plot { position: relative; height: 8.5rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; cursor: crosshair;
+  background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 50% / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 100% / 100% 1px no-repeat; border-radius: 2px; }
+.ops-chart .plot:focus-visible { outline: 2px solid var(--brass); outline-offset: 4px; }
+/* A column is its slot less a gap of the surface on either side, and never thicker than a bar should be. */
+.ops-chart .col { height: 100%; display: flex; align-items: flex-end; justify-content: center; padding: 0 1px; }
+.ops-chart .col i { display: block; width: 100%; max-width: 24px; background: var(--ops-mark); border-radius: 4px 4px 0 0; min-height: 0; }
+.ops-chart .col.on { background: rgb(241 233 214 / .06); }
+.ops-chart .col.on i { background: var(--brass); }
+/* Under the plot, not under the numbers beside it. */
+.ops-chart .when { grid-column: 2; display: flex; justify-content: space-between; color: var(--ink-3); font-size: .75rem; margin-top: -.2rem; }
+.ops-tip { position: absolute; bottom: calc(100% + .35rem); transform: translateX(-50%); background: var(--deep); border: 1px solid var(--line); border-radius: 8px;
+  padding: .3rem .55rem; white-space: nowrap; pointer-events: none; font-size: .8125rem; color: var(--ink-2); z-index: 2; display: flex; gap: .5rem; align-items: baseline; }
+.ops-tip[hidden] { display: none; }
+.ops-tip b { color: var(--ink); font-weight: 600; font-size: .9375rem; }
+.ops-table { margin-top: .6rem; }
+.ops-table summary { color: var(--ink-2); font-size: .875rem; cursor: pointer; width: fit-content; }
+.ops-table summary:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; border-radius: 4px; }
+.ops-table .ops-grid { margin-top: .6rem; max-width: 34rem; }
+.ops-grid { width: 100%; border-collapse: collapse; font-size: .9375rem; }
+.ops-grid th, .ops-grid td { padding: .45rem .9rem .45rem 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ops-grid th:first-child { text-align: left; white-space: normal; }
+.ops-grid thead th { color: var(--ink-3); font-weight: 400; font-size: .875rem; border-bottom: 1px solid var(--line); }
+.ops-grid tbody th { font-weight: 500; }
+.ops-grid tbody th span { display: block; color: var(--ink-3); font-weight: 400; font-size: .8125rem; }
+.ops-grid tbody tr + tr th, .ops-grid tbody tr + tr td { border-top: 1px solid var(--line); }
+.ops-grid td.bad { display: table-cell; }
+.ops-scroll { overflow-x: auto; }
+.ops-disks { display: grid; gap: .2rem; max-width: 52rem; }
+.ops-disk { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(8rem, 1.2fr) auto; gap: .3rem 1.2rem; align-items: center; padding: .65rem 0; }
+.ops-disk + .ops-disk { border-top: 1px solid var(--line); }
+.ops-disk .what { min-width: 0; }
+.ops-disk .what b { font-weight: 500; display: block; }
+.ops-disk .what span { color: var(--ink-3); font-size: .8125rem; overflow-wrap: anywhere; }
+/* The track is a dim step of the fill's own hue, so the bar reads as one thing whatever its state. */
+.ops-disk .bar { height: 8px; border-radius: 4px; overflow: hidden; background: color-mix(in oklab, var(--glass) 24%, var(--raise)); }
+.ops-disk .bar i { display: block; height: 100%; background: var(--glass); border-radius: 4px; min-width: 4px; }
+.ops-disk.full .bar { background: color-mix(in oklab, var(--alarm) 24%, var(--raise)); }
+.ops-disk.full .bar i { background: var(--alarm); }
+.ops-disk .state { color: var(--ink-2); font-size: .875rem; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; font-variant-numeric: tabular-nums; }
+.ops-disk.gone { grid-template-columns: minmax(10rem, 1fr) auto; }
+@media (max-width: 700px) {
+  .ops-tile .value { font-size: 1.75rem; }
+  /* The bar drops under the name where the row is narrow. */
+  .ops-disk, .ops-disk.gone { grid-template-columns: minmax(0, 1fr); }
+  .ops-disk .state { align-items: flex-start; text-align: left; }
+  .ops-grid tbody th span { display: none; }
+  .ops-grid th, .ops-grid td { padding-right: .6rem; font-size: .875rem; white-space: normal; }
+  .ops-grid th:last-child, .ops-grid td:last-child { padding-right: 0; }
+  .ops-grid .wide, .ops-grid td.wide.bad { display: none; }
+}

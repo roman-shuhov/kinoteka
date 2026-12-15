@@ -834,7 +834,9 @@ export async function settingsView(ctx) {
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
   const name = h('input', { type: 'text', value: settings['server.name'] || 'Kinoteka', style: { maxWidth: '20rem' } });
   if (libs.libraries.some((l) => l.scan && (l.scan.running || (l.scan.queued && !l.scan.finished_at)))) ctx.later(() => ctx.refresh(), 2000);
-  return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
+  return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings')),
+    // What the server is doing: requests, data sent, how long answers take, room on the disks.
+    h('a', { class: 'btn', href: '#/settings/ops' }, t('Ops'))),
     h('div', { class: 'settings' },
       librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),
