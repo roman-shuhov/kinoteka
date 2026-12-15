@@ -255,6 +255,8 @@ Televisions browse folders: `0` the top, `L{id}` a library of films, shows or ho
 | `GET /tv/` | The pages. `GET /tv` leads there |
 | `GET /tv/hello` | `{"product": "kinoteka", "tv": 1}`: a server with television pages is at this address. An app's first page asks it before opening them. That page is a file on the television, so the answer may be read from any origin (`Access-Control-Allow-Origin: *`); it says nothing else, not even the server's name |
 
+The web client's own page sends a television's browser to `/tv/` before anything else loads (`web/js/to-tv.js`: by the user agent, or because the browser is too old for the web client), unless the address says `?tv=0` or `?tv=1`, which the web client remembers.
+
 The pages take two things from the address they are opened with. `?shell=webos` or `?shell=tizen` says Kinoteka's app on that television opened them: Back on the first page then leaves the app, and their Settings offer to choose another server (which goes back one page, to the app's own, with `window.name` set to `kinoteka:choose`). `&name=` is what the television pairs as.
 
 They pair with `POST /devices` (`platform` `webos`, `tizen`, or `tv` for any other browser), keep the token in the browser's own storage, and ask `POST /files/{id}/playback` like every client, saying what the television decodes. Televisions' browsers under-report what they play, so on webOS and Tizen the usual formats (H.264, AAC, MP3, AC-3, E-AC-3, in MP4 or MKV) are taken for granted, and a file that then fails is asked for again as H.264 and AAC in MP4, at 1080p or less. Where the answer to that is the film's own picture repackaged (`transcode.copy`) and it fails as well, the film is asked for once more with `"force_transcode": true`.

@@ -19,7 +19,7 @@
     name: name,
     /** Opened by the Samsung or LG app, not typed into a browser. */
     inShell: !!shell,
-    tv: name !== 'browser' || /\b(TV|SmartTV|SMART-TV|AFT[A-Z]|BRAVIA|CrKey|GoogleTV|HbbTV|VIDAA|NetCast|Philips|Hisense)\b/.test(ua),
+    tv: name !== 'browser' || /\b(TV|SmartTV|SMART-TV|Tizen|Web0S|WebOS|NetCast|NETTV|VIDAA|AFT[A-Z0-9]+|BRAVIA|CrKey|Chromecast|AppleTV|GoogleTV|HbbTV)\b/.test(ua),
     param: param
   };
 
