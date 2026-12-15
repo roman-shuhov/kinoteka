@@ -622,6 +622,18 @@ def main():
         t = time.time()
         st, hd, seg = call("GET", f"/hls/{sid}/seg-{at_40}.ts", raw=True)
         check("the copy starts at the requested position", st == 200 and seg[:1] == b"G" and len(seg) > 10_000 and time.time() - t < 5, f"{st} in {time.time() - t:.1f}s")
+        # How far ahead of the player the stream is made is told by where its segments start, which in a copy are no
+        # equal lengths: once more than was asked for is ready, the lead is one of the film's own stretches of segments.
+        ahead_from = lambda n: [sum(lengths[n + 1:r]) for r in range(n + 1, len(lengths) + 1)]
+        for _ in range(20):
+            so_far = get(f"/plays/{sid}").get("flow", {})
+            if so_far.get("ahead", 0) > 0:
+                break
+            time.sleep(0.25)
+        check("how far ahead of the player a copy is made is counted in the film's own segments, not in segments of one length",
+              so_far.get("requests") == 1 and so_far.get("bytes") == len(seg) and so_far.get("ahead", 0) > 0
+              and any(abs(so_far["ahead"] - a) < 0.06 for a in ahead_from(at_40)),
+              str([so_far, [round(a, 1) for a in ahead_from(at_40)], round(max(lengths), 3)])[:400])
         there = pictures(seg)
         st, hd, seg = call("GET", f"/hls/{sid}/seg-0.ts", raw=True)
         st2, hd, last = call("GET", f"/hls/{sid}/seg-{len(cuts) - 1}.ts", raw=True)

@@ -233,11 +233,12 @@ export async function playItem(item, opts = {}) {
     // The picture that goes out with what the whole film comes to in it; then what has gone, and how fast it goes.
     put('.tv-flow', [picture(now), whole(flow)]);
     put('.tv-gone', [flow ? gone(flow) : '']);
-    // How far away the television is from the server, and the server from this device; and, for a conversion,
-    // how much of it is ready beyond what the television has fetched.
-    put('.tv-times', [flow && flow.tv_ms ? t`Television ${wait(flow.tv_ms)}` : '', st.away.ms !== null ? t`Server ${wait(st.away.ms)}` : '',
-      flow && flow.ahead !== undefined ? t`${Math.round(flow.ahead)} s converted ahead` : '']);
     const converting = now.converted && !(now.transcode && now.transcode.copy);   // not a picture passed on untouched
+    // How far away the television is from the server, and the server from this device; and how much of the stream
+    // is ready beyond what the television has fetched: converted, or for a picture passed on untouched only made.
+    const ahead = flow && flow.ahead !== undefined ? Math.round(flow.ahead) : null;
+    put('.tv-times', [flow && flow.tv_ms ? t`Television ${wait(flow.tv_ms)}` : '', st.away.ms !== null ? t`Server ${wait(st.away.ms)}` : '',
+      ahead === null ? '' : converting ? t`${ahead} s converted ahead` : t`${ahead} s ready ahead`]);
     put('.tv-slow', [flow && converting && flow.wait_ms >= SLOW_MS ? t('The server converts more slowly than the film plays: a lower quality will keep up.') : '']);
     // The quality asked for, one press from changing it. A server that offers none has no button for it.
     const quality = mid.querySelector('.tv-quality');

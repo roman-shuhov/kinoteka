@@ -82,6 +82,7 @@ export default {
   'Television {0}': 'Телевизор {0}',
   'Server {0}': 'Сервер {0}',
   '{0} s converted ahead': 'готово на {0} с вперёд',
+  '{0} s ready ahead': 'готово на {0} с вперёд',
   '{0} s buffered': 'в буфере {0} с',
   '{0} frame dropped': forms('{0} кадр пропущен', '{0} кадра пропущено', '{0} кадров пропущено'),
   'The server converts more slowly than the film plays: a lower quality will keep up.': 'Сервер преобразует медленнее, чем идёт фильм: с качеством пониже он успеет.',
