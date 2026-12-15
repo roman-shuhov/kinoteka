@@ -698,7 +698,9 @@ pub fn load_guide(app: &App, id: i64) -> Result<()> {
     for link in &links {
         // A guide the playlist names is an address from the playlist, and held to the same rule as its channels.
         if !by_hand && !may_fetch(&src.url, link) {
-            last = Some(AppError::unavailable("the playlist names a guide on the home network, which a playlist from outside may not do"));
+            last = Some(AppError::unavailable(
+                "the playlist names a guide on the home network, which only a playlist read from the home network may do",
+            ));
             continue;
         }
         match read_guide(app, &src, link) {

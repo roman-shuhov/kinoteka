@@ -39,8 +39,9 @@ const LONGEST: i64 = 12 * 3600;
 const MOST_DUE: i64 = 500;
 /// After a channel dropped out of a recording, how long until it is fetched again.
 const AGAIN_AFTER: Duration = Duration::from_secs(5);
-/// A recording that came to less than this has nothing in it.
-const NOTHING: u64 = 64 * 1024;
+/// A recording that came to less than this has nothing in it: a transport stream's tables and not a second of
+/// sound. (A radio channel sends ten times as much in a second.)
+const NOTHING: u64 = 8 * 1024;
 /// The name of the library recordings are kept in, as it is made. The owner may rename it.
 pub const LIBRARY: &str = "Recorded";
 
@@ -53,6 +54,20 @@ pub struct Dvr {
     discard: Mutex<HashSet<i64>>,
     /// Recordings whose pieces are being joined.
     saving: Mutex<HashSet<i64>>,
+    /// The server is stopping: what is being recorded lets its channel go now, to be taken up again when the server
+    /// starts. Rung back once that is done.
+    closing: std::sync::atomic::AtomicBool,
+    closed: tokio::sync::Notify,
+}
+
+impl Dvr {
+    /// Lets every channel being recorded go, before the server stops. A recorder left to the very end would still
+    /// be writing when a server started again in its place began the next piece of the same recording.
+    pub async fn close(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(8), self.closed.notified()).await;
+    }
 }
 
 /// One row of what is to be recorded, is being recorded, or was.
@@ -209,9 +224,16 @@ fn work_dir(dir: &Path, id: i64) -> PathBuf {
 fn told(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let (id, channel, state): (i64, Option<i64>, String) = (r.get(0)?, r.get(1)?, r.get(9)?);
     let path: Option<String> = r.get(11)?;
-    // The title it became in the library, once the scan has seen its file.
+    // The title it became in the library, once the scan has seen its file and it has been given the programme's name
+    // (until then the library calls it by its file's name).
     let item: Option<i64> = match &path {
-        Some(path) if state == "recorded" => c.query_row("SELECT item_id FROM files WHERE path=?1", [path], |r| r.get(0)).optional()?,
+        Some(path) if state == "recorded" => c
+            .query_row(
+                "SELECT f.item_id FROM files f JOIN live_recordings r ON r.item_id=f.item_id WHERE f.path=?1 AND r.id=?2",
+                params![path, id],
+                |r| r.get(0),
+            )
+            .optional()?,
         _ => None,
     };
     let logo: bool = match channel {
@@ -478,6 +500,14 @@ fn set_state(db: &Db, id: i64, state: &str, note: Option<&str>) {
     }
 }
 
+/// Runs every one of these to its end, side by side.
+async fn all_at_once(all: Vec<impl std::future::Future<Output = ()> + Send + 'static>) {
+    let handles: Vec<_> = all.into_iter().map(tokio::spawn).collect();
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
 async fn end_gently(mut child: Child) {
     if let Some(pid) = child.id() {
         // SAFETY: plain kill(2) on a child process we own and have not reaped. Asked to stop, ffmpeg writes out
@@ -551,12 +581,16 @@ async fn save(app: Arc<App>, rec: Recording, dir: PathBuf, why_short: Option<Str
         Ok((path, size, duration)) => {
             // What was missed of it is said with it: a recording that is shorter than its programme says why.
             let wanted = (rec.stop - rec.start) as f64;
+            // A piece of its own each time the channel was fetched again: between two, something is missing.
             let dropped = match rec.parts {
                 0 | 1 => None,
-                2 => Some("the channel dropped out once while it was recorded".to_string()),
-                n => Some(format!("the channel dropped out {} times while it was recorded", n - 1)),
+                2 => Some("it has a gap, where the channel dropped out or the server was not running".to_string()),
+                n => Some(format!("it has {} gaps, where the channel dropped out or the server was not running", n - 1)),
             };
-            let note = why_short.or(dropped);
+            let note = match (why_short, dropped) {
+                (Some(short), Some(dropped)) => Some(format!("{short}; {dropped}")),
+                (short, dropped) => short.or(dropped),
+            };
             let note = note.filter(|_| rec.parts > 1 || duration < wanted * 0.9);
             let _ = crate::api::blocking(|| -> Result<()> {
                 app.db.get()?.execute(
@@ -601,8 +635,13 @@ async fn join(app: &Arc<App>, rec: &Recording, dir: &Path, work: &Path) -> std::
         .output()
         .await;
     let (rec2, dir2) = (rec.clone(), dir.to_path_buf());
-    let joined_ok =
-        matches!(&done, Ok(out) if out.status.success()) && tokio::fs::metadata(&joined).await.map(|m| m.len() > NOTHING).unwrap_or(false);
+    // Joined, it is a file that plays for as long as anything: what ffprobe says of it, not its size.
+    let joined_ok = matches!(&done, Ok(out) if out.status.success()) && {
+        let (ffprobe, probed) = (app.cfg.ffprobe.clone(), joined.clone());
+        tokio::task::spawn_blocking(move || crate::scan::probe::probe_file(&ffprobe, &probed).is_ok_and(|p| p.duration > 0.0))
+            .await
+            .unwrap_or(false)
+    };
     let from = if joined_ok {
         joined
     } else {
@@ -650,11 +689,12 @@ async fn join(app: &Arc<App>, rec: &Recording, dir: &Path, work: &Path) -> std::
 }
 
 /// What the library calls a recording once its file has been scanned: the programme's own name, what the guide
-/// said about it, and the channel, in place of the file's name. Held against later scans.
+/// said about it, and the channel, in place of the file's name. Held against later scans; a file that became
+/// another title (its library was made again, say) is named again.
 fn name_in_library(c: &Connection, at: i64) -> Result<usize> {
     let mut stmt = c.prepare(
         "SELECT r.id, f.item_id, r.title, r.description, r.channel_name FROM live_recordings r JOIN files f ON f.path=r.path
-         WHERE r.state='recorded' AND r.item_id IS NULL",
+         WHERE r.state='recorded' AND f.item_id IS NOT NULL AND r.item_id IS NOT f.item_id",
     )?;
     let found: Vec<(i64, i64, String, Option<String>, String)> =
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -674,31 +714,48 @@ fn name_in_library(c: &Connection, at: i64) -> Result<usize> {
 /// it drops out, ends what is over or was asked to end, and has the pieces joined. On an offline server there is
 /// nothing to record.
 pub async fn keep(app: Arc<App>) {
+    let dvr = &app.live.dvr;
     if app.cfg.offline {
+        // Nothing is ever recorded here, so there is never anything to let go of.
+        dvr.closed.notify_one();
         return;
     }
-    let dvr = &app.live.dvr;
     let mut active: HashMap<i64, Active> = HashMap::new();
     // Recordings whose channel dropped out, and when each is fetched again.
     let mut again: HashMap<i64, Instant> = HashMap::new();
     let mut first = true;
+    // The moment the next recording is due, so that it begins on that second and not a round of this loop later.
+    let mut next_due: Option<i64> = None;
     loop {
         if !first {
-            let _ = tokio::time::timeout(Duration::from_secs(3), dvr.wake.notified()).await;
+            let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            let wait = next_due.map_or(3.0, |due| (due as f64 - clock).clamp(0.05, 3.0));
+            let _ = tokio::time::timeout(Duration::from_secs_f64(wait), dvr.wake.notified()).await;
         }
         first = false;
+        if dvr.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            // Asked to stop, every recorder writes out what it holds, at the same time. Their recordings stay "in
+            // progress": the next start takes each up again in a piece of its own.
+            let children: Vec<Child> = active.drain().map(|(_, running)| running.child).collect();
+            all_at_once(children.into_iter().map(end_gently).collect()).await;
+            dvr.closed.notify_one();
+            return;
+        }
         let at = now();
         let (lead, tail) = crate::api::blocking(|| padding(&app.db));
-        let rows = crate::api::blocking(|| -> Result<Vec<Recording>> {
+        let rows = crate::api::blocking(|| -> Result<(Vec<Recording>, Option<i64>)> {
             let c = app.db.get()?;
             let _ = name_in_library(&c, at);
             let mut stmt = c.prepare(&format!(
                 "SELECT {COLUMNS} FROM live_recordings WHERE state IN ('recording', 'saving') OR (state='scheduled' AND start<=?1) ORDER BY start, id"
             ))?;
             let rows = stmt.query_map([at + lead], recording)?.collect::<rusqlite::Result<_>>()?;
-            Ok(rows)
+            let next: Option<i64> =
+                c.query_row("SELECT MIN(start) FROM live_recordings WHERE state='scheduled' AND start>?1", [at + lead], |r| r.get(0))?;
+            Ok((rows, next))
         });
-        let Ok(rows) = rows else { continue };
+        let Ok((rows, next)) = rows else { continue };
+        next_due = next.map(|start| start - lead);
         if rows.is_empty() && active.is_empty() {
             continue;
         }
@@ -801,7 +858,7 @@ pub async fn keep(app: Arc<App>) {
                             &app.db,
                             id,
                             "saving",
-                            Some("the channel's address is on the home network, which a playlist from outside may not name"),
+                            Some("the channel's address is on the home network, which only a playlist read from the home network may name"),
                         )
                     });
                     continue;
@@ -994,6 +1051,8 @@ mod tests {
                VALUES(4, 'First', 'Not scanned yet', 300, 400, 'recorded', '/rec/First/Other.mkv', 0);",
         )
         .unwrap();
+        // Scanned, and not named yet: a client is not sent to a title that still has its file's name.
+        assert_eq!(one(&c, 3).unwrap()["item"], Value::Null);
         assert_eq!(name_in_library(&c, 50).unwrap(), 1);
         let item: (String, String, String, Option<String>, Option<String>, String) = c
             .query_row("SELECT title, sort_title, search, overview, studio, locks FROM items WHERE id=5", [], |r| {
@@ -1017,5 +1076,17 @@ mod tests {
         );
         assert_eq!(one(&c, 4).unwrap()["item"], Value::Null);
         assert!(one(&c, 99).is_err());
+        // Its library made again, the file is another title, which is named in its turn.
+        c.execute_batch(
+            "INSERT INTO libraries(id, name, kind, created_at) VALUES(2, 'Recorded', 'homevideos', 0);
+             INSERT INTO items(id, library_id, kind, path, title, sort_title, search, added_at, updated_at)
+               VALUES(6, 2, 'video', '/rec/First/News (2026-12-14 18.00).mkv', 'News (2026-12-14 18.00)', 'n', 'n', 0, 0);
+             UPDATE files SET item_id=6 WHERE id=9;",
+        )
+        .unwrap();
+        assert_eq!(one(&c, 3).unwrap()["item"], Value::Null);
+        assert_eq!(name_in_library(&c, 70).unwrap(), 1);
+        assert_eq!(c.query_row("SELECT title FROM items WHERE id=6", [], |r| r.get::<_, String>(0)).unwrap(), "Вечерние новости");
+        assert_eq!(one(&c, 3).unwrap()["item"].as_i64(), Some(6));
     }
 }

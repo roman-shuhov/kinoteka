@@ -282,7 +282,7 @@ pub async fn play(
     let (source, target) = (ch.source_url.clone(), ch.url.clone());
     if !tokio::task::spawn_blocking(move || live::may_fetch(&source, &target)).await? {
         return Err(AppError::Forbidden(
-            "this channel's address is on the home network, which a playlist from outside may not name".into(),
+            "this channel's address is on the home network, which only a playlist read from the home network may name".into(),
         ));
     }
     let tools = app.probed_tools().await;

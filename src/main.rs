@@ -652,6 +652,8 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         let _ = stop_rx.await;
     }));
     shutdown.await;
+    // Recordings let their channels go first: they are taken up again by whatever starts next.
+    app.live.dvr.close().await;
     let _ = stop_tx.send(());
     // Open video streams would keep a graceful shutdown waiting forever.
     let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
