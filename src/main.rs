@@ -14,6 +14,7 @@ mod cast;
 mod config;
 mod datadir;
 mod db;
+mod demo;
 mod devices;
 mod discover;
 mod dlna;
@@ -97,6 +98,13 @@ struct ServeArgs {
     /// anything that arrives through a proxy is treated as coming from outside
     #[arg(long, env = "KINOTEKA_TRUSTED_PROXIES", value_delimiter = ',', global = true)]
     trusted_proxies: Vec<String>,
+    /// Run as a public demo of the library in this folder, as its demo.json describes: everyone may look and
+    /// watch from anywhere without signing in, nothing can be changed, and nothing is fetched from the internet
+    #[arg(long, env = "KINOTEKA_DEMO", global = true)]
+    demo: Option<PathBuf>,
+    /// Where a demo's players fetch the films its demo.json says are kept there, e.g. https://media.example.com
+    #[arg(long = "demo-media", env = "KINOTEKA_DEMO_MEDIA", global = true)]
+    demo_media: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -419,6 +427,7 @@ fn serve(args: ServeArgs) -> Result<()> {
     let data_dir = std::fs::canonicalize(&chosen)?;
     let net_policy = access::NetPolicy::from_args(&args.home_nets, &args.trusted_proxies)?;
     let env_or = |key: &str, default: &str| std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string());
+    let demo = args.demo.as_deref().map(|folder| demo::Demo::load(folder, args.demo_media.clone())).transpose()?;
     let cfg = Config {
         data_dir,
         bind: args.bind,
@@ -432,8 +441,9 @@ fn serve(args: ServeArgs) -> Result<()> {
             .map(|k| k.trim().to_string())
             .filter(|k| !k.is_empty()),
         ytdlp_args: args.ytdlp_args.split_whitespace().map(str::to_string).collect(),
-        offline: args.offline,
-        self_update: !args.no_self_update,
+        // A demo is open to everyone, and nobody may make it reach out or replace itself.
+        offline: args.offline || demo.is_some(),
+        self_update: !args.no_self_update && demo.is_none(),
         allowed_hosts: args.allowed_hosts.iter().map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty()).collect(),
         // Overridable so the test-suite can point at local stand-ins.
         tmdb_api: env_or("KINOTEKA_TMDB_API", "https://api.themoviedb.org/3"),
@@ -454,6 +464,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
+        demo,
     };
     for dir in [cfg.cache_dir(), cfg.meta_dir(), cfg.plugins_dir()] {
         std::fs::create_dir_all(&dir)?;
@@ -461,6 +472,11 @@ fn serve(args: ServeArgs) -> Result<()> {
     let db = db::Db::open(&cfg.db_path())?;
     if db.setting("server.id").is_none() {
         db.set_setting("server.id", &util::random_hex(8))?;
+    }
+    if let Some(demo) = &cfg.demo {
+        // The same name and id at every start, so that an app finds the demo again after it was set up anew.
+        db.set_setting("server.id", &demo.plan.id)?;
+        db.set_setting("server.name", &demo.plan.name)?;
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -479,6 +495,7 @@ fn serve(args: ServeArgs) -> Result<()> {
 /// into when the stop was caused by an update.
 async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Result<Option<PathBuf>> {
     let plugin_token = auth::new_token()?;
+    let demo_token = plugin_token.clone();
     let (events, plugin_host) = plugins::start(cfg.clone(), db.clone(), plugin_token.clone());
     let scanner = scan::Scanner::start(db.clone(), cfg.clone(), events.clone());
     let hls = media::hls::HlsManager::new(cfg.transcode_dir(), cfg.ffmpeg.clone());
@@ -623,8 +640,19 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     if cfg.offline {
         tracing::info!("offline mode: fetching, pulling, live television and update checks are disabled");
     }
+    if let Some(demo) = &cfg.demo {
+        tracing::info!(
+            "a public demo of {}: everyone may look and watch, nothing can be changed; films {}",
+            demo.folder.display(),
+            match &demo.media {
+                Some(m) => format!("named in {} are fetched from {m}", demo::PLAN),
+                None => "are sent by this server".into(),
+            }
+        );
+    }
     // Apps at home find the server by its announcement; one that listens only on this machine has nothing to announce.
-    if !cfg.bind.ip().is_loopback() {
+    // A demo is found by its address.
+    if !cfg.bind.ip().is_loopback() && cfg.demo.is_none() {
         let (name, id) = (app.db.setting_or("server.name", APP_NAME), app.db.setting("server.id").unwrap_or_default());
         let (bind, lan) = (cfg.bind, setup::reachable_ip(cfg.bind));
         let (name2, id2) = (name.clone(), id.clone());
@@ -678,6 +706,10 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     let server = tokio::spawn(tls::serve(listener, router, app.tls.clone(), async {
         let _ = stop_rx.await;
     }));
+    if cfg.demo.is_some() {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || demo::prepare(app, demo_token));
+    }
     shutdown.await;
     // Recordings let their channels go first: they are taken up again by whatever starts next.
     app.live.dvr.close().await;

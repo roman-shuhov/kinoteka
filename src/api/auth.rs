@@ -48,6 +48,8 @@ pub async fn me(State(app): State<AppState>, Extension(who): Extension<Who>) -> 
         "secure": who.seen.https,
         // A new server with an empty library offers its setup wizard to whoever may manage it.
         "setup_needed": who.is_admin() && blocking(|| crate::setup::needed(&app.db)),
+        // A public demo: everyone may look and watch, and nothing can be changed.
+        "demo": app.cfg.demo.is_some(),
     }))
 }
 

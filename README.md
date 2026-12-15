@@ -408,6 +408,8 @@ Settings → Ops shows what the server has been doing since it started: the requ
 | `--allowed-hosts` | `KINOTEKA_ALLOWED_HOSTS` | | Extra host names that count as home-network names |
 | | `KINOTEKA_RUN_AS` | `1000:1000` in the image | When started as root with a data folder that is new or root's: the user id (and group id) to hand it to and continue as |
 | | `KINOTEKA_TMDB_KEY` | | A TMDB key for this server; one saved in Settings takes its place |
+| `--demo` | `KINOTEKA_DEMO` | | Run as a public demo of the library in this folder (see [A public demo](#a-public-demo)) |
+| `--demo-media` | `KINOTEKA_DEMO_MEDIA` | | Where a demo's players fetch the films its `demo.json` says are kept there |
 
 Everything else (libraries, access switches and accounts, TMDB key, hooks, plugins, update repository) is set in the web client. Accounts and the access switches can also be managed from the command line, which is how you get back in after a forgotten password:
 
@@ -479,6 +481,16 @@ Limits worth knowing:
 - Once a proxy on the same machine is trusted, requests from that machine that do not come through the proxy count as outside too. Scripts on the server sign in for a token (see [docs/PLUGINS.md](docs/PLUGINS.md)); plugins get their own.
 - At home, reach the server by its address or a home-style name. Under your public name you are asked to sign in like everybody else, unless you list the name in `--allowed-hosts`.
 - Watch progress is shared by everyone; per-account progress is on the roadmap.
+
+## A public demo
+
+`kinoteka --demo <folder>` runs the server as a public demo of the library in that folder: everyone may look and watch, from anywhere and without signing in, and nothing can be changed. It is how [kinotk.com](https://kinotk.com) lets the apps try a library before anyone has a server of their own (`https://demo.kinotk.com`).
+
+The folder holds a `demo.json` that names its libraries (folders under it, of films or shows) and how the demo starts: collections someone made, films watched through, films begun and shows watched a few episodes in. The first time the server starts on an empty data folder it sets all that up through its own API, as an owner would, and answers `503` until it is done; after that it starts as it was. `site/demo/make-library.py` writes the demo.json of kinotk.com's library.
+
+In a demo, every request is that of someone who watches, away from home: a token or a proxy's word changes nothing. Reading what a viewer may read is open, except the owner's things (the TMDB key, the ways in, sessions) and televisions; asking how to play a film is answered; what a player tells of how far it got, or of a film watched, is taken and dropped; everything else is refused with `403` and `"demo": true`. Nothing is converted: a demo's films are made to be played as they are by every player. A demo never contacts the internet, never replaces itself and does not announce itself on the network.
+
+`--demo-media https://media.example.com` sends players elsewhere for the films' bytes: a film that demo.json lists under `media` (its path under the folder, and its name on that host) is answered with a redirect there. The server still reads its own copy of every file, which for such a film may be a stand-in of the same length, picture size and sound.
 
 ## Development
 

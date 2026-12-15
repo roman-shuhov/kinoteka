@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A public demo.** `kinoteka --demo <folder>` runs the server as a demo of the library in that folder, for everyone, from anywhere and without signing in: they may look and watch, and nothing can be changed. The folder's `demo.json` names its libraries, the collections someone made and what the household has watched, and the server sets that up through its own API at its first start (answering `503` until it is done). Every request is someone who watches away from home, whatever token or proxy comes with it; what a player tells of how far it got is dropped; the owner's things and everything that would change the server are refused with `403` and `"demo": true`; nothing is converted, nothing is fetched from the internet, and nothing is announced on the network. `--demo-media` sends players to another host for the films it names, with a redirect. `GET /ping` and `GET /auth/me` say `"demo": true`. kinotk.com's recording of the web client is set up the same way, from the same demo.json, so that the demo server apps open shows the same library.
+
 ## 0.3.0
 
 ### Added

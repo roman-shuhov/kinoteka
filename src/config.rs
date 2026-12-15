@@ -49,6 +49,8 @@ pub struct Config {
     pub themes_api: Vec<String>,
     /// Where the home's public address is looked up when the owner allows it, in order of preference.
     pub ip_lookup: Vec<String>,
+    /// A public demo of one folder's library: everyone watches, nobody changes anything (`--demo`).
+    pub demo: Option<crate::demo::Demo>,
 }
 
 impl Config {

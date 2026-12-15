@@ -47,6 +47,13 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
     let play = req.uri().query().and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("play=")));
     let play = play.and_then(|p| app.plays.get(p)).filter(|p| p.file == id && p.session.is_none());
     let file = load_file(&app, id)?;
+    // A demo's film kept on its media host is fetched from there.
+    if let Some(url) = app.cfg.demo.as_ref().and_then(|d| d.media_url(&file.path)) {
+        let mut res = StatusCode::FOUND.into_response();
+        res.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&url).map_err(|_| AppError::not_found("no such film"))?);
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+        return Ok(res);
+    }
     let path = std::path::Path::new(&file.path);
     // Browsers refuse QuickTime's own type even when they can play the content.
     let mime = match crate::scan::names::ext_of(path).as_str() {
@@ -146,13 +153,20 @@ async fn plan(app: &AppState, file: &FileRow, req: &PlayRequest, watched_from: O
     let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let mut decision = decide(&probe, std::path::Path::new(&file.path), req, &tools, hw_allowed);
+    if app.cfg.demo.is_some() {
+        // A demo converts nothing: its films are made to be played as they are, by every player.
+        decision.method = Method::Direct;
+    }
     if let (Method::Transcode(spec), Some(home)) = (&mut decision.method, watched_from) {
         if !pass_on(app, &tools, spec, &probe, file.id, home) && spec.may_copy && !spec.no_bigger && !home {
             decision.reasons.push("away from home a film this large is converted, so that no more is sent than before".into());
         }
     }
 
-    let qualities = probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default();
+    let qualities = match (&probe.video, &app.cfg.demo) {
+        (Some(v), None) => quality_options(v.height),
+        _ => Vec::new(),
+    };
     let mut out = json!({
         "file_id": file.id,
         "item_id": file.item_id,

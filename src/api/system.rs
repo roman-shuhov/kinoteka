@@ -21,7 +21,7 @@ pub async fn ping(State(app): State<AppState>, Extension(who): Extension<Who>) -
         return Json(json!({ "product": "kinoteka", "api": 1, "sign_in_required": true }));
     }
     let (id, name) = blocking(|| (app.db.setting("server.id").unwrap_or_default(), app.db.setting_or("server.name", APP_NAME)));
-    Json(json!({ "product": "kinoteka", "name": name, "version": VERSION, "id": id, "api": 1 }))
+    Json(json!({ "product": "kinoteka", "name": name, "version": VERSION, "id": id, "api": 1, "demo": app.cfg.demo.is_some() }))
 }
 
 /// What the server is doing, for its owner: requests answered, bytes sent and how long answers took, over the last

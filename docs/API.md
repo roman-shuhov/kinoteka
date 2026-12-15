@@ -63,6 +63,8 @@ The server sorts every connection into **home** or **outside** by its address (t
 | `GET /auth/sessions` (`?all=1` for admins) | Signed-in devices: `id`, `user`, `device`, `address`, `last_seen`, `current` |
 | `DELETE /auth/sessions/{id}` | Signs a device out (your own; any for admins) |
 
+A public demo (`kinoteka --demo`) answers otherwise: everyone is someone who watches, away from home, with nothing to sign in to. `GET /ping` and `GET /auth/me` say `"demo": true`. Asking how to play a film is answered, always as the file as it is (`direct`, with no qualities to choose), and a film kept on the demo's media host is answered at `GET /files/{id}/stream` with a `302` to it. What a player tells (`POST /items/{id}/progress`, `POST`/`DELETE /items/{id}/played`, `DELETE /hls/{sid}`, `POST /auth/logout`) is answered `204` and dropped. Everything that would change the server, and what only its owner sees (settings, accounts, devices, the TMDB key, `GET /connect`, `GET /cast`, sessions), is refused with `403` `{"demo": true}`. While the demo is being set up at its first start, the API answers `503` `{"demo": true}` with `Retry-After`.
+
 A session ends after thirty days without use. Viewers may use everything under *Browsing*, *Images* and *Playing* below, plus the watched and progress calls; the responses leave out server file paths for them. Everything under *Changing things* and *Server* needs an admin.
 
 ## Paired apps

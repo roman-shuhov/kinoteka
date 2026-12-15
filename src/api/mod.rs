@@ -419,6 +419,9 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
     if req.extensions().get::<Transport>().is_some_and(|t| t.tls) {
         seen.https = true;
     }
+    if let (Some(demo), false) = (&app.cfg.demo, plugin) {
+        return demo_guard(demo, seen, req, next, &path, is_api).await;
+    }
     let modes = app.auth.modes();
     // A paired app's token is what lets a device in from outside, so it is looked at before anything is refused.
     let device = if plugin { None } else { token.as_deref().and_then(|t| app.devices.resolve(t, &seen)) };
@@ -499,6 +502,42 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
     // A DLNA fault is an answer, sent with 500 as SOAP has it: it passes as it is.
     if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin && !path.starts_with("/dlna/") {
         // What went wrong inside the server (paths, SQL) is for admins and the log.
+        res = (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the server ran into a problem; its log has the details" })))
+            .into_response();
+    }
+    harden(&mut res);
+    res
+}
+
+/// A public demo's door: whoever comes, from wherever, may look and watch as one who watches at home without signing
+/// in, and is refused anything else (`crate::demo::answer`). Nobody is anybody: a token sent along is not looked at,
+/// and what a player tells of how far it got is dropped.
+async fn demo_guard(demo: &crate::demo::Demo, mut seen: Seen, mut req: Request, next: Next, path: &str, is_api: bool) -> Response {
+    use crate::demo::Answer;
+    // Nobody is at home in a demo, wherever the request seems to come from (a proxy in front of it, say).
+    seen.home = false;
+    let answer = if is_api && !demo.is_ready() {
+        let mut res =
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "the demo is being set up; it opens in a minute", "demo": true })))
+                .into_response();
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+        Some(res)
+    } else {
+        let pattern = req.extensions().get::<MatchedPath>().map(|m| m.as_str().to_string());
+        match crate::demo::answer(req.method(), pattern.as_deref(), path) {
+            Answer::Pass => None,
+            Answer::Quiet => Some(StatusCode::NO_CONTENT.into_response()),
+            Answer::Refuse => Some((StatusCode::FORBIDDEN, Json(json!({ "error": crate::demo::REFUSED, "demo": true }))).into_response()),
+        }
+    };
+    if let Some(mut res) = answer {
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        harden(&mut res);
+        return res;
+    }
+    req.extensions_mut().insert(Who { seen, user: None, session: None, role: Some(Role::Viewer), device: None });
+    let mut res = next.run(req).await;
+    if res.status() == StatusCode::INTERNAL_SERVER_ERROR {
         res = (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the server ran into a problem; its log has the details" })))
             .into_response();
     }

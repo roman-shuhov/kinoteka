@@ -3336,6 +3336,142 @@ def main():
             os.chmod(locked, 0o755)
             check("a data folder that cannot be written to is reported in plain words", refused.returncode != 0 and "cannot be written to" in refused.stderr, refused.stderr[-300:])
 
+        print("A public demo (a server of its own)")
+        demo_dir = os.path.join(tmp, "demo")
+        def clip(path, seconds):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c=0x203040:s=320x180:r=2:d={seconds}",
+                            "-f", "lavfi", "-i", f"anullsrc=r=22050:cl=mono", "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "16k", "-metadata:s:a:0", "language=eng", "-movflags", "+faststart", path],
+                           check=True)
+        long_film = os.path.join(demo_dir, "Movies", "Film One (2001)", "Film One (2001).mp4")
+        clip(long_film, 1800)
+        clip(os.path.join(demo_dir, "Movies", "Film Two (2002)", "Film Two (2002).mp4"), 20)
+        for n, name in [(1, "Pilot"), (2, "Second")]:
+            clip(os.path.join(demo_dir, "Shows", "Show One (2010)", "Season 01", f"Show One - S01E{n:02d} - {name}.mp4"), 12)
+        for folder, title, year, genre in [("Film One (2001)", "Film One", 2001, "Science Fiction"), ("Film Two (2002)", "Film Two", 2002, "Comedy")]:
+            with open(os.path.join(demo_dir, "Movies", folder, "movie.nfo"), "w") as f:
+                f.write(f'<?xml version="1.0" encoding="UTF-8"?>\n<movie><title>{title}</title><year>{year}</year><genre>{genre}</genre></movie>\n')
+        with open(os.path.join(demo_dir, "Movies", "Film One (2001)", "Film One (2001).en.srt"), "w") as f:
+            f.write("1\n00:00:01,000 --> 00:00:04,000\nHello\n")
+        plan = {"name": "The smoke test's demo", "id": "kinoteka-smoke-demo",
+                "libraries": [{"name": "Films", "kind": "movies", "path": "Movies"}, {"name": "Shows", "kind": "shows", "path": "Shows"}],
+                "collections": [{"name": "Rockets", "overview": "Science fiction.", "rule": 'genre:"Science Fiction"'},
+                                {"name": "Start here", "overview": "Two films.", "items": ["Film Two", "Film One"]}],
+                "watched": ["Film Two"], "progress": [{"title": "Film One", "fraction": 0.8}],
+                "episodes": [{"show": "Show One", "through": 1}],
+                "media": {"Movies/Film One (2001)/Film One (2001).mp4": "films/Film One – 2001.mp4"}}
+        with open(os.path.join(demo_dir, "demo.json"), "w") as f:
+            json.dump(plan, f)
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            demo_port = sk.getsockname()[1]
+        demo_api = f"http://127.0.0.1:{demo_port}/api/v1"
+        def demo_call(method, path, body=None, headers=None):
+            h = {"Content-Type": "application/json"} if body is not None else {}
+            h.update(headers or {})
+            req = urllib.request.Request(demo_api + path, data=json.dumps(body).encode() if body is not None else None, headers=h, method=method)
+            class Keep(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            try:
+                with urllib.request.build_opener(Keep).open(req, timeout=60) as r:
+                    payload = r.read()
+                    return r.status, r.headers, payload
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers, e.read()
+        demo_get = lambda path: json.loads(demo_call("GET", path)[2] or b"null")
+        demo_data = os.path.join(tmp, "demo-data")
+        demo_args = [binary, "--data", demo_data, "--bind", f"127.0.0.1:{demo_port}", "--demo", demo_dir, "--demo-media", "https://media.example.org/"]
+        demo_server = subprocess.Popen(demo_args, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(100):
+                try:
+                    early = demo_call("GET", "/home")
+                    break
+                except Exception:
+                    time.sleep(0.05)
+            check("a demo asks everyone to wait until it is set up",
+                  early[0] == 503 and json.loads(early[2]).get("demo") is True and early[1].get("Retry-After") == "30" or early[0] == 200, str(early[:1]))
+            for _ in range(300):
+                if demo_call("GET", "/home")[0] == 200:
+                    break
+                time.sleep(0.2)
+            ping, me = demo_get("/ping"), demo_get("/auth/me")
+            check("a demo says what it is, under the same id at every start",
+                  (ping.get("id"), ping.get("name"), ping.get("demo")) == ("kinoteka-smoke-demo", "The smoke test's demo", True), str(ping))
+            check("everyone in a demo watches, away from home, with nothing to sign in to",
+                  (me.get("role"), me.get("zone"), me.get("sign_in_required"), me.get("can_manage"), me.get("demo")) == ("viewer", "outside", False, False, True), str(me))
+            home = demo_get("/home")
+            films = {i["title"]: i for i in demo_get("/items?kind=movie&sort=title")["items"]}
+            two = demo_get(f"/items/{films['Film Two']['id']}")
+            check("a demo is set up as demo.json says: what was begun, watched and is next",
+                  [i["title"] for i in home["resume"]] == ["Film One"] and two["state"]["played"] is True
+                  and [i["title"] for i in home["next_up"]] == ["Second"], str({k: home[k] for k in ("resume", "next_up")})[:300])
+            cols = {c["name"]: c for c in demo_get("/collections")["collections"]}
+            start = demo_get(f"/collections/{cols['Start here']['id']}") if "Start here" in cols else {}
+            check("a demo's collections are made, the picked one in its order",
+                  {"Rockets", "Start here"} <= set(cols) and [i["title"] for i in start.get("items", [])] == ["Film Two", "Film One"], str(list(cols))[:200])
+            one = demo_get(f"/items/{films['Film One']['id']}")
+            fid = one["files"][0]["id"]
+            answer = json.loads(demo_call("POST", f"/files/{fid}/playback",
+                                          {"caps": {"containers": ["webm"], "video": ["vp9"], "audio": ["opus"], "max_height": 360}, "quality": "360", "start": 0})[2])
+            check("a demo converts nothing: every film is sent as it is, with no qualities to choose",
+                  answer.get("method") == "direct" and answer.get("qualities") == [] and answer.get("url", "").startswith(f"/api/v1/files/{fid}/stream"), str(answer)[:200])
+            moved = demo_call("GET", f"/files/{fid}/stream")
+            check("a film kept on the demo's media host is fetched from there",
+                  moved[0] == 302 and moved[1].get("Location") == "https://media.example.org/films/Film%20One%20%E2%80%93%202001.mp4", str(moved[:2]))
+            other = demo_get(f"/items/{films['Film Two']['id']}")["files"][0]["id"]
+            own = demo_call("GET", f"/files/{other}/stream")
+            check("a film the host does not keep is sent by the demo", own[0] == 200 and own[1].get("Content-Type") == "video/mp4" and len(own[2]) > 1000, str(own[:2]))
+            vtt = demo_call("GET", one["files"][0]["subtitles"][0]["url"].removeprefix("/api/v1"))
+            check("a demo's subtitles are its own to send", vtt[0] == 200 and b"Hello" in vtt[2], str(vtt[:2]))
+            refused = []
+            for method, path in [("GET", "/settings"), ("GET", "/users"), ("GET", "/devices"), ("GET", "/system/info"), ("GET", "/cast"),
+                                 ("GET", "/connect"), ("GET", "/calendar/key"), ("GET", "/auth/sessions"), ("GET", "/no/such/thing"),
+                                 ("POST", "/auth/login"), ("POST", "/devices"), ("POST", "/libraries"), ("PUT", "/settings"), ("POST", "/scan"),
+                                 ("POST", f"/files/{fid}/keep"), ("POST", f"/items/{one['id']}/hide"), ("POST", "/collections"),
+                                 ("POST", "/cast/play"), ("POST", "/cast/away"), ("DELETE", f"/items/{one['id']}/disk"), ("PUT", f"/items/{one['id']}")]:
+                status, _, body = demo_call(method, path, {} if method != "GET" else None)
+                if status != 403 or json.loads(body or b"{}").get("demo") is not True:
+                    refused.append(f"{method} {path}: {status}")
+            check("a demo refuses all that would change it, and what only its owner sees", not refused, "; ".join(refused))
+            told = [demo_call("POST", f"/items/{films['Film Two']['id']}/progress", {"position": 10, "duration": 20, "event": "pause"})[0],
+                    demo_call("DELETE", f"/items/{films['Film Two']['id']}/played")[0], demo_call("POST", f"/items/{one['id']}/played", {})[0]]
+            after = demo_get("/home")
+            check("what a visitor's player tells is taken and dropped",
+                  told == [204, 204, 204] and [i["title"] for i in after["resume"]] == ["Film One"]
+                  and demo_get(f"/items/{films['Film Two']['id']}")["state"]["played"] is True, str(told))
+            check("a token or a proxy's word makes nobody anybody in a demo",
+                  demo_call("GET", "/settings", headers={"Authorization": "Bearer " + "0" * 64})[0] == 403
+                  and demo_call("GET", "/settings", headers={"X-Forwarded-For": "192.168.1.5"})[0] == 403
+                  and demo_call("GET", "/home", headers={"Authorization": "Bearer nonsense"})[0] == 200)
+            web = urllib.request.urlopen(f"http://127.0.0.1:{demo_port}/", timeout=10)
+            check("a demo shows the web client to everyone", web.status == 200)
+            demo_server.terminate()
+            demo_server.wait(timeout=10)
+            demo_server = subprocess.Popen(demo_args, stdout=log, stderr=subprocess.STDOUT)
+            for _ in range(100):
+                try:
+                    again = demo_call("GET", "/collections")
+                    break
+                except Exception:
+                    time.sleep(0.05)
+            check("started again on its data, a demo is open at once and made nothing twice",
+                  again[0] == 200 and sorted(c["name"] for c in json.loads(again[2])["collections"] if c["name"] in ("Rockets", "Start here")) == ["Rockets", "Start here"]
+                  and demo_get("/ping").get("id") == "kinoteka-smoke-demo", str(again[:1]))
+        finally:
+            demo_server.terminate()
+            try:
+                demo_server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                demo_server.kill()
+        with open(os.path.join(demo_dir, "demo.json"), "w") as f:
+            json.dump({**plan, "libraries": [{"name": "Films", "kind": "movies", "path": "../Movies"}]}, f)
+        bad = subprocess.run([binary, "--data", os.path.join(tmp, "demo-bad"), "--bind", "127.0.0.1:1", "--demo", demo_dir], capture_output=True, text=True, timeout=30)
+        check("a demo whose demo.json reaches outside its folder does not start, and says why",
+              bad.returncode != 0 and "under the demo's folder" in bad.stderr, bad.stderr[-300:])
+
         print("Update bundles")
         keydir = os.path.join(tmp, "keys")
         os.makedirs(keydir)
