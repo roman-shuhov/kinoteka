@@ -258,18 +258,19 @@ def tmdb_answer(path, query):
         return {"id": STUDIO["id"], "name": STUDIO["name"], "description": "A studio founded in 1980 that makes films of every kind.",
                 "headquarters": "Burbank, California", "origin_country": "US", "homepage": "https://studio.example", "logo_path": "/studio-logo.png",
                 "parent_company": None}
+    if parts[:2] == ["discover", "movie"] and one("release_date.gte") and one("region"):
+        # The calendar by the days films came out in one country's cinemas: TMDB knowing fifty times as many. A film
+        # that first came out before the day `primary_release_date.gte` names is no film that came out then.
+        lo, hi, first = one("release_date.gte"), one("release_date.lte"), one("primary_release_date.gte", "0000")
+        films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
+                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi and t["date"] >= first]
+        return {"page": 1, "total_pages": 1, "total_results": len(films) * 50 + 3, "results": films}
     if parts[:2] == ["discover", "movie"] and one("primary_release_date.gte"):
         # The release calendar: the catalog's films of the stretch, and TMDB knowing a hundred times as many.
         lo, hi = one("primary_release_date.gte"), one("primary_release_date.lte")
         films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
                  for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
         return {"page": 1, "total_pages": 1, "total_results": len(films) * 100 + 7, "results": films}
-    if parts[:2] == ["discover", "movie"] and one("release_date.gte") and one("region"):
-        # The calendar by the days films came out in one country's cinemas: TMDB knowing fifty times as many.
-        lo, hi = one("release_date.gte"), one("release_date.lte")
-        films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
-                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
-        return {"page": 1, "total_pages": 1, "total_results": len(films) * 50 + 3, "results": films}
     if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
         return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
     if parts[0] == "movie" and len(parts) == 3 and parts[2] == "videos" and parts[1].isdigit() and ("movie", int(parts[1])) not in CATALOG:
@@ -2377,9 +2378,10 @@ def main():
         before = len(StandIn.asked)
         us = call("GET", f"/calendar/counts?ranges={stretch}&country=us", headers=home)
         asked_us = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/movie")]
-        check("a country's calendar goes by the days films came out in its cinemas",
+        check("a country's calendar goes by the days films came out in its cinemas, leaving out old films shown there again",
               (us.get("counts") or [{}])[0].get("tmdb") == len(in_year) * 50 + 3 and us.get("country") == "US"
-              and any(q.get("region") == ["US"] and q.get("release_date.gte") == [f"{year}-01-01"] and q.get("with_release_type") == ["2|3"] for q in asked_us),
+              and any(q.get("region") == ["US"] and q.get("release_date.gte") == [f"{year}-01-01"] and q.get("with_release_type") == ["2|3"]
+                      and q.get("primary_release_date.gte") == [f"{int(year) - 2}-01-01"] for q in asked_us),
               str(us)[:300] + str(asked_us)[:300])
         amy = [(d, i) for d, i in dated] + [(m[2], m[0]) for m in PEOPLE[1]["missing"]]
         first_year = min(d for d, _ in amy)[:4]

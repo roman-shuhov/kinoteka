@@ -204,6 +204,7 @@ impl Tmdb {
     /// a country (its two-letter code), by the day it came out in that country's cinemas.
     pub fn releases(&self, from: &str, to: &str, region: Option<&str>, page: u32) -> Result<Value> {
         let page = page.to_string();
+        let since = years_before(from, RERELEASE_YEARS);
         let mut query: Vec<(&str, &str)> = vec![
             ("sort_by", "popularity.desc"),
             ("include_adult", "false"),
@@ -213,7 +214,12 @@ impl Tmdb {
         ];
         match region {
             Some(region) => {
-                query.extend([("region", region), ("release_date.gte", from), ("release_date.lte", to), ("with_release_type", "2|3")])
+                query.extend([("region", region), ("release_date.gte", from), ("release_date.lte", to), ("with_release_type", "2|3")]);
+                // A film shown in the country's cinemas again years after it came out (an anniversary, a restored
+                // print) did not come out then: one that first came out long before the stretch is left out.
+                if let Some(since) = since.as_deref() {
+                    query.push(("primary_release_date.gte", since));
+                }
             }
             None => query.extend([("primary_release_date.gte", from), ("primary_release_date.lte", to)]),
         }
@@ -276,6 +282,21 @@ fn made_up_name(name: &str, number: i64) -> bool {
         (Some(word), Some(n), None) => word.chars().all(char::is_alphabetic) && n.trim_start_matches('#').parse::<i64>() == Ok(number),
         _ => false,
     }
+}
+
+/// How long after a film first came out a release of it in a country's cinemas can still be its coming out there,
+/// rather than its being shown again: a festival's film reaches some countries a year or more after its premiere.
+pub const RERELEASE_YEARS: i32 = 2;
+
+/// The day some years before a day written `YYYY-MM-DD`; the 29th of February goes to the 28th.
+pub fn years_before(day: &str, years: i32) -> Option<String> {
+    let (year, rest) = day.split_once('-')?;
+    let year: i32 = year.parse().ok()?;
+    if rest.len() != 5 {
+        return None;
+    }
+    let rest = if rest == "02-29" { "02-28" } else { rest };
+    Some(format!("{:04}-{rest}", year - years))
 }
 
 /// Whether a season's episodes lack a name or a description in the language asked for.
@@ -355,6 +376,14 @@ pub fn tv_certification(details: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_stretch_looks_back_two_years_for_films_that_first_came_out_before_it() {
+        assert_eq!(years_before("2026-01-01", RERELEASE_YEARS).as_deref(), Some("2024-01-01"));
+        assert_eq!(years_before("2024-02-29", 2).as_deref(), Some("2022-02-28"));
+        assert_eq!(years_before("2026-12-31", 2).as_deref(), Some("2024-12-31"));
+        assert_eq!((years_before("2026", 2), years_before("x-01-01", 2), years_before("2026-1-1", 2)), (None, None, None));
+    }
 
     #[test]
     fn image_paths_are_validated() {

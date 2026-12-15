@@ -1,6 +1,6 @@
 // The release calendar: a year as a ring of its months, zoomed out to its decade and to every decade of film, or in to
 // a month's weeks and a week's days. Each part of the ring says how many films came out then (TMDB's count, rough)
-// and how many of them are in the library; a month, a week or a day lists its films, the library's first and TMDB's
+// and how many of them are in the library; a year, a month, a week or a day lists its films, the library's first and TMDB's
 // best known after them, dimmed, in the order chosen: best known, rating, date or title. Films still to come are in it too.
 
 import { api } from './api.js';
@@ -143,8 +143,8 @@ function firstPick(p, list) {
   return list.find((x) => holds(x, today)) || list[0];
 }
 
-/** A month, week or day lists its films; a year or a decade has too many to list, and gives numbers. */
-const lists = (p) => p.level === 'month' || p.level === 'week' || p.level === 'day';
+/** A year, month, week or day lists its films (a year its best known); a decade has too many, and gives numbers. */
+const lists = (p) => p.level === 'year' || p.level === 'month' || p.level === 'week' || p.level === 'day';
 
 // ───────────────────────────── the ring ─────────────────────────────
 
@@ -485,7 +485,7 @@ export async function calendarView(ctx) {
     go(p, null);
   }
 
-  /** What the picked part holds: its numbers, and for a month, a week or a day its films. */
+  /** What the picked part holds: its numbers, and for a year, a month, a week or a day its films. */
   let shown = 0;
   async function showPart() {
     const mine = ++shown;
@@ -503,7 +503,7 @@ export async function calendarView(ctx) {
       !c.own ? null : c.tmdb != null ? tn(c.own, '{0} of them is in your library', '{0} of them are in your library', c.own)
         : tn(c.own, '{0} in your library', '{0} in your library', c.own)].filter(Boolean).join('. ') : t('Counting…')));
     if (!lists(p)) {
-      panel.replaceChildren(head, h('p', { class: 'hint' }, t('Zoom in to a month, a week or a day to see its films.')),
+      panel.replaceChildren(head, h('p', { class: 'hint' }, t('Zoom in to a year, a month, a week or a day to see its films.')),
         h('button', { class: 'btn', type: 'button', onclick: () => zoomInto(p) }, icon('plus'), t('Zoom in to {0}', label(p))));
       return;
     }
