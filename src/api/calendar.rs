@@ -469,6 +469,8 @@ pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> 
         .collect();
     Ok(Json(json!({
         "from": from, "to": to, "own": own, "films": films, "count": total, "tmdb_note": note, "country": filters.dates_of(),
+        // Whoever may watch may pin one of these films, but where nothing may be fetched (offline, or the public demo).
+        "can_pin": !app.cfg.offline,
     })))
 }
 

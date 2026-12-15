@@ -259,6 +259,10 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         // Whoever may watch learns whether there is an adult PIN, and opens a title with it; setting it needs an admin.
         "/pin" if read => Need::Viewer,
         "/pin/unlock" if *method == Method::POST => Need::Viewer,
+        // A film of the release calendar pinned asks for its details, trailers and extras, never for a film: whoever may
+        // watch pins one and unpins it, an app included (which only ever watches). Only pins can be unpinned.
+        "/calendar/wanted" if *method == Method::POST => Need::Viewer,
+        "/calendar/wanted/{item}" if *method == Method::DELETE => Need::Viewer,
         // Live television: whoever may watch sees the channels and their guide, tunes in, and keeps favourites.
         // Playlists, hiding channels and recording change what the server holds and fetches, and need an admin.
         "/live"
@@ -274,8 +278,8 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
             Need::Viewer
         }
         "/live/channels/{id}/play" if *method == Method::POST => Need::Viewer,
-        // The provider's library: whoever may watch browses it and plays from it (on the home network: the
-        // handlers see to that). Setting it up and checking it need an admin.
+        // The provider's library: whoever may watch browses it and plays from it, at home and away alike. Setting it
+        // up and checking it need an admin.
         "/portal"
         | "/portal/root"
         | "/portal/list"
@@ -807,6 +811,14 @@ mod tests {
         ] {
             assert_eq!(need_of(method.clone(), pattern), Need::Admin, "{method} {pattern}");
         }
+    }
+
+    #[test]
+    fn whoever_watches_may_pin_a_film_of_the_calendar_and_unpin_it() {
+        let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/calendar/wanted");
+        assert_eq!(need_of(Method::POST, "/calendar/wanted"), Need::Viewer);
+        assert_eq!(need_of(Method::DELETE, "/calendar/wanted/{item}"), Need::Viewer);
+        assert_eq!(need_of(Method::GET, "/calendar/wanted"), Need::Admin);
     }
 
     #[test]

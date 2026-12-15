@@ -677,7 +677,8 @@ function wantedNote(item, ctx) {
       h('p', {}, [day ? (coming ? t('The film itself comes out {0}, and is not in your library.', day) : t('The film itself came out {0}, and is not in your library.', day))
         : t('The film itself is not in your library.'),
       waiting ? t('Its trailers and extras are on their way: they show up here as they come.') : null].filter(Boolean).join(' '))),
-    who.can_manage ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+    // Whoever may pin may unpin; the public demo has no pins.
+    !who.demo ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
       await api.del(`/calendar/wanted/${item.id}`);
       toast(t('“{0}” is unpinned', item.title));
       if (history.length > 1) history.back();

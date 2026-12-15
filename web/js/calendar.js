@@ -5,7 +5,6 @@
 
 import { api } from './api.js';
 import { h, icon, posterCard, dialog, toast, wantedBadge } from './ui.js';
-import { who } from './auth.js';
 import { t, tn, tServer, language } from './i18n.js';
 import { online } from './portal.js';
 
@@ -519,6 +518,7 @@ export async function calendarView(ctx) {
       return;
     }
     if (mine !== shown) return;
+    canPin = answer.can_pin === true;
     const owned = new Set(answer.own.map((it) => it.id));
     const others = answer.films.filter((f) => !f.item || !owned.has(f.item));
     /** The lists, in the order chosen: drawn again from the same answer when the order changes. */
@@ -604,6 +604,9 @@ function onlineCard(card, there) {
   return link;
 }
 
+/** Whether the films last listed may be pinned: anyone who may watch may, where the server may fetch. */
+let canPin = false;
+
 /** A film TMDB knows: its poster, how it is rated, the day it comes out; one the library has opens its page. */
 function filmCard(f) {
   const today = todayIso();
@@ -621,7 +624,7 @@ function filmCard(f) {
   const there = onlineOf.get(f.tmdb);
   const ghost = h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb) }, ...body);
   // A film to pin, unless the provider's library has it: that one opens Online, where it can be saved for real.
-  if (who.can_manage) ghost.prepend(pinButton(f));
+  if (canPin) ghost.prepend(pinButton(f));
   return there ? onlineCard(ghost, there) : ghost;
 }
 

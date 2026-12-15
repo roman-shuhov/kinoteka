@@ -2521,7 +2521,9 @@ def main():
 
         print("A film pinned from the release calendar (second server)")
         movie_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies")
-        check("pinning is for an admin", call("POST", "/calendar/wanted", {"tmdb": PINNED["id"]}).get("http_error") in (401, 403))
+        check("pinning is refused to a stranger the server does not let in, and offered to whoever watches",
+              call("POST", "/calendar/wanted", {"tmdb": PINNED["id"]}).get("http_error") in (401, 403)
+              and call("GET", f"/calendar/films?from={PINNED['date']}&to={PINNED['date']}", headers=home).get("can_pin") is True)
         pinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
         pin_id = pinned.get("item")
         pin_page = call("GET", f"/items/{pin_id}", headers=home)
