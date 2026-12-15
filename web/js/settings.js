@@ -664,7 +664,8 @@ function devicesSection(ctx, c, paired, outsideMode) {
     const where = d.outside_seen && d.outside_seen >= d.last_seen - 60 ? t`from outside, ${d.address}` : d.address;
     const owner = d.user ? d.user.name : t('the household');
     const recent = (d.recent || []).map((r) => h('li', {}, h('span', { class: 'when' }, fmt.ago(r.at)), ' ',
-      r.what === 'television' ? t`${r.title} on a television` : r.title, r.outside ? h('span', { class: 'away' }, ` · ${t('away')}`) : null));
+      r.what === 'television' ? t`${r.title} on a television` : r.what === 'kept' ? t`${r.title}, kept on the device` : r.title,
+      r.outside ? h('span', { class: 'away' }, ` · ${t('away')}`) : null));
     return h('li', { class: d.outside ? '' : 'pending' },
       h('div', { class: 'main' }, h('b', {}, d.name),
         h('span', {}, [PLATFORMS[d.platform] ? t(PLATFORMS[d.platform]) : d.platform, owner, t`last seen ${fmt.ago(d.last_seen)} ${where}`].filter(Boolean).join(' · ')),
@@ -697,6 +698,7 @@ function devicesSection(ctx, c, paired, outsideMode) {
           ? t('Apps pair by themselves the first time they open at home. Outside access is off, so they watch at home only.')
           : waiting ? tn(waiting, '{0} app waits for you to let it watch away from home.', '{0} apps wait for you to let them watch away from home.')
           : t('Apps pair by themselves the first time they open at home. The first phone or tablet may watch away from home at once; allow any other here.')),
+        h('p', { class: 'hint' }, t('An app that may watch away from home may also keep films on its device, to watch where it cannot reach the server.')),
         h('ul', { class: 'list devices' }, paired.map(row))]
       : h('p', { class: 'hint' }, t('No app has paired yet. An app pairs by itself the first time it opens on the home network.')));
 }

@@ -660,6 +660,8 @@ export default {
   'from outside, {0}': 'извне, {0}',
   'the household': 'для всей семьи',
   '{0} on a television': '{0} на телевизоре',
+  '{0}, kept on the device': '{0}, сохранён на устройстве',
+  'An app that may watch away from home may also keep films on its device, to watch where it cannot reach the server.': 'Приложение, которому разрешено смотреть вне дома, может и сохранять фильмы на устройстве, чтобы смотреть там, где сервер недоступен.',
   away: 'вне дома',
   'last seen {0} {1}': 'последний раз {0}, {1}',
   'Watched {0} time': forms('Смотрели {0} раз', 'Смотрели {0} раза', 'Смотрели {0} раз'),

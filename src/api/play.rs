@@ -4,7 +4,7 @@ use super::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::counted;
 use crate::images::Rendered;
-use crate::media::decide::{decide, quality_options, quality_rates, source_told, Method, PlayRequest};
+use crate::media::decide::{decide, quality_options, quality_rates, source_told, Method, PlayRequest, ORIGINAL};
 use crate::media::subs;
 use crate::model::{self, FileRow};
 use axum::body::Body;
@@ -77,17 +77,59 @@ pub async fn playback(
     Json(req): Json<PlayRequest>,
 ) -> Result<Json<Value>> {
     let file = load_file(&app, id)?;
-    if let Some(device) = &who.device {
-        // The owner sees which device watched what. Asking again to change sound or quality is no new film.
-        let (item, seen) = (file.item_id, &who.seen);
-        let _ = blocking(|| -> Result<()> {
-            let c = app.db.get()?;
-            if !crate::devices::started_lately(&c, device.id, item, "play", seen) {
-                crate::devices::log(&c, device.id, "play", Some(item), Some(file.id), seen)?;
-            }
-            Ok(())
-        });
+    // The owner sees which device watched what. Asking again to change sound or quality is no new film.
+    note(&app, &who, &file, "play");
+    Ok(Json(plan(&app, &file, &req).await?))
+}
+
+/// `POST /files/{id}/keep`: a paired app takes a film with it, to watch where it cannot reach the server. It is
+/// answered as for watching (the file as it is, or a conversion in the quality asked for) with what the whole of it
+/// comes to, and fetches every piece of it in its own time: the file by ranges, a conversion segment by segment
+/// (the playlist lists them all). Asked again with `start`, a conversion goes on from there under the same
+/// `variant`, however long ago it was begun. Only for a device that may watch away from home: keeping a film is
+/// taking it out of the house.
+pub async fn keep(
+    State(app): State<AppState>,
+    Extension(who): Extension<crate::auth::Who>,
+    Path(id): Path<i64>,
+    Json(req): Json<PlayRequest>,
+) -> Result<Json<Value>> {
+    let device =
+        who.device.as_ref().ok_or_else(|| AppError::Forbidden("only a paired app keeps films to watch without the server".into()))?;
+    if !device.outside {
+        return Err(AppError::Forbidden(
+            "this device watches at home only: the owner lets it take films along in Settings, under Phones and other devices".into(),
+        ));
     }
+    let file = load_file(&app, id)?;
+    let mut out = plan(&app, &file, &req).await?;
+    // Nothing is counted as watched: the owner sees that the film was taken along, and by which device.
+    note(&app, &who, &file, "kept");
+    let (total, estimate) = match out.get("session").and_then(Value::as_str).and_then(|id| app.hls.peek(id)) {
+        Some(session) => (session.whole(), true),
+        None => (file.size.max(0) as u64, false),
+    };
+    out["total"] = json!(total);
+    out["estimate"] = json!(estimate);
+    Ok(Json(out))
+}
+
+/// Writes down that a device began `what` with a film (`play` here, `kept` to watch later), once for the few
+/// minutes in which it may ask again.
+fn note(app: &AppState, who: &crate::auth::Who, file: &FileRow, what: &str) {
+    let Some(device) = &who.device else { return };
+    let (item, seen) = (file.item_id, &who.seen);
+    let _ = blocking(|| -> Result<()> {
+        let c = app.db.get()?;
+        if !crate::devices::started_lately(&c, device.id, item, what, seen) {
+            crate::devices::log(&c, device.id, what, Some(item), Some(file.id), seen)?;
+        }
+        Ok(())
+    });
+}
+
+/// How a file reaches whoever asks for it: as it is, or converted, with what a player needs to know of either.
+async fn plan(app: &AppState, file: &FileRow, req: &PlayRequest) -> Result<Value> {
     let Some(probe) = file.probe.clone() else {
         return Err(AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"));
     };
@@ -96,16 +138,16 @@ pub async fn playback(
     }
     let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
+    let decision = decide(&probe, std::path::Path::new(&file.path), req, &tools, hw_allowed);
 
     let qualities = probe.video.as_ref().map(|v| quality_options(v.height)).unwrap_or_default();
     let mut out = json!({
         "file_id": file.id,
         "item_id": file.item_id,
         "duration": probe.duration,
-        "audio": model::audio_list(&file),
+        "audio": model::audio_list(file),
         "audio_selected": decision.audio_ord,
-        "subtitles": model::subtitle_list(&file),
+        "subtitles": model::subtitle_list(file),
         "chapters": probe.chapters,
         "quality_kbps": quality_rates(&qualities),
         "qualities": qualities,
@@ -121,6 +163,7 @@ pub async fn playback(
             o.insert("method".into(), json!("direct"));
             o.insert("url".into(), json!(format!("/api/v1/files/{}/stream?play={play}", file.id)));
             o.insert("play".into(), json!(play));
+            o.insert("variant".into(), json!(ORIGINAL));
         }
         Method::Transcode(spec) => {
             if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
@@ -130,6 +173,7 @@ pub async fn playback(
             }
             let info = spec.describe();
             let duration = spec.duration;
+            o.insert("variant".into(), json!(spec.variant(file.id, file.size)));
             let session = app.hls.create(file.item_id, file.id, *spec, req.start.unwrap_or(0.0)).await;
             app.plays.begin(&session.id, file.id, file.item_id, Some(session.id.clone()), file.size);
             o.insert("method".into(), json!("hls"));
@@ -140,7 +184,7 @@ pub async fn playback(
             o.insert("duration".into(), json!(duration));
         }
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 pub(crate) fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {

@@ -1185,6 +1185,59 @@ def main():
         gone = over_tls("POST", f"/cast/away/{silent.get('key', 'x')}", {"state": "playing", "position": 1}, headers=away)
         check("an app that falls silent loses the film it was handed", st == 404 and gone.get("http_error") == 404, str([st, gone])[:200])
 
+        # A film taken along, to watch where the server cannot be reached: only by an app that may watch away from home.
+        signed_in = {"Authorization": owner["Authorization"]}  # the owner in a browser at home
+        tablet = call("POST", "/devices", {"name": "Smoke tablet", "platform": "android"}, headers=signed_in)
+        stays = {"Authorization": "Bearer " + tablet.get("token", "")}
+        refusals = [call("POST", f"/files/{bunny['id']}/keep", {}, headers=signed_in).get("http_error"),
+                    call("POST", f"/files/{bunny['id']}/keep", {}, headers=stays).get("http_error")]
+        check("a film is kept only by a paired app that may watch away from home: not by a browser, not by a device that stays in",
+              tablet.get("device", {}).get("outside") is False and refusals == [403, 403], str([tablet.get("device"), refusals]))
+        call("DELETE", f"/devices/{tablet.get('device', {}).get('id')}", headers=owner)
+        told = call("GET", f"/items/{bunny_item}", headers=phone).get("files", [{}])[0]
+        check("a file says what could be asked for instead of it, before anything plays",
+              told.get("qualities") == [720, 480, 360] and told.get("quality_kbps") == [4303, 2059, 1141], str([told.get("qualities"), told.get("quality_kbps")]))
+        watched_before = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"][0]["played"]
+        plays = {"containers": ["mp4"], "video": ["h264"], "audio": ["aac"], "max_height": 2160}
+        whole = call("POST", f"/files/{bunny['id']}/keep", {"caps": plays}, headers=phone)
+        st, _, part = call("GET", whole.get("url", "/x").removeprefix("/api/v1"), headers={**phone, "Range": "bytes=0-99"}, raw=True)
+        check("a film that plays as it is, is kept as it is: its address to fetch by ranges, and its size",
+              whole.get("method") == "direct" and whole.get("variant") == "original" and whole.get("total") == bunny["size"]
+              and whole.get("estimate") is False and st == 206 and len(part) == 100, str(whole)[:300])
+        small = call("POST", f"/files/{bunny['id']}/keep", {"caps": plays, "quality": "360"}, headers=phone)
+        _, _, listed = call("GET", small.get("url", "/x").removeprefix("/api/v1").replace("master.m3u8", "index.m3u8"), headers=phone, raw=True)
+        pieces = (small.get("transcode") or {}).get("segments", 0)
+        check("asked for smaller, it is a conversion with every piece listed, under a word of its own, and a reckoning of its size",
+              small.get("method") == "hls" and len(small.get("variant", "")) == 16 and small.get("estimate") is True
+              and 0 < small.get("total", 0) <= 1141 * 125 * 60 * 1.25 and pieces > 0 and listed.decode().count("\nseg-") == pieces,
+              str([small, listed[:120]])[:500])
+        again = call("POST", f"/files/{bunny['id']}/keep", {"caps": plays, "quality": "360", "start": 20}, headers=phone)
+        other = call("POST", f"/files/{bunny['id']}/keep", {"caps": plays, "quality": "480"}, headers=phone)
+        st, _, piece = call("GET", again.get("url", "/x").removeprefix("/api/v1").replace("master.m3u8", f"seg-{pieces - 1}.ts"), headers=phone, raw=True)
+        check("asked again later it goes on under the same word, to its last piece; another quality has another word",
+              again.get("variant") == small.get("variant") and again.get("session") != small.get("session") and st == 200 and piece[:1] == b"G"
+              and other.get("variant") not in (None, "original", small.get("variant")), str([again.get("variant"), small.get("variant"), other.get("variant"), st]))
+        for kept in (small, again, other):
+            call("DELETE", f"/hls/{kept.get('session')}", headers=phone)
+        mine = [d for d in call("GET", "/devices", headers=owner).get("devices", []) if d["name"] == "Smoke iPhone"][0]
+        check("the owner sees that the film was taken along, once, and that is no film watched",
+              [r.get("what") for r in mine["recent"][:2]].count("kept") == 1 and mine["recent"][0].get("title") == "Big Buck Bunny"
+              and mine["played"] == watched_before, str([mine["recent"][:2], mine["played"], watched_before])[:300])
+        # What was watched meanwhile is told afterwards, with when it happened.
+        heard_before = len(plugin_heard())
+        call("POST", f"/items/{bunny_item}/progress", {"position": 40, "duration": 60, "event": "progress"}, headers=phone)
+        earlier = call("POST", f"/items/{bunny_item}/progress", {"position": 10, "duration": 60, "event": "stop", "at": int(time.time()) - 3600}, headers=phone)
+        place = (call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}).get("position", 0)
+        check("progress from before what the server already knows is left aside",
+              earlier.get("stale") is True and abs(place - 40) < 0.5, str([earlier, place]))
+        call("DELETE", f"/items/{bunny_item}/played", headers=phone)
+        later = call("POST", f"/items/{bunny_item}/progress", {"position": 25, "duration": 60, "event": "stop", "at": int(time.time()) - 600}, headers=phone)
+        state = call("GET", f"/items/{bunny_item}", headers=owner).get("state") or {}
+        time.sleep(0.5)
+        check("progress nothing newer is known of is taken, and plugins are not told that a film stops now",
+              later.get("ok") is True and "stale" not in later and abs(state.get("position", 0) - 25) < 0.5 and len(plugin_heard()) == heard_before,
+              str([later, state, plugin_heard()[heard_before:]])[:300])
+
         r = call("POST", "/auth/password", {"current": "watching films only", "new": "a brand new passphrase"}, headers=guest)
         second = call("POST", "/auth/login", {"name": "guest", "password": "a brand new passphrase"}, headers=outside, raw=True)
         check("a viewer can change their own password", r.get("ok") is True and second[0] == 200, str(r)[:120])

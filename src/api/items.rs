@@ -212,20 +212,36 @@ pub struct Progress {
     /// start | progress | pause | stop | ended
     #[serde(default)]
     event: Option<String>,
+    /// When it happened, in seconds since 1970, for what is told afterwards: a film kept on a phone and watched
+    /// where the server could not be reached. Left out for what happens now.
+    #[serde(default)]
+    at: Option<i64>,
 }
+
+/// How long ago something may have happened and still be told to plugins as happening now.
+const LATE: i64 = 120;
 
 pub async fn progress(State(app): State<AppState>, Path(id): Path<i64>, Json(p): Json<Progress>) -> Result<Json<Value>> {
     let event = p.event.as_deref().unwrap_or("progress");
-    let (now_played, payload) = blocking(|| -> Result<(bool, Value)> {
+    let (now_played, payload) = blocking(|| -> Result<(Option<bool>, Value)> {
         let c = app.db.get()?;
         let exists: Option<i64> = c.query_row("SELECT id FROM items WHERE id=?1", [id], |r| r.get(0)).optional()?;
         if exists.is_none() {
             return Err(AppError::not_found("item not found"));
         }
-        let played = model::save_progress(&c, id, p.position.max(0.0), p.duration.max(0.0), event == "ended")?;
+        let saved = model::save_progress_at(&c, id, p.position.max(0.0), p.duration.max(0.0), event == "ended", p.at)?;
+        let Some(played) = saved else {
+            return Ok((None, Value::Null));
+        };
         let payload = if event != "progress" || played { item_event(&c, id) } else { Value::Null };
-        Ok((played, payload))
+        Ok((Some(played), payload))
     })?;
+    // The title was watched or marked after this happened: what is newer stands.
+    let Some(now_played) = now_played else {
+        return Ok(Json(json!({ "ok": true, "played": false, "stale": true })));
+    };
+    // What happened a while ago is written down, but plugins are not told that a film starts or stops now.
+    let late = p.at.is_some_and(|at| crate::util::now() - at > LATE);
     let with_position = |mut v: Value| {
         if let Some(o) = v.as_object_mut() {
             o.insert("position".into(), json!(p.position));
@@ -234,6 +250,7 @@ pub async fn progress(State(app): State<AppState>, Path(id): Path<i64>, Json(p):
         v
     };
     match event {
+        _ if late => {}
         "start" => app.events.emit("playback.started", with_position(payload.clone())),
         "pause" => app.events.emit("playback.paused", with_position(payload.clone())),
         "resume" => app.events.emit("playback.resumed", with_position(payload.clone())),

@@ -89,6 +89,8 @@ pub struct Decision {
 }
 
 pub const QUALITIES: &[(u32, u32)] = &[(2160, 25000), (1440, 16000), (1080, 8000), (720, 4000), (480, 1800), (360, 900)];
+/// The word for a file that goes as it is, where a conversion has one of its own (`TranscodeSpec::variant`).
+pub const ORIGINAL: &str = "original";
 /// The sound of every conversion: stereo AAC.
 const AUDIO_KBPS: u32 = 160;
 
@@ -270,7 +272,30 @@ impl TranscodeSpec {
         serde_json::json!({
             "width": self.width, "height": self.height, "video_kbps": self.video_kbps,
             "hardware": self.vaapi.is_some(), "tonemap": self.tonemap, "segment_seconds": self.seg_dur,
+            "segments": self.seg_count,
         })
+    }
+
+    /// What tells this conversion of a file (its `file` id and `size`) from any other: the same word for the same
+    /// picture and sound cut into the same pieces, whoever asks and whenever. A piece of one conversion, by its
+    /// number, is as good as that piece of another under the same word, so an app that keeps pieces of a film may
+    /// answer with them. Which encoder made a piece is no part of it: a conversion may change encoders on the way.
+    pub fn variant(&self, file: i64, size: i64) -> String {
+        let words = format!(
+            "{file} {size} v{} a{:?} {}x{} {}k {}/{} gop{} n{} d{} t{}",
+            self.video_index,
+            self.audio_ord,
+            self.width,
+            self.height,
+            self.video_kbps,
+            self.fps_num,
+            self.fps_den,
+            self.gop,
+            self.seg_count,
+            self.deinterlace,
+            self.tonemap
+        );
+        crate::util::sha256_hex(words.as_bytes())[..16].to_string()
     }
 
     /// Full ffmpeg argument list for a run that starts at segment `start_seg`.
@@ -534,6 +559,30 @@ mod tests {
         );
         // Picture and sound at 8160 kilobits a second travel as 8383: a hundred seconds of that, at most.
         assert_eq!((spec(&d).kbps(), spec(&d).most_bytes()), (8383, 104_787_500));
+    }
+
+    #[test]
+    fn a_conversion_is_known_by_what_it_makes() {
+        let tools = Tools::default();
+        let film = probe("mkv", "hevc", "aac", 1920, 1080, 24.0);
+        let made = |quality: &str, start: f64, audio: Option<u32>| {
+            let ask = PlayRequest { quality: Some(quality.into()), start: Some(start), audio, ..Default::default() };
+            let d = decide(&film, Path::new("/x.mkv"), &ask, &tools, true);
+            (spec(&d).variant(7, 1000), spec(&d).describe()["segments"].as_u64())
+        };
+        let (word, pieces) = made("720", 0.0, None);
+        // Sixteen hex digits, and as many pieces as the playlist lists: a hundred seconds in pieces of four.
+        assert!(word.len() == 16 && word.chars().all(|c| c.is_ascii_hexdigit()), "{word}");
+        assert_eq!(pieces, Some(25));
+        // Asked again from further on, or with hardware allowed or not: the same pieces under the same word.
+        assert_eq!(made("720", 60.0, None).0, word);
+        let ask = PlayRequest { quality: Some("720".into()), ..Default::default() };
+        assert_eq!(spec(&decide(&film, Path::new("/x.mkv"), &ask, &tools, false)).variant(7, 1000), word);
+        // Another quality, another file, or the same file changed: another word.
+        assert_ne!(made("480", 0.0, None).0, word);
+        let d = decide(&film, Path::new("/x.mkv"), &ask, &tools, true);
+        assert_ne!(spec(&d).variant(8, 1000), word);
+        assert_ne!(spec(&d).variant(7, 1001), word);
     }
 
     #[test]

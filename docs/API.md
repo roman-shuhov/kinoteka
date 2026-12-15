@@ -76,7 +76,7 @@ An app pairs once, on the home network, and from then on carries a token of its 
 | `GET /devices` | For admins: every paired app with `user` (the account it was paired under, or `null`), `outside`, `last_seen`, `address`, `outside_seen`, `played`, and its `recent` log; and `outside` with what the router said |
 | `PUT /devices/{id}` `{name, outside}` | Renames an app, or allows it (`outside: true`) to connect from outside |
 | `DELETE /devices/{id}` | Unpairs it; its token stops working at once |
-| `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play` or `television`), `item`, `file`, `title`, `address`, `outside` |
+| `GET /devices/{id}/log?limit&offset` | What it played, newest first: `at`, `what` (`play`, `television`, or `kept` for a film taken along to watch later), `item`, `file`, `title`, `address`, `outside` |
 
 The first phone or tablet paired is allowed out by itself; a television, and every other app, waits for the owner. `outside`, as an app receives it:
 
@@ -183,7 +183,8 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 2. The answer says which way to go:
 
    ```json
-   {"method": "direct", "url": "/api/v1/files/12/stream?play=9c41…", "play": "9c41…", "duration": 8160.0, "audio": […], "subtitles": […], "chapters": […],
+   {"method": "direct", "url": "/api/v1/files/12/stream?play=9c41…", "play": "9c41…", "variant": "original", "duration": 8160.0,
+    "audio": […], "subtitles": […], "chapters": […],
     "qualities": [1080, 720, 480, 360], "quality_kbps": [8383, 4303, 2059, 1141],
     "source": {"width": 1920, "height": 1080, "codec": "h264", "hdr": false, "kbps": 9400, "bytes": 9588000000}, "reasons": []}
    ```
@@ -191,12 +192,14 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
    or
 
    ```json
-   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…", "play": "3f9c…",
-    "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": false, "tonemap": true, "segment_seconds": 4.004},
+   {"method": "hls", "url": "/api/v1/hls/3f9c…/master.m3u8", "session": "3f9c…", "play": "3f9c…", "variant": "5b0e61c2a94d7f33",
+    "transcode": {"width": 1920, "height": 1080, "video_kbps": 8000, "hardware": false, "tonemap": true, "segment_seconds": 4.004, "segments": 2038},
     "reasons": ["container mkv is not supported by this device", "audio codec dts is not supported by this device"], …}
    ```
 
-   `qualities` are the heights `quality` may ask for, and `quality_kbps` what a conversion to each sends in a second at most, in the same order: picture and sound as they travel, with what packing them into a transport stream adds. It is what a player on a narrow line weighs them against. A quality comes to at most that rate for the film's length (`quality_kbps × 125 × duration` bytes), which a player can say before anything is asked for. `source` is the film's own picture, with the whole file's bit rate and its size in `bytes`. A quality above what the device says it shows (`max_height`) is the most it shows.
+   `qualities` are the heights `quality` may ask for, and `quality_kbps` what a conversion to each sends in a second at most, in the same order: picture and sound as they travel, with what packing them into a transport stream adds. It is what a player on a narrow line weighs them against. A quality comes to at most that rate for the film's length (`quality_kbps × 125 × duration` bytes), which a player can say before anything is asked for. `source` is the film's own picture, with the whole file's bit rate and its size in `bytes`. A quality above what the device says it shows (`max_height`) is the most it shows. Each file in an item's detail carries the same `qualities` and `quality_kbps`, so a page can offer them before anything is asked for.
+
+   `variant` is a word for the picture that goes out: `original` for the file as it is, and for a conversion sixteen hex digits that are the same whenever the same file is converted to the same picture and sound (whoever asks, from wherever in the film, on whichever encoder). The conversion's playlist lists `transcode.segments` pieces, `seg-0.ts` onwards, each `segment_seconds` long but the last; a piece of one conversion is as good as that piece of another under the same `variant`. An app that keeps pieces of a film may therefore answer a player, or a television it drives, with the ones it has.
 
    - **direct**: `GET` the URL with range requests.
    - **hls**: hand the URL to the platform player (AVPlayer, ExoPlayer/Media3, hls.js). It is a normal VOD playlist of MPEG-TS segments with H.264 + AAC; seeking anywhere is fine. Changing audio track or quality means asking for a new playback and continuing at the same position.
@@ -212,6 +215,8 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
 
    `event` is `start`, `progress` (every ~10 s), `pause`, `resume`, `stop` or `ended`. An item becomes "played" near its end.
 
+   What was watched where the server could not be reached is told afterwards with `"at"`, when it happened (seconds since 1970; a time ahead of the server's counts as now). The title's place is then set only if nothing newer is known: watched or marked since, the answer is `{"ok": true, "played": false, "stale": true}` and nothing changes. Plugins are not told that a film starts or stops for something that happened more than two minutes ago.
+
 5. When an HLS session is over: `DELETE /api/v1/hls/{session}`. Forgotten sessions stop by themselves after two idle minutes.
 
 6. To show how the film travels, ask now and then (every two seconds is plenty) with the `play` id of the answer:
@@ -225,6 +230,22 @@ Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1
    The server counts what it sends of the film as it leaves: `bytes` since this playback was asked for, `kbps` over the last ten seconds, the `requests` made for it (segments, or parts of the file) and `wait_ms`, how long the last of them took to begin. For a conversion, `ahead` is the seconds of it ready beyond what has been asked for: none left, with a long wait, means the server converts more slowly than the film plays. `total` is what the whole film comes to in this picture, from its first second to its last: the file's own size when it goes as it is, and for a conversion a reckoning (`estimate` is true), which starts at the most the quality's rate allows and is drawn toward what the segments made so far weigh, as an easy film weighs less. A file as it is is counted through the `?play=` in its address; the same address without it is served uncounted. How far away the server is, a player measures itself: the time this call took, there and back. `404` once the playback is let go (`DELETE /hls/{session}`), or six hours after anything last asked for it.
 
 `POST /items/{id}/played` and `DELETE /items/{id}/played` mark a title (or a whole show or season) watched or unwatched.
+
+### Keeping a film on the device
+
+A paired app that may watch away from home may take a film along, to watch where it cannot reach the server:
+
+```http
+POST /api/v1/files/12/keep
+{"caps": {…}, "audio": 1, "quality": "720", "start": 0}
+```
+
+It is answered as for playback (`method`, `url`, `variant`, `transcode`, `subtitles`…), with `total`, what the whole of it comes to in bytes, and `estimate`, whether that is a reckoning. Nothing is counted as watched; the owner sees in the device's log that the film was kept (`what` is `kept`).
+
+- **direct**: fetch the URL by ranges, in the app's own time.
+- **hls**: fetch `index.m3u8` beside the master playlist and then every piece it lists. The server converts as the pieces are asked for, so the first of them take as long as converting takes. The conversion is let go after a day in which nothing was asked of it: ask to keep the file again with `start` at the first piece still missing (`start = piece × segment_seconds`), and go on under the new `session` if its `variant` is the same; if it is not, the file or the server's ways have changed, and the pieces kept so far belong to another picture.
+
+`DELETE /api/v1/hls/{session}` when all of it is fetched. `403` for a browser, and for a device the owner has not let watch away from home: keeping a film is taking it out of the house.
 
 ### On a television
 

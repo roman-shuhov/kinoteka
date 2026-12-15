@@ -158,7 +158,7 @@ impl Devices {
     }
 }
 
-/// Writes down what a device did: started a film here or on a television.
+/// Writes down what a device did: started a film here or on a television, or took one along to watch later.
 pub fn log(c: &Connection, device: i64, what: &str, item: Option<i64>, file: Option<i64>, seen: &Seen) -> Result<()> {
     let title: String = match item {
         Some(id) => c
@@ -185,8 +185,9 @@ pub fn log(c: &Connection, device: i64, what: &str, item: Option<i64>, file: Opt
     Ok(())
 }
 
-/// Whether the device started this title this way (`play` on itself, `television`, `dlna`) from the same side,
-/// home or outside, in the last few minutes: it is asking again, for another sound track or quality.
+/// Whether the device started this title this way (`play` on itself, `television`, `dlna`, or `kept` to watch
+/// later) from the same side, home or outside, in the last few minutes: it is asking again, for another sound
+/// track or quality, or to go on fetching.
 pub fn started_lately(c: &Connection, device: i64, item: i64, what: &str, seen: &Seen) -> bool {
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM device_log WHERE device_id=?1 AND item_id=?2 AND what=?3 AND outside=?4 AND at > ?5)",
@@ -200,7 +201,7 @@ pub fn started_lately(c: &Connection, device: i64, item: i64, what: &str, seen: 
 pub fn list(c: &Connection, recent: i64) -> Result<Vec<Value>> {
     let mut stmt = c.prepare(
         "SELECT d.id, d.name, d.platform, d.user_id, u.name, d.outside, d.created_at, d.last_seen, d.address, d.outside_seen,
-                (SELECT COUNT(*) FROM device_log l WHERE l.device_id=d.id)
+                (SELECT COUNT(*) FROM device_log l WHERE l.device_id=d.id AND l.what<>'kept')
          FROM devices d LEFT JOIN users u ON u.id=d.user_id ORDER BY d.last_seen DESC, d.id DESC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -385,5 +386,9 @@ mod tests {
         // Long enough ago, it is a new start.
         c.execute("UPDATE device_log SET at = at - 301", []).unwrap();
         assert!(!started_lately(&c, device.id, item, "television", &home));
+        // A film taken along is written down, and is not a film watched.
+        log(&c, device.id, "kept", Some(item), None, &home).unwrap();
+        let listed = list(&c, 5).unwrap();
+        assert_eq!((listed[0]["played"].as_i64(), listed[0]["recent"][0]["what"].as_str()), (Some(1), Some("kept")));
     }
 }
