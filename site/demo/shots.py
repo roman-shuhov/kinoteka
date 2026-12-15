@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pictures of the demo for the landing page, and the picture a link to kinotk.com shows: taken with Chromium from
 the built site served on this machine. Usage: shots.py <dist folder> <out folder>"""
-import functools, http.server, os, re, sys, threading
+import functools, http.server, json, os, re, sys, threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -36,6 +36,10 @@ class Ranged(http.server.SimpleHTTPRequestHandler):
 
 def main(dist, out):
     out.mkdir(parents=True, exist_ok=True)
+    # Metropolis's page and the Fantômas series, by name: their ids follow the library, which grows.
+    data = json.loads((dist / "demo" / "data.json").read_text(encoding="utf-8"))
+    film = next(s["id"] for s in data["summaries"] if s["kind"] == "movie" and s["title"] == "Metropolis")
+    series = next(c["id"] for c in data["answers"]["/collections"]["collections"] if c["name"] == "Fantômas")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Ranged, directory=str(dist)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_port}/demo/"
@@ -48,17 +52,17 @@ def main(dist, out):
         def at(hash, wait=1500):
             page.goto(url + hash, wait_until="networkidle")
             page.wait_for_timeout(wait)
-        at("#/item/11"); page.screenshot(path=str(out / "film.png"))
+        at(f"#/item/{film}"); page.screenshot(path=str(out / "film.png"))
         at("#/", 800)
         page.click("#search-input"); page.keyboard.type("director:", delay=40); page.wait_for_timeout(1500)
         page.screenshot(path=str(out / "search.png")); page.keyboard.press("Escape")
-        at("#/collection/2", 1200); page.evaluate("() => window.scrollTo(0, 330)"); page.wait_for_timeout(600)
+        at(f"#/collection/{series}", 1200); page.evaluate("() => window.scrollTo(0, 330)"); page.wait_for_timeout(600)
         page.screenshot(path=str(out / "series.png"))
         at("#/settings")
         y = page.evaluate("() => { const h = [...document.querySelectorAll('h2')].find(e => /Phones/.test(e.textContent)); return h ? h.getBoundingClientRect().top + scrollY - 24 : 0 }")
         page.evaluate(f"() => window.scrollTo(0, {y})"); page.wait_for_timeout(600)
         page.screenshot(path=str(out / "devices.png"))
-        at("#/item/11", 800)
+        at(f"#/item/{film}", 800)
         page.get_by_role("button", name="Resume", exact=False).first.click(); page.wait_for_timeout(3000)
         page.evaluate("() => { const v = document.querySelector('video'); v.currentTime = 4; v.pause(); }"); page.wait_for_timeout(1200)
         page.screenshot(path=str(out / "player.png"))

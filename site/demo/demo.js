@@ -534,6 +534,11 @@
       note.className = 'demo-note';
       note.setAttribute('role', 'status');
       note.innerHTML = '<p><b>This is Kinoteka with a demo library.</b> The films are in the public domain or free to share. Each one plays a short stand-in reel, Big Buck Bunny plays its real first minute, and what you watch is remembered in this browser only.</p>';
+      // Once the media host has films, the ones it keeps play in full: the note says so.
+      ready.then(() => {
+        const real = Object.values(D.files || {}).filter((f) => /^https?:/.test(f.url)).length;
+        if (real) note.querySelector('p').innerHTML = `<b>This is Kinoteka with a demo library.</b> The films are in the public domain or free to share. ${real} of them play in full, among them Blender's open films; the others play a short stand-in reel. What you watch is remembered in this browser only.`;
+      });
       const ok = document.createElement('button');
       ok.type = 'button';
       ok.textContent = 'Got it';

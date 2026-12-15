@@ -50,7 +50,8 @@ def hosted():
     if not MEDIA:
         return False
     try:
-        with urllib.request.urlopen(MEDIA + "/media.json", timeout=30) as r:
+        req = urllib.request.Request(MEDIA + "/media.json", headers={"User-Agent": "kinotk-site-build/1.0 (https://kinotk.com)"})
+        with urllib.request.urlopen(req, timeout=30) as r:
             now = r.read()
     except Exception as e:  # noqa: BLE001 — no host yet, or none reachable: the stand-ins stay as they are
         print(f"+ no media.json from {MEDIA} ({e}); every film plays its stand-in", flush=True)
