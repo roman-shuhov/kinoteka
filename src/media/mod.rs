@@ -2,5 +2,6 @@
 
 pub mod decide;
 pub mod hls;
+pub mod keyframes;
 pub mod subs;
 pub mod tools;

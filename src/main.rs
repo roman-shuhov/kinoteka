@@ -534,13 +534,14 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     {
         let app = app.clone();
         tokio::task::spawn_blocking(move || {
-            let tools = media::tools::detect(&app.cfg.ffmpeg, &app.cfg.ffprobe, &app.cfg.ytdlp);
+            let tools = media::tools::detect(&app.cfg.ffmpeg, &app.cfg.ffprobe, &app.cfg.ytdlp, &app.cfg.transcode_dir());
             match &tools.ffmpeg {
                 Some(v) => tracing::info!(
-                    "ffmpeg {v}: software H.264 {}, hardware (VAAPI) {}, HDR tone mapping {}",
+                    "ffmpeg {v}: software H.264 {}, hardware (VAAPI) {}, HDR tone mapping {}, pictures passed on untouched {}",
                     if tools.libx264 { "yes" } else { "no" },
                     tools.vaapi_device.as_deref().unwrap_or("no"),
-                    if tools.tonemap { "yes" } else { "no" }
+                    if tools.tonemap { "yes" } else { "no" },
+                    if tools.remux { "yes" } else { "no" }
                 ),
                 None => tracing::warn!("ffmpeg was not found: scanning works, but nothing can be transcoded or thumbnailed"),
             }

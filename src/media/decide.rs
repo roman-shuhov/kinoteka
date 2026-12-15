@@ -1,8 +1,11 @@
-//! Decides how a file reaches a given client: untouched (direct play) or
-//! transcoded to H.264/AAC HLS, and plans the transcode.
+//! Decides how a file reaches a given client, and plans it. From the cheapest way to the dearest: the file
+//! untouched (direct play); its picture untouched in another wrapping, when only the container or the sound is
+//! in the way (a copy, cut into HLS segments at the film's own keyframes); or everything converted to H.264 and
+//! AAC.
 
+use super::keyframes::Keyframes;
 use super::tools::Tools;
-use crate::scan::probe::Probe;
+use crate::scan::probe::{AudioTrack, Probe, VideoInfo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -54,7 +57,7 @@ pub struct PlayRequest {
     pub start: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct TranscodeSpec {
     pub path: PathBuf,
     pub video_index: u32,
@@ -64,14 +67,45 @@ pub struct TranscodeSpec {
     pub video_kbps: u32,
     pub fps_num: u32,
     pub fps_den: u32,
-    /// Frames per segment; every segment is exactly one GOP.
+    /// Frames per segment; every segment is exactly one GOP. Nothing when the picture is copied.
     pub gop: u32,
+    /// How long a segment is; the longest one when the picture is copied, as those follow the film's keyframes.
     pub seg_dur: f64,
     pub seg_count: u32,
     pub duration: f64,
     pub deinterlace: bool,
     pub tonemap: bool,
     pub vaapi: Option<String>,
+    /// Nothing about the picture needs converting for this device, and it is of a kind that can be passed on
+    /// untouched: all that is missing for that is where its keyframes are (`copy_at`).
+    pub may_copy: bool,
+    /// The same for the chosen sound track.
+    pub may_copy_sound: bool,
+    /// The film as it is takes no more of a connection than the conversion planned here may. Passed on to a device
+    /// away from home, such a film sends no more than converting it could have; a larger one is converted there.
+    pub no_bigger: bool,
+    /// Set when the picture is passed on untouched.
+    pub copy: Option<CopyPlan>,
+}
+
+/// How a picture is passed on untouched: where the film is cut, which can only be at its own keyframes.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CopyPlan {
+    /// Where each segment starts on the file's own clock, in microseconds: keyframes, the first one first.
+    #[serde(skip)]
+    pub cuts: Vec<i64>,
+    /// The moment on that clock that is the start of the stream: where the file starts, which can be a little
+    /// before its first keyframe (sound that comes before the picture belongs to the first segment).
+    #[serde(skip)]
+    pub origin: i64,
+    /// Where the last segment ends on that clock.
+    #[serde(skip)]
+    pub end: i64,
+    /// The sound is passed on as it is too.
+    pub sound: bool,
+    /// What the stream is made of, for the master playlist.
+    pub codecs: String,
+    pub bits_per_second: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +126,68 @@ pub const QUALITIES: &[(u32, u32)] = &[(2160, 25000), (1440, 16000), (1080, 8000
 
 fn kbps_for(height: u32) -> u32 {
     QUALITIES.iter().rev().find(|(h, _)| *h >= height).map(|(_, k)| *k).unwrap_or(25000)
+}
+
+/// A segment of a copied picture is at least this long (in microseconds), where the film's keyframes allow.
+const COPY_SEGMENT: i64 = 3_000_000;
+/// Keyframes further apart than this make segments too long to seek by: such a film is converted instead.
+const COPY_LONGEST: i64 = 20_000_000;
+/// A first keyframe later than this is taken for a clock that does not start at zero, not for a film whose
+/// picture starts late.
+const COPY_LEAD: i64 = 10_000_000;
+/// Added to every timestamp of a copied stream, as the encoder's runs add it: nothing is ever below zero.
+const COPY_BASE: i64 = 10_000_000;
+/// One step back on the file's clock, to land in front of a keyframe.
+const COPY_STEP: i64 = 1_000;
+/// The cut times given to ffmpeg take one argument, which has a limit (128 KiB on Linux).
+const COPY_CUT_LIST: usize = 100_000;
+/// Where ffmpeg writes down the segments a copying run has finished.
+pub const COPY_LIST: &str = "segments.csv";
+
+/// Microseconds as ffmpeg reads a time: seconds with six decimals.
+fn seconds(micros: i64) -> String {
+    format!("{}{}.{:06}", if micros < 0 { "-" } else { "" }, micros.unsigned_abs() / 1_000_000, micros.unsigned_abs() % 1_000_000)
+}
+
+/// Whether a picture can go into the stream untouched: 8-bit H.264 as every device that plays H.264 plays it.
+fn passes_on(v: &VideoInfo) -> bool {
+    v.codec == "h264"
+        && v.bit_depth <= 8
+        && matches!(v.pix_fmt.as_deref(), Some("yuv420p" | "yuvj420p"))
+        && !v.interlaced
+        && !v.hdr
+        && v.rotation == 0
+        && v.level.is_none_or(|l| l <= 52)
+}
+
+/// Whether a sound track can: AAC of the plain kind with one or two channels, which is what converting would
+/// make of it anyway.
+fn sound_passes_on(a: &AudioTrack) -> bool {
+    a.codec == "aac" && a.channels <= 2 && a.profile.as_deref() == Some("LC")
+}
+
+/// `avc1.PPCCLL` of a picture as it is, when its profile and level are known.
+fn h264_codec_of(v: &VideoInfo) -> Option<String> {
+    let profile = match v.profile.as_deref()? {
+        "Constrained Baseline" => "42e0",
+        "Baseline" => "4200",
+        "Main" => "4d40",
+        "High" => "6400",
+        _ => return None,
+    };
+    let level = v.level.filter(|l| (10..=62).contains(l))?;
+    Some(format!("avc1.{profile}{level:02x}"))
+}
+
+/// Where to cut: at the first keyframe, and then at each one that is at least `least` after the last cut.
+fn cuts_of(keyframes: &[i64], least: i64) -> Vec<i64> {
+    let mut cuts: Vec<i64> = keyframes.first().copied().into_iter().collect();
+    for &k in keyframes.iter().skip(1) {
+        if k - cuts[cuts.len() - 1] >= least {
+            cuts.push(k);
+        }
+    }
+    cuts
 }
 
 /// Snaps a measured frame rate to a standard one so segments are frame-exact.
@@ -143,12 +239,17 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
     };
 
     let wanted_height: Option<u32> = req.quality.as_deref().and_then(|q| q.trim_end_matches('p').parse().ok());
+    // Stays true while nothing asks for the picture itself to be made anew: then only its wrapping is in the way.
+    let mut picture_fits = true;
+    let mut sound_fits = true;
     if req.force_transcode {
         reasons.push("transcoding was requested".into());
+        picture_fits = false;
     }
     if let Some(h) = wanted_height {
         if h < video.height {
             reasons.push(format!("quality limited to {h}p"));
+            picture_fits = false;
         }
     }
     if !has(&caps.containers, &probe.container) {
@@ -156,24 +257,30 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
     }
     if !has(&caps.video, &video.codec) {
         reasons.push(format!("video codec {} is not supported by this device", video.codec));
+        picture_fits = false;
     } else {
         if video.bit_depth > 8 && !caps.ten_bit {
             reasons.push(format!("{}-bit video is not supported by this device", video.bit_depth));
+            picture_fits = false;
         }
         if video.hdr && !caps.hdr {
             reasons.push("HDR needs tone mapping for this device".into());
+            picture_fits = false;
         }
     }
     if let Some(max) = caps.max_height {
         if video.height > max && wanted_height.is_none() {
             reasons.push(format!("resolution above {max}p"));
+            picture_fits = false;
         }
     }
     if let Some(ord) = audio_ord {
         let track = &probe.audio[probe.audio.iter().position(|a| a.ord == ord).unwrap_or(0)];
         if !has(&caps.audio, &track.codec) {
             reasons.push(format!("audio codec {} is not supported by this device", track.codec));
+            sound_fits = false;
         }
+        sound_fits = sound_fits && sound_passes_on(track);
         // Browsers play the first audio track of a file and cannot switch.
         if Some(ord) != probe.audio.first().map(|a| a.ord) {
             reasons.push("a different audio track was selected".into());
@@ -213,6 +320,10 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         deinterlace: video.interlaced,
         tonemap: video.hdr && tools.tonemap,
         vaapi: if hw_allowed { tools.vaapi_device.clone() } else { None },
+        may_copy: picture_fits && passes_on(video),
+        may_copy_sound: sound_fits,
+        no_bigger: probe.bitrate > 0 && probe.bitrate <= (kbps_for(height) as i64 + if audio_ord.is_some() { 160 } else { 0 }) * 1000,
+        copy: None,
     };
     Decision { method: Method::Transcode(Box::new(spec)), reasons, audio_ord }
 }
@@ -223,8 +334,80 @@ pub fn quality_options(src_height: u32) -> Vec<u32> {
 }
 
 impl TranscodeSpec {
+    /// Turns the plan into one that passes the picture on untouched, cut into segments at the film's own
+    /// keyframes. Says whether it did: it does not when the plan calls for a new picture, when a decoder cannot
+    /// start at every keyframe (a segment has to be playable by itself), or when the keyframes are too far apart
+    /// to seek by.
+    pub fn copy_at(&mut self, probe: &Probe, keyframes: &Keyframes) -> bool {
+        let Some(video) = probe.video.as_ref().filter(|_| self.may_copy && keyframes.clean != Some(false)) else { return false };
+        let keyframes = &keyframes.times[..];
+        let (Some(&first), true) = (keyframes.first(), keyframes.windows(2).all(|w| w[0] < w[1])) else { return false };
+        if first < 0 || self.duration <= 0.0 {
+            return false;
+        }
+        // Longer segments for a film with so many keyframes that the list of cuts would not fit in a command.
+        let mut least = COPY_SEGMENT;
+        let cuts = loop {
+            let cuts = cuts_of(keyframes, least);
+            if cuts.len() * 14 <= COPY_CUT_LIST {
+                break cuts;
+            }
+            least *= 2;
+        };
+        let last = cuts[cuts.len() - 1];
+        let origin = if first > COPY_LEAD { first } else { 0 };
+        let end = (origin + (self.duration * 1e6) as i64).max(last + 50_000);
+        let lengths = (0..cuts.len()).map(|n| cuts.get(n + 1).copied().unwrap_or(end) - if n == 0 { origin } else { cuts[n] });
+        let longest = lengths.max().unwrap_or(0);
+        if longest > COPY_LONGEST {
+            return false;
+        }
+
+        let sound = self.audio_ord.and_then(|ord| probe.audio.iter().find(|a| a.ord == ord));
+        let fps = self.fps_num as f64 / self.fps_den.max(1) as f64;
+        let mut codecs = h264_codec_of(video).unwrap_or_else(|| h264_codec_string(video.height, fps).to_string());
+        if sound.is_some() {
+            // Passed on or converted, the sound is plain AAC.
+            codecs.push_str(",mp4a.40.2");
+        }
+        let bits_per_second = if probe.bitrate > 0 { probe.bitrate as u64 } else { kbps_for(video.height) as u64 * 1000 };
+        (self.width, self.height) = (video.width, video.height);
+        self.video_kbps = (bits_per_second / 1000) as u32;
+        (self.gop, self.deinterlace, self.tonemap, self.vaapi) = (0, false, false, None);
+        self.seg_count = cuts.len() as u32;
+        self.seg_dur = longest as f64 / 1e6;
+        self.copy = Some(CopyPlan { cuts, origin, end, sound: sound.is_some() && self.may_copy_sound, codecs, bits_per_second });
+        true
+    }
+
+    /// Where segment `n` starts, in seconds from the start of the stream.
+    pub fn segment_start(&self, n: u32) -> f64 {
+        match &self.copy {
+            // The first segment starts where the file does, which can be before its first keyframe.
+            Some(_) if n == 0 => 0.0,
+            Some(plan) => (plan.cuts.get(n as usize).copied().unwrap_or(plan.end) - plan.origin) as f64 / 1e6,
+            None => n as f64 * self.seg_dur,
+        }
+    }
+
+    /// The segment that holds a moment of the stream.
+    pub fn segment_at(&self, seconds: f64) -> u32 {
+        let last = self.seg_count.saturating_sub(1);
+        let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        match &self.copy {
+            Some(plan) => {
+                let at = plan.origin + (seconds * 1e6) as i64;
+                (plan.cuts.partition_point(|cut| *cut <= at).saturating_sub(1) as u32).min(last)
+            }
+            None => ((seconds / self.seg_dur).floor() as u32).min(last),
+        }
+    }
+
     /// Full ffmpeg argument list for a run that starts at segment `start_seg`.
     pub fn ffmpeg_args(&self, start_seg: u32, out_dir: &Path, use_hw: bool) -> Vec<String> {
+        if let Some(plan) = &self.copy {
+            return self.copy_args(plan, start_seg, out_dir);
+        }
         let start = start_seg as f64 * self.seg_dur;
         let mut a = self.encode_args(start, use_hw);
         // A constant positive offset keeps timestamps identical across runs:
@@ -255,6 +438,72 @@ impl TranscodeSpec {
     pub fn stream_args(&self, start: f64, use_hw: bool) -> Vec<String> {
         let mut a = self.encode_args(start, use_hw);
         a.extend(["-max_muxing_queue_size", "4096", "-f", "mpegts", "-muxdelay", "0", "pipe:1"].map(String::from));
+        a
+    }
+
+    /// A run that passes the picture on untouched, from segment `start_seg`.
+    ///
+    /// The picture cannot be cut anywhere but at a keyframe, so the cuts are named one by one, and three things
+    /// make every run cut and stamp the film alike, wherever it starts and whichever ffmpeg does it:
+    ///
+    /// - The run's first keyframe is given time zero before the segmenter sees it. ffmpeg 5 counts the cut times
+    ///   from zero and later versions from the first frame; with the first frame at zero the two are the same.
+    /// - The shift that gives every frame the same timestamp in every run is added inside each segment file,
+    ///   after the cut is decided (`output_ts_offset` of the segment's own format), and ffmpeg is told to leave
+    ///   times below zero alone, where it would otherwise shift a run by its first frame.
+    /// - A run from the middle lands one keyframe early and drops what comes before its own (`-copypriorss 0`):
+    ///   the sound is then already flowing when the picture starts, and it does not matter that ffmpeg aims
+    ///   a little early in files with B-frames. A run from the top of the file skips nothing, so sound that the
+    ///   file has before its first picture is kept, as it is when the file is played as it is.
+    fn copy_args(&self, plan: &CopyPlan, start_seg: u32, out_dir: &Path) -> Vec<String> {
+        let n = (start_seg as usize).min(plan.cuts.len() - 1);
+        let here = plan.cuts[n];
+        let from_the_top = n == 0 && plan.origin == 0;
+        let mut a: Vec<String> =
+            ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-seek_timestamp", "1"].map(String::from).to_vec();
+        let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
+        if !from_the_top {
+            push(&["-itsoffset", &seconds(-COPY_STEP), "-ss", &seconds(here - COPY_STEP)]);
+        } else if here > 0 {
+            push(&["-itsoffset", &seconds(-here)]);
+        }
+        push(&["-i", &self.path.to_string_lossy()]);
+        push(&["-map", &format!("0:{}", self.video_index)]);
+        if let Some(ord) = self.audio_ord {
+            push(&["-map", &format!("0:a:{ord}")]);
+        }
+        push(&["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-c:v", "copy"]);
+        if !from_the_top {
+            push(&["-copypriorss", "0"]);
+        }
+        if self.audio_ord.is_some() {
+            if plan.sound {
+                push(&["-c:a", "copy"]);
+            } else {
+                push(&["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "160k"]);
+            }
+        }
+        push(&["-avoid_negative_ts", "disabled", "-max_muxing_queue_size", "4096", "-f", "segment"]);
+        let times: Vec<String> = plan.cuts[n + 1..].iter().map(|cut| seconds(cut - here)).collect();
+        if times.is_empty() {
+            // The last segment: no cut at all, where ffmpeg would otherwise make one every two seconds.
+            push(&["-segment_time", "1000000"]);
+        } else {
+            push(&["-segment_times", &times.join(","), "-segment_time_delta", "0.0002"]);
+        }
+        push(&[
+            "-segment_format",
+            "mpegts",
+            "-segment_format_options",
+            &format!("output_ts_offset={}", seconds(here - plan.origin + COPY_BASE)),
+            "-segment_list",
+            &out_dir.join(COPY_LIST).to_string_lossy(),
+            "-segment_list_type",
+            "csv",
+            "-segment_start_number",
+            &n.to_string(),
+            &out_dir.join("seg-%d.ts").to_string_lossy(),
+        ]);
         a
     }
 
@@ -340,6 +589,17 @@ impl TranscodeSpec {
 
     pub fn master_playlist(&self) -> String {
         let fps = self.fps_num as f64 / self.fps_den as f64;
+        if let Some(plan) = &self.copy {
+            return format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},FRAME-RATE={:.3},CODECS=\"{}\"\nindex.m3u8\n",
+                plan.bits_per_second * 3 / 2,
+                plan.bits_per_second,
+                self.width,
+                self.height,
+                fps,
+                plan.codecs
+            );
+        }
         let audio_bps = if self.audio_ord.is_some() { 160_000 } else { 0 };
         let codecs = if self.audio_ord.is_some() {
             format!("{},mp4a.40.2", h264_codec_string(self.height, fps))
@@ -361,10 +621,16 @@ impl TranscodeSpec {
         let mut s = String::with_capacity(64 + self.seg_count as usize * 28);
         s.push_str("#EXTM3U\n#EXT-X-VERSION:3\n");
         s.push_str(&format!("#EXT-X-TARGETDURATION:{}\n", self.seg_dur.ceil() as u32));
+        // True of a copied picture too: a segment that does not start with a picture that begins anew is not sent.
         s.push_str("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n");
         for n in 0..self.seg_count {
-            let dur =
-                if n + 1 == self.seg_count { (self.duration - n as f64 * self.seg_dur).clamp(0.05, self.seg_dur) } else { self.seg_dur };
+            let dur = if self.copy.is_some() {
+                self.segment_start(n + 1) - self.segment_start(n)
+            } else if n + 1 == self.seg_count {
+                (self.duration - n as f64 * self.seg_dur).clamp(0.05, self.seg_dur)
+            } else {
+                self.seg_dur
+            };
             s.push_str(&format!("#EXTINF:{dur:.6},\nseg-{n}.ts\n"));
         }
         s.push_str("#EXT-X-ENDLIST\n");
@@ -465,5 +731,282 @@ mod tests {
         let tools = Tools::default();
         let d = decide(&probe("mkv", "h264", "aac", 1080, 1920, 30.0), Path::new("/x.mkv"), &PlayRequest::default(), &tools, true);
         assert_eq!((spec(&d).width, spec(&d).height), (608, 1080));
+    }
+
+    /// A film as most are kept: H.264 in Matroska with AC-3 sound, 23.976 frames a second.
+    fn film() -> Probe {
+        let mut p = probe("mkv", "h264", "ac3", 1920, 1080, 23.976);
+        let v = p.video.as_mut().unwrap();
+        (v.pix_fmt, v.profile, v.level) = (Some("yuv420p".into()), Some("High".into()), Some(41));
+        p.bitrate = 9_000_000;
+        p
+    }
+
+    /// A device that plays H.264 and AAC, in MP4 only.
+    fn phone() -> PlayRequest {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        PlayRequest {
+            caps: Some(Caps { containers: list(&["mp4"]), video: list(&["h264"]), audio: list(&["aac"]), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    /// Keyframes as an encoder leaves them: at every change of scene, and at the latest every ten seconds.
+    const KEYFRAMES: [i64; 13] = [
+        0, 5_214_000, 12_513_000, 14_348_000, 24_775_000, 31_156_000, 41_583_000, 51_260_000, 59_476_000, 69_903_000, 75_284_000,
+        85_711_000, 95_000_000,
+    ];
+
+    fn planned(p: &Probe, req: &PlayRequest) -> TranscodeSpec {
+        match decide(p, Path::new("/f/x.mkv"), req, &Tools::default(), true).method {
+            Method::Transcode(s) => *s,
+            Method::Direct => panic!("expected a stream to be planned"),
+        }
+    }
+
+    #[test]
+    fn a_film_is_no_bigger_than_a_conversion_when_its_whole_file_fits_under_the_conversions_limit() {
+        // 1080p is converted at up to 8000 kbit/s, with 160 of sound: a film of 9 Mbit/s is larger than that.
+        let mut p = film();
+        let s = planned(&p, &phone());
+        assert!(s.may_copy && !s.no_bigger && s.video_kbps == 8000);
+        p.bitrate = 8_160_000;
+        assert!(planned(&p, &phone()).no_bigger);
+        p.bitrate = 8_160_001;
+        assert!(!planned(&p, &phone()).no_bigger);
+        // A file that does not say how large it is cannot be known to be small.
+        p.bitrate = 0;
+        assert!(!planned(&p, &phone()).no_bigger);
+        // Without sound there is none to count.
+        p.bitrate = 8_100_000;
+        p.audio.clear();
+        assert!(!planned(&p, &phone()).no_bigger);
+        p.bitrate = 8_000_000;
+        assert!(planned(&p, &phone()).no_bigger);
+        // The limit is that of the picture's own size: 720p is converted at up to 4000.
+        let mut small = probe("mkv", "h264", "ac3", 1280, 720, 25.0);
+        small.bitrate = 4_160_000;
+        assert!(planned(&small, &phone()).no_bigger);
+        small.bitrate = 4_600_000;
+        assert!(!planned(&small, &phone()).no_bigger);
+        // A picture larger than 1080p would be converted down to it, so that is what it is held against.
+        let mut large = probe("mkv", "h264", "ac3", 3840, 2160, 25.0);
+        large.bitrate = 8_160_000;
+        assert!(planned(&large, &phone()).no_bigger);
+        large.bitrate = 20_000_000;
+        assert!(!planned(&large, &phone()).no_bigger);
+    }
+
+    /// What a film's index says, with every keyframe that was looked at one a decoder can start at.
+    fn index(times: &[i64]) -> Keyframes {
+        Keyframes { times: times.to_vec(), clean: Some(true) }
+    }
+
+    fn copied(p: &Probe, req: &PlayRequest, keyframes: &[i64]) -> TranscodeSpec {
+        let mut s = planned(p, req);
+        assert!(s.copy_at(p, &index(keyframes)), "expected the picture to be passed on");
+        s
+    }
+
+    #[test]
+    fn a_picture_the_device_plays_is_passed_on_when_only_its_wrapping_is_in_the_way() {
+        let s = planned(&film(), &phone());
+        assert!(s.may_copy && !s.may_copy_sound && s.copy.is_none(), "AC-3 is converted, the picture is not");
+        // Stereo AAC goes along as it is; with more channels it is mixed down, as converting would do.
+        let mut p = film();
+        (p.audio[0].codec, p.audio[0].profile) = ("aac".into(), Some("LC".into()));
+        assert!(planned(&p, &phone()).may_copy_sound);
+        p.audio[0].channels = 6;
+        assert!(!planned(&p, &phone()).may_copy_sound);
+        // Another sound track than the first is no reason for a new picture.
+        p.audio.push(AudioTrack { index: 2, ord: 1, codec: "aac".into(), profile: Some("LC".into()), channels: 1, ..Default::default() });
+        let s = planned(&p, &PlayRequest { audio: Some(1), ..phone() });
+        assert!(s.may_copy && s.may_copy_sound && s.audio_ord == Some(1));
+        // The rarer kinds of AAC are made plain, as before.
+        p.audio[1].profile = Some("HE-AAC".into());
+        let s = planned(&p, &PlayRequest { audio: Some(1), ..phone() });
+        assert!(s.may_copy && !s.may_copy_sound);
+
+        // Anything that calls for a new picture rules it out.
+        let not = |change: &dyn Fn(&mut Probe, &mut PlayRequest)| {
+            let (mut p, mut req) = (film(), phone());
+            change(&mut p, &mut req);
+            let mut s = planned(&p, &req);
+            assert!(!s.may_copy);
+            assert!(!s.copy_at(&p, &index(&KEYFRAMES)) && s.copy.is_none() && s.gop > 0);
+        };
+        not(&|_, req| req.force_transcode = true);
+        not(&|_, req| req.quality = Some("720".into()));
+        not(&|_, req| req.caps.as_mut().unwrap().max_height = Some(720));
+        not(&|p, _| p.video.as_mut().unwrap().codec = "hevc".into());
+        not(&|p, _| p.video.as_mut().unwrap().codec = "mpeg4".into());
+        not(&|p, req| {
+            // 10-bit H.264: a device that takes 10-bit HEVC still cannot play it.
+            let v = p.video.as_mut().unwrap();
+            (v.bit_depth, v.pix_fmt) = (10, Some("yuv420p10le".into()));
+            req.caps.as_mut().unwrap().ten_bit = true;
+        });
+        not(&|p, _| p.video.as_mut().unwrap().pix_fmt = Some("yuv444p".into()));
+        not(&|p, _| p.video.as_mut().unwrap().pix_fmt = None);
+        not(&|p, _| p.video.as_mut().unwrap().interlaced = true);
+        not(&|p, _| p.video.as_mut().unwrap().rotation = 90);
+        not(&|p, _| p.video.as_mut().unwrap().level = Some(60));
+    }
+
+    #[test]
+    fn a_copied_picture_is_cut_at_the_films_own_keyframes() {
+        let p = film();
+        let s = copied(&p, &phone(), &KEYFRAMES);
+        let plan = s.copy.as_ref().unwrap();
+        // The keyframe at 14.3 s comes too soon after the one before it to start a segment of its own.
+        assert_eq!(plan.cuts.len(), 12);
+        assert!(!plan.cuts.contains(&14_348_000) && plan.cuts[3] == 24_775_000);
+        assert_eq!((plan.origin, plan.end, plan.sound), (0, 100_000_000, false));
+        assert_eq!((s.seg_count, s.width, s.height, s.video_kbps, s.gop), (12, 1920, 1080, 9000, 0));
+        assert!((s.seg_dur - 12.262).abs() < 1e-9, "the longest segment: {}", s.seg_dur);
+        assert!(s.vaapi.is_none() && !s.tonemap && !s.deinterlace);
+
+        let playlist = s.media_playlist();
+        assert!(playlist.contains("#EXT-X-TARGETDURATION:13\n") && playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS\n"));
+        assert!(playlist.contains("#EXTINF:5.214000,\nseg-0.ts\n#EXTINF:7.299000,\nseg-1.ts\n#EXTINF:12.262000,\nseg-2.ts\n"));
+        assert!(playlist.ends_with("#EXTINF:5.000000,\nseg-11.ts\n#EXT-X-ENDLIST\n"));
+        let total: f64 =
+            playlist.lines().filter_map(|l| l.strip_prefix("#EXTINF:")).map(|l| l.trim_end_matches(',').parse::<f64>().unwrap()).sum();
+        assert!((total - 100.0).abs() < 1e-6);
+        let master = s.master_playlist();
+        assert!(master.contains(
+            "BANDWIDTH=13500000,AVERAGE-BANDWIDTH=9000000,RESOLUTION=1920x1080,FRAME-RATE=23.976,CODECS=\"avc1.640029,mp4a.40.2\""
+        ));
+
+        assert_eq!([0.0, 5.2, 5.214, 14.0, 24.775, 99.0, 1e9, -3.0, f64::NAN].map(|t| s.segment_at(t)), [0, 0, 1, 2, 3, 11, 11, 0, 0]);
+        assert_eq!([0, 1, 2, 11, 12, 99].map(|n| s.segment_start(n)), [0.0, 5.214, 12.513, 95.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn every_run_of_a_copied_picture_cuts_and_stamps_it_alike() {
+        let p = film();
+        let s = copied(&p, &phone(), &KEYFRAMES);
+        let out = Path::new("/tmp/s");
+        // From the top of the file: nothing is skipped, and the first keyframe is at time zero as it is.
+        assert_eq!(
+            s.ffmpeg_args(0, out, true).join(" "),
+            "-hide_banner -loglevel error -nostdin -y -seek_timestamp 1 -i /f/x.mkv -map 0:0 -map 0:a:0 -sn -dn -map_metadata -1 -map_chapters -1 \
+             -c:v copy -c:a aac -ac 2 -ar 48000 -b:a 160k -avoid_negative_ts disabled -max_muxing_queue_size 4096 -f segment \
+             -segment_times 5.214000,12.513000,24.775000,31.156000,41.583000,51.260000,59.476000,69.903000,75.284000,85.711000,95.000000 \
+             -segment_time_delta 0.0002 -segment_format mpegts -segment_format_options output_ts_offset=10.000000 \
+             -segment_list /tmp/s/segments.csv -segment_list_type csv -segment_start_number 0 /tmp/s/seg-%d.ts"
+        );
+        // From the middle: it lands in front of its keyframe, drops what comes before it, and counts from it;
+        // the shift inside the segments puts every frame where the run from the top has it.
+        let from_3 = s.ffmpeg_args(3, out, false).join(" ");
+        assert!(from_3.contains("-seek_timestamp 1 -itsoffset -0.001000 -ss 24.774000 -i /f/x.mkv"), "{from_3}");
+        assert!(from_3.contains("-c:v copy -copypriorss 0 -c:a aac"), "{from_3}");
+        assert!(from_3
+            .contains("-segment_times 6.381000,16.808000,26.485000,34.701000,45.128000,50.509000,60.936000,70.225000 -segment_time_delta"));
+        assert!(from_3.contains("output_ts_offset=34.775000") && from_3.contains("-segment_start_number 3 /tmp/s/seg-%d.ts"));
+        // The last segment is not cut at all, and a segment past the end is the last one.
+        let last = s.ffmpeg_args(11, out, false).join(" ");
+        assert!(
+            last.contains("-ss 94.999000")
+                && last.contains("-f segment -segment_time 1000000 -segment_format")
+                && !last.contains("segment_times")
+        );
+        assert_eq!(s.ffmpeg_args(40, out, false), s.ffmpeg_args(11, out, false));
+        // The picture goes through as it is: nothing is put into it or taken out.
+        assert!(!from_3.contains("-bsf") && !from_3.contains("-vf") && !from_3.contains("libx264"));
+
+        // Sound that is passed on as well, and a film without any.
+        let mut q = film();
+        (q.audio[0].codec, q.audio[0].profile) = ("aac".into(), Some("LC".into()));
+        let with_sound = copied(&q, &phone(), &KEYFRAMES);
+        assert!(
+            with_sound.copy.as_ref().unwrap().sound
+                && with_sound.ffmpeg_args(0, out, false).join(" ").contains("-c:v copy -c:a copy -avoid_negative_ts")
+        );
+        assert!(with_sound.master_playlist().contains("CODECS=\"avc1.640029,mp4a.40.2\""));
+        q.audio.clear();
+        let silent = copied(&q, &phone(), &KEYFRAMES);
+        let args = silent.ffmpeg_args(0, out, false).join(" ");
+        assert!(
+            args.contains("-map 0:0 -sn")
+                && args.contains("-c:v copy -avoid_negative_ts")
+                && silent.master_playlist().contains("CODECS=\"avc1.640029\"")
+        );
+    }
+
+    #[test]
+    fn a_picture_that_starts_late_or_on_another_clock_keeps_the_films_own_time() {
+        let p = film();
+        // The sound starts with the file and the picture 0.7 s later: the first segment starts with the file, so
+        // that a moment of the stream is the same moment as when the file is played as it is.
+        let late: Vec<i64> = KEYFRAMES.iter().map(|k| k + 700_000).collect();
+        let s = copied(&p, &phone(), &late);
+        assert_eq!(s.copy.as_ref().unwrap().origin, 0);
+        assert!(s.media_playlist().contains("#EXTINF:5.914000,\nseg-0.ts\n#EXTINF:7.299000,\nseg-1.ts\n"));
+        assert_eq!([0.0, 0.3, 5.9, 5.914].map(|t| s.segment_at(t)), [0, 0, 0, 1]);
+        assert_eq!((s.segment_start(0), s.segment_start(1)), (0.0, 5.914));
+        let top = s.ffmpeg_args(0, Path::new("/t"), false).join(" ");
+        assert!(
+            top.contains("-seek_timestamp 1 -itsoffset -0.700000 -i /f/x.mkv") && !top.contains("-ss ") && !top.contains("copypriorss"),
+            "{top}"
+        );
+        assert!(top.contains("-segment_times 5.214000,12.513000,") && top.contains("output_ts_offset=10.700000"), "{top}");
+        assert!(s.ffmpeg_args(1, Path::new("/t"), false).join(" ").contains("output_ts_offset=15.914000"));
+
+        // A clock that starts at ten minutes: the stream starts at the first keyframe, and even the first run seeks.
+        let shifted: Vec<i64> = KEYFRAMES.iter().map(|k| k + 600_000_000).collect();
+        let s = copied(&p, &phone(), &shifted);
+        assert_eq!((s.copy.as_ref().unwrap().origin, s.copy.as_ref().unwrap().end), (600_000_000, 700_000_000));
+        assert!(s.media_playlist().contains("#EXTINF:5.214000,\nseg-0.ts\n"));
+        let top = s.ffmpeg_args(0, Path::new("/t"), false).join(" ");
+        assert!(
+            top.contains("-itsoffset -0.001000 -ss 599.999000 -i")
+                && top.contains("-copypriorss 0")
+                && top.contains("output_ts_offset=10.000000"),
+            "{top}"
+        );
+    }
+
+    #[test]
+    fn keyframes_that_do_not_make_a_plan_leave_the_film_to_be_converted() {
+        let p = film();
+        let refused = |keyframes: &[i64]| {
+            let mut s = planned(&p, &phone());
+            let before = (s.seg_count, s.seg_dur, s.width, s.video_kbps);
+            assert!(!s.copy_at(&p, &index(keyframes)) && s.copy.is_none());
+            assert_eq!(before, (s.seg_count, s.seg_dur, s.width, s.video_kbps), "a plan that is refused changes nothing");
+        };
+        // A film with keyframes that a decoder cannot start at is not cut at any of them; one whose keyframes
+        // could not be looked at is, and each segment is looked at before it is sent.
+        let mut s = planned(&p, &phone());
+        assert!(!s.copy_at(&p, &Keyframes { times: KEYFRAMES.to_vec(), clean: Some(false) }) && s.copy.is_none());
+        assert!(s.copy_at(&p, &Keyframes { times: KEYFRAMES.to_vec(), clean: None }) && s.copy.is_some());
+        refused(&[]);
+        refused(&[0, 5_000_000, 5_000_000, 9_000_000]);
+        refused(&[0, 9_000_000, 5_000_000]);
+        refused(&[-40_000, 5_000_000]);
+        // Half a minute between two keyframes is too long to wait at every seek.
+        refused(&[0, 5_000_000, 35_000_000, 40_000_000, 95_000_000]);
+        // An index that stops halfway through the film leaves one endless last segment.
+        refused(&[0, 5_000_000, 10_000_000, 15_000_000, 20_000_000]);
+
+        // A film of eleven hours with a keyframe every second: the list of cuts has to fit in one argument of a
+        // command, so its segments are made longer.
+        let mut long = film();
+        long.duration = 40_000.0;
+        long.video.as_mut().unwrap().duration = None;
+        let many: Vec<i64> = (0..40_000).map(|n| n * 1_000_000).collect();
+        let s = copied(&long, &phone(), &many);
+        let cuts = &s.copy.as_ref().unwrap().cuts;
+        assert!(cuts.windows(2).all(|w| w[1] - w[0] == 6_000_000) && cuts.len() == 6667, "{}", cuts.len());
+        let longest = s.ffmpeg_args(0, Path::new("/t"), false).iter().map(String::len).max().unwrap();
+        assert!(longest < 128 * 1024 - 1024, "one argument of {longest} bytes");
+        assert_eq!(seconds(-1_000), "-0.001000");
+        assert_eq!(seconds(86_400_123_456), "86400.123456");
+        assert_eq!(
+            h264_codec_of(&VideoInfo { profile: Some("Constrained Baseline".into()), level: Some(31), ..Default::default() }).as_deref(),
+            Some("avc1.42e01f")
+        );
+        assert_eq!(h264_codec_of(&VideoInfo { profile: Some("High 10".into()), level: Some(51), ..Default::default() }), None);
     }
 }

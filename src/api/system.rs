@@ -87,6 +87,7 @@ const SETTINGS: &[&str] = &[
     "update.repo",
     "update.auto_check",
     "transcode.hwaccel",
+    "transcode.copy",
     "scan.interval_hours",
     "webhooks",
     "outside.address",

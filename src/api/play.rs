@@ -3,9 +3,11 @@
 use super::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::images::Rendered;
-use crate::media::decide::{decide, quality_options, Method, PlayRequest};
+use crate::media::decide::{decide, quality_options, Method, PlayRequest, TranscodeSpec};
 use crate::media::subs;
+use crate::media::tools::Tools;
 use crate::model::{self, FileRow};
+use crate::scan::probe::Probe;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -84,7 +86,12 @@ pub async fn playback(
     }
     let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
+    let mut decision = decide(&probe, std::path::Path::new(&file.path), &req, &tools, hw_allowed);
+    if let Method::Transcode(spec) = &mut decision.method {
+        if !pass_on(&app, &tools, spec, &probe, file.id, who.seen.home) && spec.may_copy && !spec.no_bigger && !who.seen.home {
+            decision.reasons.push("away from home a film this large is converted, so that no more is sent than before".into());
+        }
+    }
 
     let mut out = json!({
         "file_id": file.id,
@@ -105,7 +112,8 @@ pub async fn playback(
             o.insert("url".into(), json!(format!("/api/v1/files/{}/stream", file.id)));
         }
         Method::Transcode(spec) => {
-            if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
+            // A picture that is passed on untouched needs no encoder for it.
+            if tools.ffmpeg.is_none() || (spec.copy.is_none() && !(tools.libx264 || tools.vaapi_device.is_some())) {
                 return Err(AppError::unavailable(
                     "this file needs transcoding, but ffmpeg with H.264 encoding is not available on the server",
                 ));
@@ -113,6 +121,7 @@ pub async fn playback(
             let info = json!({
                 "width": spec.width, "height": spec.height, "video_kbps": spec.video_kbps,
                 "hardware": spec.vaapi.is_some(), "tonemap": spec.tonemap, "segment_seconds": spec.seg_dur,
+                "copy": spec.copy.is_some(), "audio_copy": spec.copy.as_ref().is_some_and(|c| c.sound),
             });
             let duration = spec.duration;
             let session = app.hls.create(file.item_id, file.id, *spec, req.start.unwrap_or(0.0)).await;
@@ -124,6 +133,17 @@ pub async fn playback(
         }
     }
     Ok(Json(out))
+}
+
+/// Has the picture passed on untouched instead of converted, where the film, this ffmpeg and the owner allow it
+/// (`transcode.copy`, on unless switched off). A device that is not at `home` gets it only for a film no larger
+/// than a conversion may be: passing pictures on must not send more out of the house than converting them did.
+/// Says whether the picture is passed on.
+pub(crate) fn pass_on(app: &AppState, tools: &Tools, spec: &mut TranscodeSpec, probe: &Probe, file: i64, home: bool) -> bool {
+    tools.remux
+        && spec.may_copy
+        && (home || spec.no_bigger)
+        && blocking(|| app.db.setting_or("transcode.copy", "auto") != "off" && app.hls.pass_on(spec, probe, file))
 }
 
 pub(crate) fn text_response(mime: &'static str, body: impl Into<Body>) -> Response {

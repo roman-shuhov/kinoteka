@@ -47,10 +47,11 @@ START=30000
 END=90000
 title=The Rabbit Hole
 EOF
-# MKV, H.264 + two AC-3 tracks (English, Russian) + an embedded text subtitle.
+# MKV, H.264 + two AC-3 tracks (English, Russian) + an embedded text subtitle. The picture has B-frames and
+# keyframes at uneven moments, as films do where a scene changes: a copy of it can only be cut at those.
 $FF $(video_src 90 640x360 24000/1001 0) $(tone 440 90) $(tone 660 90) -i "$M/subs.srt" -i "$M/chapters.txt" \
   -map 0:v -map 1:a -map 2:a -map 3:s -map_chapters 4 \
-  -c:v libx264 -preset ultrafast -g 240 -c:a ac3 -b:a 192k -c:s srt \
+  -c:v libx264 -preset ultrafast -bf 2 -g 240 -force_key_frames 7.5,11,13.2,31.7,58 -c:a ac3 -b:a 192k -c:s srt \
   -metadata:s:a:0 language=eng -metadata:s:a:0 title="Original" -metadata:s:a:1 language=rus -metadata:s:a:1 title="Дубляж" \
   -metadata:s:s:0 language=eng -disposition:a:0 default -disposition:a:1 0 -t 90 "$M/The Matrix (1999).mkv"
 rm "$M/subs.srt" "$M/chapters.txt"

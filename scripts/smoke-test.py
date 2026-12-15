@@ -576,8 +576,69 @@ def main():
         print("Playback")
         p = call("POST", f"/files/{bunny['id']}/playback", {"caps": WEB})
         check("compatible files play directly", p.get("method") == "direct", str(p)[:200])
+        # The Matrix is H.264 in Matroska with AC-3 sound: a browser plays the picture, but not the file or the sound.
+        mpath = os.path.join(media, "movies", "The Matrix (1999)", "The Matrix (1999).mkv")
+        ffprobe = lambda *a: subprocess.run(["ffprobe", "-v", "error", *a], capture_output=True, text=True).stdout
+        keys = [float(l.split(",")[0]) for l in ffprobe("-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", mpath).splitlines() if ",K" in l]
+        cuts = keys[:1]
+        for k in keys[1:]:
+            if k - cuts[-1] >= 3:
+                cuts.append(k)
+        frames_of = lambda src: [l.rsplit(",", 1)[-1].strip() for l in subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", src, "-map", "0:v:0", "-f", "framemd5", "-"], capture_output=True, text=True).stdout.splitlines() if not l.startswith("#")]
+        def pictures(segment):
+            f = os.path.join(tmp, "segment.ts")
+            with open(f, "wb") as out:
+                out.write(segment)
+            return ffprobe("-select_streams", "v:0", "-show_entries", "packet=pts_time,flags,size,data_hash", "-show_data_hash", "md5", "-of", "csv=p=0", f)
+        check("this ffmpeg cuts a copied picture the way the server plans it", get("/system/info")["tools"].get("remux") is True)
         p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB, "audio": 1, "start": 40})
-        check("incompatible files are converted", p.get("method") == "hls" and p["audio_selected"] == 1, str(p)[:200])
+        tc = p.get("transcode", {})
+        check("a picture the device plays is passed on untouched when only the container and the sound are in the way",
+              p.get("method") == "hls" and p["audio_selected"] == 1 and tc.get("copy") is True and tc.get("audio_copy") is False
+              and (tc["width"], tc["height"]) == (640, 360) and not tc["hardware"], str(p)[:300])
+        sid = p["session"]
+        st, hd, playlist = call("GET", f"/hls/{sid}/index.m3u8", raw=True)
+        lengths = [float(l[8:].rstrip(",")) for l in playlist.decode().splitlines() if l.startswith("#EXTINF:")]
+        check("its segments start at the film's own keyframes, B-frames, forced keyframes and all",
+              len(cuts) >= 8 and len(set(round(b - a) for a, b in zip(cuts, cuts[1:]))) >= 3 and len(lengths) == len(cuts)
+              and all(abs(got - (b - a)) < 0.0015 for got, a, b in zip(lengths, cuts, cuts[1:])) and abs(sum(lengths) - 90) < 0.5
+              and playlist.decode().rstrip().endswith("#EXT-X-ENDLIST"), f"{lengths} for keyframes {keys}")
+        at_40 = max(i for i, c in enumerate(cuts) if c <= 40)
+        t = time.time()
+        st, hd, seg = call("GET", f"/hls/{sid}/seg-{at_40}.ts", raw=True)
+        check("the copy starts at the requested position", st == 200 and seg[:1] == b"G" and len(seg) > 10_000 and time.time() - t < 5, f"{st} in {time.time() - t:.1f}s")
+        there = pictures(seg)
+        st, hd, seg = call("GET", f"/hls/{sid}/seg-0.ts", raw=True)
+        st2, hd, last = call("GET", f"/hls/{sid}/seg-{len(cuts) - 1}.ts", raw=True)
+        st3, _, _ = call("GET", f"/hls/{sid}/seg-{len(cuts)}.ts", raw=True)
+        check("seeking back to the top and on to the end works, and there is nothing past the end",
+              (st, st2, st3) == (200, 200, 404) and seg[:1] == b"G" and last[:1] == b"G", str((st, st2, st3)))
+        st, hd, seg = call("GET", f"/hls/{sid}/seg-{at_40}.ts", raw=True)
+        check("a segment is the same whichever run made it: started there, or come to from the top",
+              st == 200 and there.count("K") >= 1 and pictures(seg) == there, f"{len(there.splitlines())} and {len(pictures(seg).splitlines())} packets")
+        check("a copy is listed as one", [s.get("copy") for s in get("/sessions")["sessions"]] == [True], str(get("/sessions")))
+        want, got = frames_of(mpath), frames_of(f"{api}/hls/{sid}/master.m3u8")
+        check("every frame of the film comes through the stream as it is in the file", len(want) > 2000 and got == want, f"{len(got)} frames of {len(want)}")
+        call("DELETE", f"/hls/{sid}")
+        making = [e for e in matrix["extras"] if e["extra_type"] == "behindthescenes"][0]
+        p = call("POST", f"/files/{making['id']}/playback", {"caps": WEB})
+        check("sound every device plays is passed on as well", p.get("method") == "hls" and p["transcode"].get("copy") is True and p["transcode"].get("audio_copy") is True, str(p)[:300])
+        st, hd, seg = call("GET", f"/hls/{p['session']}/seg-0.ts", raw=True)
+        with open(os.path.join(tmp, "segment.ts"), "wb") as out:
+            out.write(seg)
+        check("and arrives as the AAC it was", ffprobe("-show_entries", "stream=codec_name", "-of", "csv=p=0", os.path.join(tmp, "segment.ts")).split()[:2] == ["h264", "aac"])
+        call("DELETE", f"/hls/{p['session']}")
+        call("PUT", "/settings", {"transcode.copy": "off"})
+        p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB})
+        check("passing pictures on can be switched off", p.get("method") == "hls" and p["transcode"].get("copy") is False and get("/settings").get("transcode.copy") == "off", str(p)[:200])
+        call("DELETE", f"/hls/{p['session']}")
+        call("PUT", "/settings", {"transcode.copy": "auto"})
+        p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB, "quality": "240"})
+        check("a lower quality asks for a new picture", p["transcode"].get("copy") is False and p["transcode"]["height"] == 240, str(p.get("transcode")))
+        call("DELETE", f"/hls/{p['session']}")
+        p = call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB, "audio": 1, "start": 40, "force_transcode": True})
+        check("incompatible files are converted", p.get("method") == "hls" and p["audio_selected"] == 1 and p["transcode"].get("copy") is False, str(p)[:200])
         sid = p["session"]
         st, hd, playlist = call("GET", f"/hls/{sid}/index.m3u8", raw=True)
         segments = [l for l in playlist.decode().splitlines() if l.startswith("seg-")]
@@ -810,6 +871,18 @@ def main():
         check("the owner sees each device, where it was and what it watched",
               len(listed) == 2 and living and living[0]["recent"][0]["title"] == "The Matrix" and living[0]["recent"][0]["outside"] is True
               and living[0].get("outside_seen") and started.get("method"), str(listed)[:300])
+        # The Matrix is larger than a conversion of a picture its size may be. Passing its picture on is free at home;
+        # away from home it would send more than converting it does, so there it is converted, as it always was.
+        only_mp4 = {"caps": {"containers": ["mp4"], "video": ["h264"], "audio": ["aac"]}}
+        far = over_tls("POST", f"/files/{mfile['id']}/playback", only_mp4, headers=away)
+        near = call("POST", f"/files/{mfile['id']}/playback", only_mp4, headers=phone)
+        check("away from home a film larger than a conversion is converted, so no more is sent than before; at home its picture is passed on",
+              far.get("transcode", {}).get("copy") is False and any("away from home" in r for r in far.get("reasons", []))
+              and near.get("transcode", {}).get("copy") is True and not any("away from home" in r for r in near.get("reasons", [])),
+              f"{str(far)[:300]} | {str(near)[:300]}")
+        for asked in (far, near):
+            if asked.get("session"):
+                call("DELETE", f"/hls/{asked['session']}")
         call("PUT", "/access", {"outside": "devices"})
         st, _, body = call("POST", "/auth/login", {"name": "guest", "password": "watching films only"}, headers=outside, raw=True)
         check("devices-only: signing in from outside is refused, paired devices still come in",

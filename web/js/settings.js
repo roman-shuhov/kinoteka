@@ -541,8 +541,9 @@ function fetchSection(ctx, settings, info) {
 function playbackSection(ctx, settings, info) {
   const tools = info.tools;
   const hw = settings['transcode.hwaccel'] !== 'off';
+  const copy = settings['transcode.copy'] !== 'off';
   return h('section', {}, h('h2', {}, t('Playback')),
-    h('p', { class: 'lede' }, t('Files a device can play are sent untouched. Everything else is converted on the fly to H.264 and AAC, at the quality the player asks for.')),
+    h('p', { class: 'lede' }, t('Files a device can play are sent untouched. Where only the container or the sound is in the way, the picture is still sent untouched and just repackaged. Everything else is converted on the fly to H.264 and AAC, at the quality the player asks for.')),
     h('ul', { class: 'list' },
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('ffmpeg')), h('span', { class: tools.ffmpeg ? '' : 'bad' }, tools.ffmpeg ? t`Version ${tools.ffmpeg}` : t('Not found. Install ffmpeg on the server: without it nothing can be converted or thumbnailed.')))),
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Hardware encoding')),
@@ -551,9 +552,16 @@ function playbackSection(ctx, settings, info) {
           await api.put('/settings', { 'transcode.hwaccel': e.target.checked ? 'auto' : 'off' });
           toast(e.target.checked ? t('Hardware encoding on') : t('Hardware encoding off'));
         }) }), t('Use it')) : null),
+      h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Repackaging')),
+        h('span', {}, tools.remux ? t('H.264 films in Matroska keep their picture as it is: it costs next to nothing and loses nothing. Away from home only films no larger than a conversion do, so no more is sent than before. Turn this off if such films do not play on one of your devices.')
+          : t('This ffmpeg did not pass the test for it, so such films are converted.'))),
+        tools.remux ? h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: copy, onchange: (e) => run(null, async () => {
+          await api.put('/settings', { 'transcode.copy': e.target.checked ? 'auto' : 'off' });
+          toast(e.target.checked ? t('Repackaging on') : t('Repackaging off'));
+        }) }), t('Use it')) : null),
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('HDR')), h('span', {}, tools.tonemap ? t('HDR video is tone-mapped for screens that cannot show it.') : t('This ffmpeg lacks the zscale filter, so HDR video will look washed out on SDR screens.')))),
       info.sessions.length ? h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Converting now')),
-        info.sessions.map((s) => h('span', {}, t`${s.height}p at ${fmt.clock(s.position)}, ${s.running ? (s.paused ? t('ahead of the viewer, paused') : t('running')) : t('idle')}${s.hardware ? t(', hardware') : ''}`)))) : null));
+        info.sessions.map((s) => h('span', {}, t`${s.copy ? t('original picture') : `${s.height}p`} at ${fmt.clock(s.position)}, ${s.running ? (s.paused ? t('ahead of the viewer, paused') : t('running')) : t('idle')}${s.hardware ? t(', hardware') : ''}`)))) : null));
 }
 
 function televisionsSection(ctx, cast) {

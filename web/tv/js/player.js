@@ -1,5 +1,6 @@
 /* Playing a film: the server is told what this television decodes and answers how to play the file
- * (as it is, or converted); the place in the film goes back every ten seconds, as from every other app. */
+ * (as it is, its picture as it is in another wrapping, or converted); the place in the film goes back every
+ * ten seconds, as from every other app. */
 (function () {
   'use strict';
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
@@ -147,6 +148,7 @@
     var pending = null;           // where a held arrow has got to, before the film follows
     var holds = 0;
     var started = false, closed = false, retried = false, ended = false;
+    var forced = false;           // the film's own picture did not play here: the server converts it from now on
     var hideTimer = null, tick = null, lastReport = 0;
     var want = start;             // where the film should be once it has loaded
 
@@ -213,6 +215,7 @@
       wait.classList.add('show');
       trouble.classList.remove('show');
       var body = { caps: useCaps || caps, quality: 'auto', start: at };
+      if (forced) body.force_transcode = true;
       if (audio !== null) body.audio = audio;
       var old = answer;
       KT.api('POST', 'files/' + file.id + '/playback', body).then(function (a) {
@@ -261,13 +264,22 @@
           } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && mended < 2) {
             mended++;
             helper.startLoad();
-          } else {
+          } else if (!convertInstead()) {
             fail(t('The converted film did not start.'));
           }
         });
         helper.loadSource(url);
         helper.attachMedia(video);
       });
+    }
+
+    /** A film whose own picture the server passed on, and which did not play: it is asked to convert the film
+     *  after all, once. Says whether it asked. */
+    function convertInstead() {
+      if (forced || !(answer && answer.transcode && answer.transcode.copy)) return false;
+      forced = true;
+      load(video.currentTime || want, SAFE);
+      return true;
     }
 
     function fail(message) {
@@ -447,6 +459,8 @@
         load(video.currentTime || want, SAFE);
         return;
       }
+      // What every television plays may still be the film's own picture, only repackaged: next it is converted.
+      if (convertInstead()) return;
       fail(answer && answer.method === 'hls' ? t('The converted film did not start.') : t('The television could not read the file.'));
     });
 

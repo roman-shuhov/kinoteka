@@ -325,6 +325,10 @@ export async function playItem(item, opts = {}) {
         } else if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && recovered < 2) {
           recovered++;
           hls.startLoad();
+        } else if (info.transcode && info.transcode.copy && !st.force) {
+          // The film's own picture could not be played as it is after all: have the server convert it instead.
+          st.force = true;
+          load(video.currentTime || at);
         } else {
           const where = video.currentTime;
           notice(t('Playback stopped'), t('The server could not keep the stream going.'), { label: t('Try again'), run: () => load(where) });
@@ -445,7 +449,7 @@ export async function playItem(item, opts = {}) {
     sections.push(h('h3', {}, t('Subtitles')), item(t('Off'), st.sub === null, () => subtitle(null)),
       info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported)));
     if (info.qualities.length && !st.tv) {
-      const now = info.method === 'hls' ? t`converting to ${info.transcode.height}p` : t('original file');
+      const now = info.method !== 'hls' ? t('original file') : info.transcode.copy ? t('original picture, repackaged') : t`converting to ${info.transcode.height}p`;
       sections.push(h('h3', {}, t`Quality (${now})`), item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
         info.qualities.map((q) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); })));
     }
@@ -562,8 +566,9 @@ export async function playItem(item, opts = {}) {
   video.addEventListener('error', () => {
     if (st.hls || st.closed || !video.error) return;
     const where = video.currentTime;
-    if (st.info && st.info.method === 'direct' && !st.force) {
-      // The file looked playable but this browser gave up on it: have the server convert it instead.
+    const untouched = st.info && (st.info.method === 'direct' || (st.info.transcode && st.info.transcode.copy));
+    if (untouched && !st.force) {
+      // The file, or its picture, looked playable but this browser gave up on it: have the server convert it instead.
       st.force = true;
       load(where);
     } else {

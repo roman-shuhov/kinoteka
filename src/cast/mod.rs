@@ -160,6 +160,9 @@ struct Away {
     heard: Instant,
 }
 
+/// The highest H.264 level the oldest Chromecasts still in use decode (4.1, as ffprobe counts levels).
+const TV_LEVEL: i64 = 41;
+
 /// What a Chromecast plays as it is: everything else is converted for it.
 /// The oldest Chromecasts still in use play H.264 up to 1080p.
 fn tv_caps() -> Caps {
@@ -533,11 +536,18 @@ async fn prepare(
     let tools = app.probed_tools().await;
     let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let ask = PlayRequest { caps: Some(tv_caps()), audio, quality: None, force_transcode: false, start: Some(start) };
-    let decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
+    let mut decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
+    if let Method::Transcode(spec) = &mut decision.method {
+        // A picture the oldest televisions decode is passed on untouched; one above their level is converted, as before.
+        if probe.video.as_ref().and_then(|v| v.level).is_some_and(|level| level <= TV_LEVEL) {
+            // The television is at home, on the server's own network.
+            crate::api::play::pass_on(app, &tools, spec, &probe, file.id, true);
+        }
+    }
     let (session, mime, duration) = match decision.method {
         Method::Direct => (None, mime_of(&file.path), probe.duration),
         Method::Transcode(spec) => {
-            if tools.ffmpeg.is_none() || !(tools.libx264 || tools.vaapi_device.is_some()) {
+            if tools.ffmpeg.is_none() || (spec.copy.is_none() && !(tools.libx264 || tools.vaapi_device.is_some())) {
                 return Err(AppError::unavailable(
                     "this film needs converting for a television, but ffmpeg with H.264 encoding is not available on the server",
                 ));

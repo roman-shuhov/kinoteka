@@ -170,6 +170,17 @@ def main():
             check("ffmpeg in the image transcodes it", st == 200 and b"seg-0.ts" in playlist and st2 == 200 and segment[:1] == b"G" and len(segment) > 20_000,
                   f"{st} {st2} {len(segment)}")
             call("DELETE", f"/hls/{play['session']}")
+        # H.264 with AAC in Matroska: a browser plays the picture and the sound, only not the file around them.
+        check("ffmpeg in the image cuts a copied picture the way the server plans it", get("/system/info").get("tools", {}).get("remux") is True)
+        episode = get("/items?kind=episode&limit=10")["items"][0]
+        efile = get(f"/items/{episode['id']}")["files"][0]
+        play = call("POST", f"/files/{efile['id']}/playback", {"caps": WEB})
+        check("H.264 with AAC keeps its picture and its sound: they are repackaged, not converted",
+              play.get("method") == "hls" and play.get("transcode", {}).get("copy") is True and play["transcode"].get("audio_copy") is True, str(play)[:200])
+        if play.get("session"):
+            st, hd, segment = call("GET", f"/hls/{play['session']}/seg-0.ts", raw=True, timeout=120)
+            check("ffmpeg in the image repackages it", st == 200 and segment[:1] == b"G" and len(segment) > 20_000, f"{st} {len(segment)}")
+            call("DELETE", f"/hls/{play['session']}")
         photo = get("/items?kind=photo&limit=10")["items"][0]
         st, hd, body = call("GET", f"/items/{photo['id']}/thumb?w=320", raw=True)
         check("photos get thumbnails", st == 200 and (hd.get("Content-Type") or "").startswith("image/") and len(body) > 500, f"{st} {hd.get('Content-Type')} {len(body)}")

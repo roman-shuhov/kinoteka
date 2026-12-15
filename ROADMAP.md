@@ -11,8 +11,8 @@ What exists today is in the README. This is what is planned next, roughly in ord
 
 ## Playback
 
-- **Stream copy**: when only the container or the audio is the problem (H.264 in MKV with DTS), remux instead of re-encoding the video.
-- HEVC output (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is.
+- Passing the picture on untouched for more films: H.264 in MP4 whose sound a device cannot play, and HEVC (fMP4 HLS) for devices that decode it, to keep 4K HDR as it is. H.264 in Matroska is passed on today.
+- A limit on what goes out to a device away from home, and versions made ahead for it, so that a film's full bitrate never has to fit through the home's upload.
 - Burn-in of image-based subtitles (PGS, VobSub).
 - Optional pre-conversion of a library in the background, for weak servers.
 - Hardware decoding and scaling on VAAPI, and other encoders (NVENC, QSV, VideoToolbox).
