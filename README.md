@@ -372,6 +372,8 @@ To publish your own builds:
 3. Add the contents of `release.key` as the repository secret `KINOTEKA_SIGNING_KEY`.
 4. Push a tag `vX.Y.Z` that matches `Cargo.toml`. The [release workflow](.github/workflows/release.yml) builds static Linux binaries, signs the bundles and attaches them to the GitHub release.
 
+Without steps 1 to 3 the workflow still publishes the binaries, unsigned: a server installed from them cannot update itself, and is updated by hand.
+
 Builds made by that workflow look for updates in the repository they were built from; others can set it in Settings. In containers, self-update is off (`KINOTEKA_NO_SELF_UPDATE=1`): pull a new image instead.
 
 ## What the server is doing

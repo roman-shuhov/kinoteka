@@ -1,10 +1,14 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching Cargo.toml) to build static Linux binaries,
-# sign the update bundles and attach them to a GitHub release.
+# Push a tag like v0.2.0 (matching Cargo.toml) to build static Linux binaries
+# and attach them to a GitHub release.
 #
-# Needs the repository secret KINOTEKA_SIGNING_KEY (the private key printed by
-# `kinoteka keygen`) and the matching public key in keys/release.pub.
+# With a release key, the archives are signed update bundles that a server
+# installs from Settings: that needs the repository secret KINOTEKA_SIGNING_KEY
+# (the private key printed by `kinoteka keygen`) and the matching public key in
+# keys/release.pub. Without either, the archives hold the binary alone, and a
+# server installed from them is updated by hand. Only one of the two is a
+# mistake, and nothing is published.
 #
 # Optional secret KINOTEKA_TMDB_KEY: a TMDB key registered for this project.
 # It is built into the released binaries so that the Fetch button works
@@ -31,8 +35,21 @@ jobs:
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($version)"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Check that a release key is committed
-        run: grep -qvE '^\s*(#|$)' keys/release.pub || { echo "keys/release.pub has no public key; see README, Updates and releasing"; exit 1; }
+      - name: Is there a release key?
+        id: key
+        env:
+          KINOTEKA_SIGNING_KEY: ${{ secrets.KINOTEKA_SIGNING_KEY }}
+        run: |
+          committed=no; grep -qvE '^\s*(#|$)' keys/release.pub && committed=yes
+          secret=no; [ -n "$KINOTEKA_SIGNING_KEY" ] && secret=yes
+          case "$committed-$secret" in
+            yes-yes) echo "signed=yes" >> "$GITHUB_OUTPUT" ;;
+            no-no)
+              echo "signed=no" >> "$GITHUB_OUTPUT"
+              echo "::warning::No release key is set up: the archives are not signed, and servers installed from them cannot update themselves. See README, Updates and releasing." ;;
+            yes-no) echo "keys/release.pub has a public key, but the KINOTEKA_SIGNING_KEY secret is not set"; exit 1 ;;
+            no-yes) echo "The KINOTEKA_SIGNING_KEY secret is set, but keys/release.pub has no public key"; exit 1 ;;
+          esac
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
@@ -46,11 +63,13 @@ jobs:
         run: |
           cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
           cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
+          # The runner is x86_64: that binary must start and know its version.
+          target/x86_64-unknown-linux-musl/release/kinoteka --version | grep -qF " $VERSION" || { echo "the binary does not say version $VERSION"; exit 1; }
       - name: Sign and pack
+        if: steps.key.outputs.signed == 'yes'
         env:
           KINOTEKA_SIGNING_KEY: ${{ secrets.KINOTEKA_SIGNING_KEY }}
         run: |
-          test -n "$KINOTEKA_SIGNING_KEY" || { echo "The KINOTEKA_SIGNING_KEY secret is not set"; exit 1; }
           mkdir dist
           packer=target/x86_64-unknown-linux-musl/release/kinoteka
           $packer pack --binary target/x86_64-unknown-linux-musl/release/kinoteka --version "$VERSION" --target linux-x86_64 --out dist/kinoteka-linux-x86_64.tar.gz
@@ -59,7 +78,27 @@ jobs:
           $packer verify dist/kinoteka-linux-x86_64.tar.gz
           $packer verify dist/kinoteka-linux-aarch64.tar.gz
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: Pack without a signature
+        if: steps.key.outputs.signed == 'no'
+        run: |
+          mkdir dist
+          for arch in x86_64 aarch64; do
+            tar -czf "dist/kinoteka-linux-$arch.tar.gz" -C "target/$arch-unknown-linux-musl/release" kinoteka
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Kinoteka $VERSION" --generate-notes
+          SIGNED: ${{ steps.key.outputs.signed }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          notes="What is new in $VERSION is in the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
+
+          - As a container: \`docker pull $image:$VERSION\`, or \`scripts/install.sh container\`.
+          - As one program for Linux on x86_64 or ARM64: unpack \`kinoteka-linux-x86_64.tar.gz\` or \`kinoteka-linux-aarch64.tar.gz\` and run \`sudo ./kinoteka install\`."
+          if [ "$SIGNED" = no ]; then
+            notes="$notes
+
+          These archives are not signed: a server installed from them cannot update itself, and is updated by hand."
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Kinoteka $VERSION" --notes "$notes" --generate-notes
