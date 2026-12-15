@@ -52,6 +52,9 @@ pub async fn me(State(app): State<AppState>, Extension(who): Extension<Who>) -> 
         "setup_needed": who.is_admin() && blocking(|| crate::setup::needed(&app.db)),
         // A public demo: everyone may look and watch, and nothing can be changed.
         "demo": app.cfg.demo.is_some(),
+        // The settings PIN, for whoever may watch: whether one is set, and for a browser at home with the home network
+        // open, whether it keeps this one to watching ("locked") or was entered here ("entered").
+        "settings_pin": who.role.map(|_| json!({ "set": app.settings_pin.is_set(), "here": who.gate })),
     }))
 }
 

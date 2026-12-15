@@ -52,7 +52,10 @@ pub async fn pair(State(app): State<AppState>, Extension(who): Extension<Who>, J
 pub async fn this_one(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
     let device = who.device.as_ref().ok_or_else(|| AppError::bad("this is for a paired app"))?;
     let mut out = device_json(device);
-    out["may_let_share"] = json!(may_let_itself_share(&app, &who));
+    let may = may_let_itself_share(&app, &who);
+    out["may_let_share"] = json!(may != Sharing::No);
+    // With a settings PIN set, a phone not paired by an admin gives it to let itself hand out passes.
+    out["share_needs_pin"] = json!(may == Sharing::WithPin);
     Ok(Json(json!({
         "device": out,
         "server": server_json(&app),
@@ -60,16 +63,39 @@ pub async fn this_one(State(app): State<AppState>, Extension(who): Extension<Who
     })))
 }
 
-/// Whether a phone may turn on its own sharing: where anybody may manage the server (at home, the home network open),
-/// or where the account it was paired under is an admin's. A guest never.
-fn may_let_itself_share(app: &AppState, who: &Who) -> bool {
-    let Some(device) = &who.device else { return false };
-    !device.guest && (device.user.as_ref().is_some_and(|u| u.role == Role::Admin) || (who.seen.home && app.auth.modes().home == Home::Open))
+/// Whether a phone may turn on its own sharing of guest passes: a household's phone paired by a signed-in admin, or
+/// one at home where anybody may manage the server (the home network open); there, while a settings PIN is set, only
+/// given the PIN. A guest's phone never does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sharing {
+    No,
+    Yes,
+    WithPin,
+}
+
+fn may_let_itself_share(app: &AppState, who: &Who) -> Sharing {
+    let Some(device) = &who.device else { return Sharing::No };
+    if device.guest {
+        Sharing::No
+    } else if device.user.as_ref().is_some_and(|u| u.role == Role::Admin) {
+        Sharing::Yes
+    } else if who.seen.home && app.auth.modes().home == Home::Open {
+        if app.settings_pin.is_set() {
+            Sharing::WithPin
+        } else {
+            Sharing::Yes
+        }
+    } else {
+        Sharing::No
+    }
 }
 
 #[derive(Deserialize)]
 pub struct SelfBody {
     share: Option<bool>,
+    /// The settings PIN, where letting this phone share asks for it.
+    #[serde(default)]
+    pin: Option<String>,
 }
 
 /// `PUT /devices/self {share}`: a phone turns its own sharing of guest passes on (where it may: see
@@ -77,12 +103,22 @@ pub struct SelfBody {
 pub async fn this_one_update(State(app): State<AppState>, Extension(who): Extension<Who>, Json(b): Json<SelfBody>) -> Result<Json<Value>> {
     let device = who.device.as_ref().ok_or_else(|| AppError::bad("this is for a paired app"))?;
     if let Some(share) = b.share {
-        if share && !may_let_itself_share(&app, &who) {
+        let may = may_let_itself_share(&app, &who);
+        if share && may == Sharing::No {
             return Err(AppError::Forbidden(
                 "an admin lets a phone hand out guest passes: in Settings, Phones and other devices, or from this phone at home".into(),
             ));
         }
-        blocking(|| -> Result<()> { devices::update(&*app.db.get()?, device.id, None, None, Some(share)) })?;
+        blocking(|| -> Result<()> {
+            if share && may == Sharing::WithPin {
+                let given = b
+                    .pin
+                    .as_deref()
+                    .ok_or_else(|| AppError::Forbidden("the settings PIN is needed to let this phone hand out guest passes".into()))?;
+                app.settings_pin.check(&app.db, given)?;
+            }
+            devices::update(&*app.db.get()?, device.id, None, None, Some(share))
+        })?;
         app.devices.forget();
         tracing::info!("\"{}\" {} guest passes", device.name, if share { "may now hand out" } else { "no longer hands out" });
     }

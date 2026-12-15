@@ -1560,4 +1560,25 @@ export default {
   'Of that, Kinoteka keeps {0} itself: {1}.': 'Из этого сама Kinoteka занимает {0}: {1}.',
   'under 1 ms': 'меньше 1 мс',
   '{0} minute ago': forms('{0} минуту назад', '{0} минуты назад', '{0} минут назад'),
+  // The settings PIN.
+  'Settings PIN': 'PIN настроек',
+  'At home, while the home network may manage the server, anyone on your Wi-Fi can change it: guests too. With a settings PIN they only watch, and libraries, access, settings and guest passes ask for the PIN, in each browser once, until it is closed. A phone gives it to hand out guest passes. Admins signed in with a password are not asked.':
+    'Дома, пока домашней сети разрешено управлять сервером, менять его может любой в вашем Wi-Fi — и гости тоже. С PIN настроек они только смотрят, а библиотеки, доступ, настройки и гостевые пропуска спрашивают PIN — в каждом браузере один раз, пока его не закроют. Телефон вводит его, чтобы раздавать гостевые пропуска. Админов, вошедших с паролем, не спрашивают.',
+  'The settings PIN is on. {0} phone stopped handing out guest passes until the PIN is given on it.': forms(
+    'PIN настроек включён. {0} телефон перестал раздавать гостевые пропуска, пока на нём не введут PIN.',
+    'PIN настроек включён. {0} телефона перестали раздавать гостевые пропуска, пока на них не введут PIN.',
+    'PIN настроек включён. {0} телефонов перестали раздавать гостевые пропуска, пока на них не введут PIN.'),
+  'The settings PIN is on': 'PIN настроек включён',
+  'New PIN': 'Новый PIN',
+  'Change the PIN': 'Сменить PIN',
+  'Lock this browser': 'Закрыть в этом браузере',
+  'The settings PIN is changed': 'PIN настроек сменён',
+  'The settings PIN is off': 'PIN настроек выключен',
+  'On: at home, managing the server asks for it.': 'Включён: дома управление сервером спрашивает его.',
+  'On. At home it is asked for only while the home network may manage; now it may only watch.':
+    'Включён. Дома его спрашивают, только пока домашней сети разрешено управлять; сейчас она может только смотреть.',
+  'Manage this server': 'Управление сервером',
+  'Libraries, access, the server\u2019s settings and guest passes ask for the settings PIN here. Watching does not.':
+    'Библиотеки, доступ, настройки сервера и гостевые пропуска здесь спрашивают PIN настроек. Для просмотра он не нужен.',
+  'Open the settings': 'Открыть настройки',
 };

@@ -13,6 +13,7 @@ pub mod live;
 pub mod pin;
 pub mod play;
 pub mod portal;
+pub mod settings_pin;
 pub mod system;
 
 use crate::access::{has_proxy_headers, Access, Reason, Seen};
@@ -24,6 +25,7 @@ use crate::media::hls::HlsManager;
 use crate::media::tools::Tools;
 use crate::plugins::{Events, PluginHost};
 use crate::scan::Scanner;
+use crate::settings_pin::Gate;
 use crate::update::Updater;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Request, State};
@@ -64,6 +66,8 @@ pub struct App {
     pub ops: Arc<crate::ops::Ops>,
     /// The titles opened with the adult PIN, and the wrong PINs in a row.
     pub pins: crate::pin::Pins,
+    /// The settings PIN: whether one is set, and the browsers at home that entered it.
+    pub settings_pin: crate::settings_pin::SettingsPin,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
     /// Live television: playlists and their guides, the channels being watched, and recordings.
@@ -259,6 +263,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         // Whoever may watch learns whether there is an adult PIN, and opens a title with it; setting it needs an admin.
         "/pin" if read => Need::Viewer,
         "/pin/unlock" if *method == Method::POST => Need::Viewer,
+        // The settings PIN is entered by a browser at home that only watches without it; anyone locks them again.
+        "/settings-pin/enter" if *method == Method::POST => Need::Viewer,
+        "/settings-pin/leave" if *method == Method::POST => Need::Anyone,
         // A film of the release calendar pinned asks for its details, trailers and extras, never for a film: whoever may
         // watch pins one and unpins it, an app included (which only ever watches). Only pins can be unpinned.
         "/calendar/wanted" if *method == Method::POST => Need::Viewer,
@@ -485,11 +492,16 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         },
         (None, None) => (None, None),
     };
+    // At home with the home network open everyone manages, unless the owner set a settings PIN: then a browser that
+    // entered it does, and everyone else watches.
+    let gate = (!plugin && device.is_none() && user.is_none() && seen.home && modes.home == Home::Open && app.settings_pin.is_set())
+        .then(|| if app.settings_pin.entered(req.headers()) { Gate::Entered } else { Gate::Locked });
     let role = match (&user, seen.home, modes.home) {
         _ if plugin => Some(Role::Admin),
         // An app only ever watches, whoever paired it.
         _ if device.is_some() => Some(Role::Viewer),
         (Some(u), _, _) => Some(u.role),
+        (None, true, Home::Open) if gate == Some(Gate::Locked) => Some(Role::Viewer),
         (None, true, Home::Open) => Some(Role::Admin),
         (None, true, Home::Watch) => Some(Role::Viewer),
         _ => None,
@@ -517,7 +529,7 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         return res;
     }
     let admin = role == Some(Role::Admin);
-    req.extensions_mut().insert(Who { seen, user, session, role, device });
+    req.extensions_mut().insert(Who { seen, user, session, role, device, gate });
     let mut res = next.run(req).await;
     // A DLNA fault is an answer, sent with 500 as SOAP has it: it passes as it is.
     if res.status() == StatusCode::INTERNAL_SERVER_ERROR && !admin && !path.starts_with("/dlna/") {
@@ -555,7 +567,7 @@ async fn demo_guard(demo: &crate::demo::Demo, mut seen: Seen, mut req: Request, 
         harden(&mut res);
         return res;
     }
-    req.extensions_mut().insert(Who { seen, user: None, session: None, role: Some(Role::Viewer), device: None });
+    req.extensions_mut().insert(Who { seen, user: None, session: None, role: Some(Role::Viewer), device: None, gate: None });
     let mut res = next.run(req).await;
     if res.status() == StatusCode::INTERNAL_SERVER_ERROR {
         res = (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the server ran into a problem; its log has the details" })))
@@ -674,6 +686,9 @@ pub fn router(state: AppState) -> Router {
         .route("/search/suggest", get(items::suggest))
         .route("/pin", get(pin::get).put(pin::put).delete(pin::delete))
         .route("/pin/unlock", post(pin::unlock))
+        .route("/settings-pin", put(settings_pin::put).delete(settings_pin::delete))
+        .route("/settings-pin/enter", post(settings_pin::enter))
+        .route("/settings-pin/leave", post(settings_pin::leave))
         .route("/files/{id}/stream", get(play::stream))
         .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))
@@ -831,6 +846,15 @@ mod tests {
         assert_eq!(need_of(Method::POST, "/calendar/wanted"), Need::Viewer);
         assert_eq!(need_of(Method::DELETE, "/calendar/wanted/{item}"), Need::Viewer);
         assert_eq!(need_of(Method::GET, "/calendar/wanted"), Need::Admin);
+    }
+
+    #[test]
+    fn the_settings_pin_is_entered_by_whoever_watches_and_set_only_by_an_admin() {
+        let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/settings-pin");
+        assert_eq!(need_of(Method::POST, "/settings-pin/enter"), Need::Viewer);
+        assert_eq!(need_of(Method::POST, "/settings-pin/leave"), Need::Anyone);
+        assert_eq!(need_of(Method::PUT, "/settings-pin"), Need::Admin);
+        assert_eq!(need_of(Method::DELETE, "/settings-pin"), Need::Admin);
     }
 
     #[test]

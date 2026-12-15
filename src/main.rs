@@ -36,6 +36,7 @@ mod pull;
 mod scan;
 mod search;
 mod sets;
+mod settings_pin;
 mod setup;
 mod smart;
 mod subjects;
@@ -182,6 +183,12 @@ enum Command {
     /// Show whether the adult PIN is set, or take it off when it is forgotten (works while the server is running)
     Pin {
         /// Take the PIN off: every title plays without it until a new one is set in Settings
+        #[arg(long)]
+        off: bool,
+    },
+    /// Show whether the settings PIN is set, or take it off when it is forgotten (works while the server is running)
+    SettingsPin {
+        /// Take the PIN off: at home, with the home network open, everyone manages again until a new one is set
         #[arg(long)]
         off: bool,
     },
@@ -424,6 +431,7 @@ fn real_main() -> Result<()> {
         Some(Command::User { action }) => user_command(&cli.serve, action),
         Some(Command::Access { outside, home }) => access_command(&cli.serve, outside, home),
         Some(Command::Pin { off }) => pin_command(&cli.serve, off),
+        Some(Command::SettingsPin { off }) => settings_pin_command(&cli.serve, off),
     }
 }
 
@@ -441,6 +449,23 @@ fn pin_command(args: &ServeArgs, off: bool) -> Result<()> {
         println!("To take it off without it: kinoteka pin --off");
     } else {
         println!("There is no adult PIN. It is set in Settings → Adult PIN.");
+    }
+    Ok(())
+}
+
+/// `kinoteka settings-pin`: whether the settings PIN is set; with `--off`, takes it off, for a PIN nobody remembers.
+fn settings_pin_command(args: &ServeArgs, off: bool) -> Result<()> {
+    let db = open_db(args)?;
+    let set = db.setting(settings_pin::SETTING).is_some_and(|h| !h.is_empty());
+    if off && set {
+        db.set_setting(settings_pin::SETTING, "")?;
+        println!("The settings PIN is off: at home, with the home network open, everyone manages the server again.");
+        println!("A running server picks this up within a few seconds. A new PIN is set in Settings → Access.");
+    } else if set {
+        println!("The settings PIN is on: at home, managing the server asks for it.");
+        println!("To take it off without it: kinoteka settings-pin --off");
+    } else {
+        println!("There is no settings PIN. It is set in Settings → Access.");
     }
     Ok(())
 }
@@ -541,6 +566,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         plays: flow::Plays::default(),
         ops: Arc::new(ops::Ops::default()),
         pins: pin::Pins::default(),
+        settings_pin: settings_pin::SettingsPin::default(),
         dlna: dlna::Dlna::default(),
         live: Arc::new(live::Live::new(&cfg)),
         portal: Arc::new(portal::Portal::default()),
@@ -662,15 +688,21 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     // Phones that drive a television away from home and then fall silent have their films taken back.
     tokio::spawn(cast::sweep_away_forever(app.clone()));
 
-    // The adult PIN: read now, and every few seconds after, so that one taken off on the command line goes at once.
+    // The adult PIN and the settings PIN: read now, and every few seconds after, so that one taken off on the command
+    // line goes at once.
     pin::reload(&app.db);
+    app.settings_pin.reload(&app.db);
     {
-        let db = app.db.clone();
+        let app = app.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
-                let db = db.clone();
-                let _ = tokio::task::spawn_blocking(move || pin::reload(&db)).await;
+                let app = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    pin::reload(&app.db);
+                    app.settings_pin.reload(&app.db);
+                })
+                .await;
             }
         });
     }

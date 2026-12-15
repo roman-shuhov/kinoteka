@@ -52,7 +52,7 @@ The server sorts every connection into **home** or **outside** by its address (t
  "setup_needed": false}
 ```
 
-`role` is `admin`, `viewer` or `null`; `device` names the paired app asking (`{id, name, outside, share, guest, ends_at}`: whether it hands out guest passes, and for a guest when its pass ends), `null` for anyone else; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
+`role` is `admin`, `viewer` or `null`; `device` names the paired app asking (`{id, name, outside, share, guest, ends_at}`: whether it hands out guest passes, and for a guest when its pass ends), `null` for anyone else; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in, and so is `settings_pin` (`{set, here}`, see [The settings PIN](#the-settings-pin)). `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
 
 | Request | Effect |
 |---|---|
@@ -74,8 +74,8 @@ An app pairs once, on the home network, and from then on carries a token of its 
 | Call | What it does |
 |---|---|
 | `POST /devices` `{name, platform}` | Pairs this app. Only at home, and only for someone who may watch there. Answers `{token, device, server, outside}` once: keep the token (a `kd_…` string) and send it as `Authorization: Bearer` from then on. `platform` is `ios`, `ipados`, `tvos`, `android`, `androidtv`, `roku`, `webos` (an LG television), `tizen` (a Samsung one), `tv` (any other television's browser)… |
-| `GET /devices/self` | For a paired app, each time it is home: `{device, server, outside}`, the same as at pairing without the token. `device` says `share` (it hands out guest passes), `may_let_share` (it could turn that on itself: at home with the home network open, or paired under an admin's account), `guest` and, for a guest, `ends_at` |
-| `PUT /devices/self` `{share}` | A phone turns its own handing out of guest passes on (where `may_let_share`) or off |
+| `GET /devices/self` | For a paired app, each time it is home: `{device, server, outside}`, the same as at pairing without the token. `device` says `share` (it hands out guest passes), `may_let_share` (it could turn that on itself: at home with the home network open, or paired under an admin's account), `share_needs_pin` (turning it on takes the settings PIN), `guest` and, for a guest, `ends_at` |
+| `PUT /devices/self` `{share, pin}` | A phone turns its own handing out of guest passes on (where `may_let_share`; with the settings PIN as `pin` where `share_needs_pin`, else `403`) or off |
 | `GET /devices` | For admins: every paired app with `user` (the account it was paired under, or `null`), `outside`, `last_seen`, `address`, `outside_seen`, `played`, `guest`, `ends_at`, `share`, and its `recent` log; and `outside` with what the router said |
 | `PUT /devices/{id}` `{name, outside, share}` | Renames an app, allows it (`outside: true`) to connect from outside, or lets it hand out guest passes (`share`: a phone or tablet of the household's, never a guest's or a television) |
 | `DELETE /devices/{id}` | Unpairs it; its token stops working at once |
@@ -270,6 +270,19 @@ POST /api/v1/pin/unlock         {"pin": "2468", "file": 12}   (or "item")  → {
 `open` says whether that title plays for whoever asks without the PIN now: one that needs none, or one they opened. `POST /pin/unlock` opens the title (a show, for an episode) for whoever entered the PIN, for `unlocked_for` seconds: a paired app by its pairing, a signed-in browser by its session, anyone else by their address. A wrong PIN is `403`; five in a row make every next try wait (`429`), half a minute at first, twice as long after each further one, up to an hour, whoever makes it. A client asks for the PIN when the answer says `pin`, or beforehand when a `locked` title is not `open`, and asks again.
 
 For an admin: `PUT /api/v1/pin` `{"pin": "2468", "age": 12}` sets it; while it is set, any change takes the PIN as `current` (`{"age": 16, "current": "2468"}`), and `DELETE /api/v1/pin` `{"pin": "2468"}` takes it off. Every change closes the titles opened. `PUT /items/{id}` takes `"pin": true` to mark a title; an edit that would let a locked title play without the PIN (unmarking it, rating it down) needs `"pin_code"` too, and is otherwise refused as above. A forgotten PIN is taken off on the server's machine: `kinoteka pin --off`.
+
+### The settings PIN
+
+At home, while the home network may manage the server (`home: open`), anyone on the Wi-Fi can change it, guests included. While the owner has set a settings PIN, a browser there watches only, as in `watch` mode, until the PIN is entered in it: managing (everything `Need::Admin`, guest passes included) answers `403` otherwise. A phone gives the PIN to let itself hand out guest passes (`PUT /devices/self`). Admins signed in with a password are never asked, and nothing changes where the home network only watches or signs in.
+
+```http
+POST /api/v1/settings-pin/enter   {"pin": "2468"}   → {"ok": true}       (and the cookie kinoteka_settings)
+POST /api/v1/settings-pin/leave                     → {"ok": true}       (this browser is locked again)
+PUT  /api/v1/settings-pin         {"pin": "2468", "current": "1357"}   → {"set": true, "stopped_sharing": 2}
+DELETE /api/v1/settings-pin       {"pin": "2468"}   → {"set": false}
+```
+
+`GET /auth/me` says `"settings_pin": {"set": true, "here": "locked"}` to anyone who may watch: `here` is `locked` for a browser at home that has not entered the PIN, `entered` for one that has, and `null` where the PIN decides nothing. `enter` is for such a browser only (`400` for an app, a signed-in account, or away); the cookie it sets lasts until the browser is closed or twelve hours pass without a request. A wrong PIN is `403`, and wrong ones in a row wait as the adult PIN's do (`429`). `PUT` (an admin's) sets the PIN, or changes it given the one set as `current` (a signed-in admin needs none); a browser at home that does so goes on managing, and every other browser enters the new one. Set where there was none, it also stops every phone not paired under an admin's account from handing out guest passes (`stopped_sharing`): one that let itself share while anyone at home could manage may be a guest's. A forgotten PIN is taken off on the server's machine: `kinoteka settings-pin --off`.
 
 ### On a television
 

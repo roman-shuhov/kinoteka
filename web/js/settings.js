@@ -299,6 +299,99 @@ function pinAge(age) {
   return t`Older than ${age}: ${behind.join(', ')}`;
 }
 
+/**
+ * The settings PIN: at home, where the home network may manage, a guest on the Wi-Fi watches, and managing the server
+ * (here, and handing out guest passes) asks for it. Turned on with a PIN; changed or taken off with the PIN, which an
+ * admin signed in with a password is not asked for.
+ */
+function settingsPinSection(ctx) {
+  const state = who.settings_pin || { set: false, here: null };
+  const signedIn = !!who.user;
+  const code = pinInput({ required: true });
+  const said = h('p', { class: 'pin-said', role: 'alert' });
+  const fail = (e) => {
+    said.textContent = e.status === 403 ? t('That is not the PIN.') : e.message;
+    code.value = '';
+    code.focus();
+  };
+  const lede = h('p', { class: 'lede' }, t('At home, while the home network may manage the server, anyone on your Wi-Fi can change it: guests too. With a settings PIN they only watch, and libraries, access, settings and guest passes ask for the PIN, in each browser once, until it is closed. A phone gives it to hand out guest passes. Admins signed in with a password are not asked.'));
+  const after = async (done) => {
+    toast(done);
+    await loadWho();
+    ctx.refresh();
+  };
+  if (!state.set) {
+    const on = h('button', { class: 'btn primary', type: 'submit' }, t('Turn on'));
+    return h('section', {}, h('h2', {}, t('Settings PIN')), lede,
+      h('form', { class: 'pin-form', onsubmit: (e) => {
+        e.preventDefault();
+        run(on, async () => {
+          let answer;
+          try { answer = await api.put('/settings-pin', { pin: code.value.trim() }); } catch (err) { fail(err); return; }
+          await after(answer.stopped_sharing
+            ? tn(answer.stopped_sharing, 'The settings PIN is on. {0} phone stopped handing out guest passes until the PIN is given on it.', 'The settings PIN is on. {0} phones stopped handing out guest passes until the PIN is given on them.')
+            : t('The settings PIN is on'));
+        });
+      } }, field(t('PIN, 4 to 8 digits'), code), on), said);
+  }
+  const fresh = pinInput({ required: true, 'aria-label': t('New PIN') });
+  const change = h('button', { class: 'btn', type: 'button' }, t('Change the PIN'));
+  const off = h('button', { class: 'btn danger', type: 'button' }, t('Turn off'));
+  const lock = state.here === 'entered' ? h('button', { class: 'btn quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+    await api.post('/settings-pin/leave', {});
+    location.reload();
+  }) }, icon('lock'), t('Lock this browser')) : null;
+  const current = () => (signedIn ? undefined : code.value.trim());
+  change.addEventListener('click', () => {
+    if ((!signedIn && !code.reportValidity()) || !fresh.reportValidity()) return;
+    run(change, async () => {
+      try { await api.put('/settings-pin', { pin: fresh.value.trim(), current: current() }); } catch (err) { fail(err); return; }
+      await after(t('The settings PIN is changed'));
+    });
+  });
+  off.addEventListener('click', () => {
+    if (!signedIn && !code.reportValidity()) return;
+    run(off, async () => {
+      try { await api.del('/settings-pin', { pin: current() }); } catch (err) { fail(err); return; }
+      await after(t('The settings PIN is off'));
+    });
+  });
+  return h('section', {}, h('h2', {}, t('Settings PIN')), lede,
+    h('p', { class: 'pin-state' }, icon('lock'), h('span', {}, who.home_mode === 'open'
+      ? t('On: at home, managing the server asks for it.')
+      : t('On. At home it is asked for only while the home network may manage; now it may only watch.'))),
+    h('form', { class: 'pin-form', onsubmit: (e) => e.preventDefault() },
+      signedIn ? null : field(t('The PIN, to change anything'), code), field(t('New PIN'), fresh), change, off, lock), said,
+    h('p', { class: 'hint' }, t('Forgotten? It is taken off on the server’s machine:'), ' ', h('code', {}, 'kinoteka settings-pin --off'), ' ',
+      t('(in Docker:'), ' ', h('code', {}, 'docker compose exec kinoteka kinoteka settings-pin --off'), ')'));
+}
+
+/**
+ * For a browser at home that the settings PIN keeps to watching: the PIN, and the settings open in this browser until
+ * it is closed.
+ */
+function settingsUnlock() {
+  const code = pinInput({ required: true, autofocus: true });
+  const said = h('p', { class: 'pin-said', role: 'alert' });
+  const open = h('button', { class: 'btn primary', type: 'submit' }, icon('lock'), t('Open the settings'));
+  return h('section', {}, h('h2', {}, t('Manage this server')),
+    h('p', { class: 'lede' }, t('Libraries, access, the server’s settings and guest passes ask for the settings PIN here. Watching does not.')),
+    h('form', { class: 'pin-form', onsubmit: (e) => {
+      e.preventDefault();
+      run(open, async () => {
+        try {
+          await api.post('/settings-pin/enter', { pin: code.value.trim() });
+        } catch (err) {
+          said.textContent = err.status === 403 ? t('That is not the PIN.') : err.message;
+          code.value = '';
+          code.focus();
+          return;
+        }
+        location.reload();
+      });
+    } }, field(t('Settings PIN'), code), open), said);
+}
+
 /** The adult PIN: on with a PIN and an age; the age changed, or the PIN taken off, with the PIN. */
 function pinSection(ctx, pin) {
   const ages = PIN_AGES.includes(pin.age) ? PIN_AGES : [...PIN_AGES, pin.age].sort((a, b) => a - b);
@@ -1107,9 +1200,10 @@ export async function settingsView(ctx) {
   if (!who.can_manage) {
     // Someone who only watches sees what is theirs: the account and this device.
     const mine = who.user ? (await api.get('/auth/sessions')).sessions : [];
+    const locked = who.settings_pin && who.settings_pin.here === 'locked';
     return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
-      h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
-        h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
+      h('div', { class: 'settings' }, locked ? settingsUnlock() : null, accountSection(ctx, mine, 10), deviceSection(),
+        locked ? null : h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
   const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin, passes] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
@@ -1127,6 +1221,7 @@ export async function settingsView(ctx) {
     h('div', { class: 'settings' },
       librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),
+      settingsPinSection(ctx),
       pin ? pinSection(ctx, pin) : null,
       accountSection(ctx, devices.sessions.filter((d) => who.user && d.user === who.user.name), access.min_password),
       languageSection(settings),

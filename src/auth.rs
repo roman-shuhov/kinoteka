@@ -141,6 +141,8 @@ pub struct Who {
     pub role: Option<Role>,
     /// The paired app this request comes from, if it is one. Apps only watch, and never see photos.
     pub device: Option<crate::devices::Device>,
+    /// For a browser at home with the home network open, while a settings PIN is set: whether it entered the PIN.
+    pub gate: Option<crate::settings_pin::Gate>,
 }
 
 impl Who {
@@ -485,7 +487,6 @@ impl Auth {
         }
     }
 
-    /// Re-checks the password of a signed-in account (before changing it).
     /// Counts an attempt at something guessed like a password (a guest pass's key) against the same limits.
     pub fn admit_attempt(&self, seen: &Seen) -> Result<()> {
         self.throttle.lock().unwrap().admit(seen.ip, seen.home, now())
@@ -496,6 +497,7 @@ impl Auth {
         self.throttle.lock().unwrap().succeeded(seen.ip, seen.home);
     }
 
+    /// Re-checks the password of a signed-in account (before changing it).
     pub async fn confirm_password(&self, user: i64, password: &str, seen: &Seen) -> Result<()> {
         self.throttle.lock().unwrap().admit(seen.ip, seen.home, now())?;
         let _permit = self.gate.acquire().await.map_err(|_| AppError::unavailable("shutting down"))?;

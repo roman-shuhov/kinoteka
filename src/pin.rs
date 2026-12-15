@@ -203,6 +203,12 @@ impl Pins {
     /// Checks a PIN against the one set. Wrong ones in a row make the next try wait, whoever makes it: a household's
     /// phones, tablets and televisions are one guesser.
     pub fn check(&self, db: &Db, code: &str, now: i64) -> Result<()> {
+        self.check_setting(db, "pin.hash", code, now)
+    }
+
+    /// As `check`, against the PIN kept in another setting (the settings PIN's, see `owner`), with these tries' own
+    /// count.
+    pub fn check_setting(&self, db: &Db, setting: &str, code: &str, now: i64) -> Result<()> {
         {
             let tries = self.tries.lock().unwrap();
             if now < tries.wait_until {
@@ -214,7 +220,7 @@ impl Pins {
                 }));
             }
         }
-        let hash = db.setting("pin.hash").filter(|h| !h.is_empty()).ok_or_else(|| AppError::bad("there is no PIN"))?;
+        let hash = db.setting(setting).filter(|h| !h.is_empty()).ok_or_else(|| AppError::bad("there is no PIN"))?;
         if crate::auth::verify_password(code.trim(), &hash) {
             *self.tries.lock().unwrap() = Tries::default();
             return Ok(());

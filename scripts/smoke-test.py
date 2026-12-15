@@ -1094,6 +1094,50 @@ def main():
         call("PUT", "/devices/self", {"share": False}, headers=phone)
         call("PUT", "/access", {"outside": "signin"})
 
+        print("Settings PIN")
+        # At home with the home network open, a settings PIN keeps everyone but the browsers that entered it to watching.
+        call("PUT", "/devices/self", {"share": True}, headers=phone)  # a phone that let itself share before there was a PIN
+        pin_cookie = lambda hd: (hd.get("Set-Cookie") or "").split(";", 1)[0]
+        st, hd, body = call("PUT", "/settings-pin", {"pin": "2468"}, raw=True)
+        set_answer = json.loads(body or b"null") or {}
+        entered = {"Cookie": pin_cookie(hd)}
+        me_locked = get("/auth/me")
+        me_entered = call("GET", "/auth/me", headers=entered)
+        check("a settings PIN set at home keeps whoever has not entered it to watching; the browser that set it goes on managing",
+              st == 200 and set_answer.get("set") is True and set_answer.get("stopped_sharing") == 1 and entered["Cookie"].startswith("kinoteka_settings=")
+              and me_locked.get("role") == "viewer" and me_locked.get("can_manage") is False and me_locked.get("settings_pin") == {"set": True, "here": "locked"}
+              and me_entered.get("role") == "admin" and me_entered.get("settings_pin") == {"set": True, "here": "entered"},
+              str(set_answer) + str(me_locked.get("settings_pin")) + str(me_entered.get("settings_pin")))
+        check("…so a guest on the Wi-Fi changes no setting and hands out no pass, and still watches",
+              call("GET", "/settings").get("http_error") == 403 and call("POST", "/devices/passes", {"lasts": "hour"}).get("http_error") == 403
+              and "rows" in get("/home") and call("GET", "/settings", headers=entered).get("http_error") is None)
+        phone_self = call("GET", "/devices/self", headers=phone).get("device", {})
+        no_pin = call("PUT", "/devices/self", {"share": True}, headers=phone).get("http_error")
+        wrong_pin = call("PUT", "/devices/self", {"share": True, "pin": "1357"}, headers=phone).get("http_error")
+        with_pin = call("PUT", "/devices/self", {"share": True, "pin": "2468"}, headers=phone)
+        check("a phone that shared before the PIN stopped, and gives the PIN to share again",
+              phone_self.get("share") is False and phone_self.get("may_let_share") is True and phone_self.get("share_needs_pin") is True
+              and no_pin == 403 and wrong_pin == 403 and with_pin.get("ok") is True
+              and call("POST", "/devices/passes", {"lasts": "hour"}, headers=phone).get("key", "").startswith("kp_"), str(phone_self) + str(with_pin))
+        st, hd, _ = call("POST", "/settings-pin/enter", {"pin": "2468"}, raw=True)
+        other = {"Cookie": pin_cookie(hd)}
+        wrong_enter = call("POST", "/settings-pin/enter", {"pin": "0000"}).get("http_error")
+        check("another browser enters the PIN and manages; a wrong PIN opens nothing",
+              st == 200 and call("GET", "/settings", headers=other).get("http_error") is None and wrong_enter == 403)
+        call("POST", "/settings-pin/leave", {}, headers=other)
+        check("a browser locks its settings again", call("GET", "/settings", headers=other).get("http_error") == 403)
+        st, hd, _ = call("PUT", "/settings-pin", {"pin": "1122", "current": "2468"}, headers=entered, raw=True)
+        renewed = {"Cookie": pin_cookie(hd)}
+        check("changing the PIN takes the current one, and locks every other browser",
+              call("PUT", "/settings-pin", {"pin": "3344"}, headers=renewed).get("http_error") == 400 and st == 200
+              and call("GET", "/settings", headers=renewed).get("http_error") is None and call("GET", "/settings", headers=entered).get("http_error") == 403)
+        off = call("DELETE", "/settings-pin", {}, headers=owner)
+        check("an admin signed in with a password takes it off without it, and home manages again",
+              off.get("set") is False and get("/auth/me").get("settings_pin") == {"set": False, "here": None} and call("GET", "/settings").get("http_error") is None, str(off))
+        for d in call("GET", "/devices/passes").get("passes", []):
+            call("DELETE", f"/devices/passes/{d.get('id')}")
+        call("PUT", "/devices/self", {"share": False}, headers=phone)
+
         call("PUT", "/access", {"home": "watch"})
         who = get("/auth/me")
         check("watch mode: home connections watch without sign-in", who["role"] == "viewer" and get("/home").get("http_error") is None, str(who)[:160])
