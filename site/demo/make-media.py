@@ -77,24 +77,30 @@ def files(titles):
     return out
 
 
+def named(f, entry):
+    """Whether a file's name is the film's: one of its titles, word for word and in order, and every other word it
+    must have (the shorts' "blender", an episode's own title)."""
+    name = f" {plain(f['title'])} "
+    titles = entry["title"] if isinstance(entry["title"], list) else [entry["title"]]
+    return any(f" {plain(t)} " in name for t in titles) and all(f" {plain(w)} " in name for w in entry.get("also", []))
+
+
 def find(entry):
     """The file a film is fetched from: the one media.py names, or the best that a search finds, with what else came
-    up. A file found by search must have the film's words in its name and be about as long as the film."""
+    up. A file found by search must be named as the film is (`named`) and be about as long as it."""
     if entry.get("commons"):
         got = files([entry["commons"]])
         return got.get(entry["commons"]), []
-    want = plain(entry["search"]).split()
-    # Words that only help the search along (the maker, the year) need not be in the file's name.
-    must = [w for w in want if len(w) > 2 and not w.isdigit() and w not in {"blender", "open", "movie", "feuillade", "murnau", "melies", "vertov", "wiene"}]
-    # All the words first; then the title's own words, for a file whose page names neither the maker nor the year.
-    titles = []
-    for query in dict.fromkeys([entry["search"], " ".join(must), f'intitle:{" ".join(must)}']):
+    titles = entry["title"] if isinstance(entry["title"], list) else [entry["title"]]
+    # The search as written first; then each title alone, for a file whose page names neither the maker nor the year.
+    names = []
+    for query in dict.fromkeys([entry["search"], *titles, *[f"intitle:{t}" for t in titles]]):
         hits = ask(action="query", list="search", srsearch=f"{query} filetype:video", srnamespace=6, srlimit=25)
-        titles += [h["title"] for h in hits.get("query", {}).get("search", []) if h["title"] not in titles]
-    found = list(files(titles).values()) if titles else []
+        names += [h["title"] for h in hits.get("query", {}).get("search", []) if h["title"] not in names]
+    found = list(files(names).values()) if names else []
     seconds = entry["minutes"] * 60
     fits = [f for f in found if f["mediatype"] == "VIDEO" and f.get("duration")
-            and abs(f["duration"] - seconds) <= seconds / 6 + 20 and all(w in plain(f["title"]) for w in must)]
+            and abs(f["duration"] - seconds) <= seconds / 6 + 20 and named(f, entry)]
     fits.sort(key=lambda f: (-min(f.get("height") or 0, entry["height"]), -(f.get("size") or 0)))
     return (fits[0] if fits else None), found
 
@@ -202,9 +208,14 @@ def main():
                 failed += 1
                 continue
             if not f:
-                seen = "; ".join(f'{o["title"][5:]} ({round((o.get("duration") or 0) / 60, 1)} min)' for o in others[:6]) or "nothing"
+                seen = "; ".join(f'{o["title"][5:]} ({round((o.get("duration") or 0) / 60, 1)} min)' for o in others[:8]) or "nothing"
                 say("warning", f"{name}: no file on Commons fits ({entry.get('commons') or entry['search']}); the search found: {seen}")
                 failed += 1
+                # What was kept under this name before is not this film any more (or never was): it goes.
+                if s3 is not None and meta(name):
+                    s3.delete_object(Bucket=bucket, Key=f"meta/{name}.json")
+                    s3.delete_object(Bucket=bucket, Key=f"v{PROFILE}/{name}")
+                    say("notice", f"{name}: what was kept under this name is taken off the host")
                 continue
             pick = source(f, entry["height"])
             line = f'{name} ← {f["title"]} ({round(f["duration"] / 60, 1)} min, {f.get("width")}x{f.get("height")}, {f["license"]}; fetched as {pick["type"]})'

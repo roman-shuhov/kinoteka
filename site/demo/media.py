@@ -7,8 +7,9 @@ Creative Commons Attribution licence (Blender Foundation), so that they are free
 film's term from its makers' lives. Films of the demo that are public domain in the United States only (Chaplin's,
 Keaton's, Lloyd's, Lang's, Dreyer's, Eisenstein's, Protazanov's) play their stand-in reel.
 
-Each entry: `key`, the film's name on the host and in the catalog (catalog.py's `media`); `search`, words its file on
-Commons is found by, unless `commons` names the file; `minutes`, how long it is, which a file found by search must be
+Each entry: `key`, the film's name on the host and in the catalog (catalog.py's `media`); `commons`, its file on
+Commons, or else `search`, the words it is looked for by, and `title`, the film's name (or names), which a file found
+must have in its name word for word, with every word of `also`; `minutes`, how long it is, which a file found must be
 within a sixth of; `height`, the picture's height on the host at most; `crf` and `preset`, x264's quality and speed for it;
 `audio`, False to leave the sound out; `credit`, the line its licence asks for, shown with the film.
 """
@@ -23,43 +24,43 @@ MEDIA = [
          credit="(c) copyright 2008, Blender Foundation | www.bigbuckbunny.org", license="CC BY 3.0"),
     dict(key="films/sintel.mp4", commons="File:Sintel movie 4K.webm", minutes=15, height=1080, crf=21,
          credit="(c) copyright Blender Foundation | durian.blender.org", license="CC BY 3.0"),
-    dict(key="films/tears-of-steel.mp4", search="Tears of Steel Blender", minutes=12, height=1080, crf=22,
+    dict(key="films/tears-of-steel.mp4", search="Tears of Steel Blender", title="Tears of Steel", minutes=12, height=1080, crf=22,
          credit="(CC) Blender Foundation | mango.blender.org", license="CC BY 3.0"),
-    dict(key="shows/caminandes-1.mp4", search="Caminandes Llama Drama", minutes=1.5, height=1080, crf=20,
+    dict(key="shows/caminandes-1.mp4", search="Caminandes Llama Drama", title="Caminandes", also=["Llama Drama"], minutes=1.5, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 3.0"),
-    dict(key="shows/caminandes-2.mp4", search="Caminandes Gran Dillama", minutes=2.5, height=1080, crf=20,
+    dict(key="shows/caminandes-2.mp4", search="Caminandes Gran Dillama", title="Caminandes", also=["Gran Dillama"], minutes=2.5, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 3.0"),
-    dict(key="shows/caminandes-3.mp4", search="Caminandes Llamigos", minutes=2.5, height=1080, crf=20,
+    dict(key="shows/caminandes-3.mp4", search="Caminandes Llamigos", title="Caminandes", also=["Llamigos"], minutes=2.5, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 3.0"),
-    dict(key="films/spring.mp4", search="Spring Blender open movie", minutes=7.7, height=1080, crf=20,
+    dict(key="films/spring.mp4", search="Spring Blender open movie", title="Spring", also=["Blender"], minutes=7.7, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
     dict(key="films/sprite-fright.mp4", commons="File:Sprite Fright - Open Movie by Blender Studio.webm", minutes=10.5, height=1080, crf=21,
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
-    dict(key="films/charge.mp4", search="Charge Blender open movie", minutes=4, height=1080, crf=21,
+    dict(key="films/charge.mp4", search="Charge Blender open movie", title="Charge", also=["Blender"], minutes=4, height=1080, crf=21,
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
-    dict(key="films/wing-it.mp4", search="Wing It Blender open movie", minutes=4, height=1080, crf=20,
+    dict(key="films/wing-it.mp4", search="Wing It Blender open movie", title="Wing It", also=["Blender"], minutes=4, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
 
     # ── Films whose makers died more than seventy years ago ──
-    dict(key="films/trip-to-the-moon.mp4", search="Le Voyage dans la Lune 1902 Méliès", minutes=13, height=720, crf=23, preset="faster",
+    dict(key="films/trip-to-the-moon.mp4", search="Le Voyage dans la Lune 1902 Méliès", title=["Voyage dans la Lune", "Trip to the Moon"], minutes=13, height=720, crf=23, preset="faster",
          credit="Georges Méliès, 1902. Public domain.", license="Public domain"),
     # From a recent restoration: its new score is left out, and the film plays silent, as it was made.
     dict(key="films/caligari.mp4", commons="File:Das Cabinet des Dr. Caligari.webm", minutes=75, height=720, crf=24, preset="faster",
          audio=False, credit="Robert Wiene, 1920. Public domain.", license="Public domain"),
-    dict(key="films/nosferatu.mp4", search="Nosferatu 1922 Murnau", minutes=90, height=720, crf=24, preset="faster",
+    dict(key="films/nosferatu.mp4", search="Nosferatu 1922 Murnau", title="Nosferatu", minutes=90, height=720, crf=24, preset="faster",
          credit="F. W. Murnau, 1922. Public domain.", license="Public domain"),
-    dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", minutes=94, height=720, crf=24, preset="faster",
+    dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", title="Sunrise", minutes=94, height=720, crf=24, preset="faster",
          credit="F. W. Murnau, 1927. Public domain.", license="Public domain"),
-    dict(key="films/movie-camera.mp4", search="Man with a Movie Camera 1929 Vertov", minutes=68, height=720, crf=24, preset="faster",
+    dict(key="films/movie-camera.mp4", search="Man with a Movie Camera 1929 Vertov", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24, preset="faster",
          credit="Dziga Vertov, 1929. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", minutes=54, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24, preset="faster",
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", minutes=61, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", title=["Juve contre Fantômas", "Juve Against Fantômas"], minutes=61, height=720, crf=24, preset="faster",
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", minutes=90, height=720, crf=24, preset="faster",
+    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24, preset="faster",
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
 ] + [
-    dict(key=f"shows/les-vampires-{n}.mp4", search=f"Les Vampires Feuillade {title}", minutes=minutes, height=720, crf=24, preset="faster",
+    dict(key=f"shows/les-vampires-{n}.mp4", search=f"Les Vampires {title}", title="Les Vampires", also=[title], minutes=minutes, height=720, crf=24, preset="faster",
          credit="Louis Feuillade, 1915–1916. Public domain.", license="Public domain")
     for n, (title, minutes) in enumerate([
         ("La Tête coupée", 32), ("La Bague qui tue", 16), ("Le Cryptogramme rouge", 40), ("Le Spectre", 31),
