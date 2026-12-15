@@ -93,6 +93,40 @@ function channelCard(ch, watch) {
   return card;
 }
 
+/**
+ * A programme with its channel, as a slice of every channel's schedule and a search of the guide list it: its time,
+ * the channel (a press opens its schedule, at that programme), what it is, and to watch it while it is on or to
+ * record it at one press.
+ */
+function programmeRow(ch, p, { watch, onRecorded, day }) {
+  const at = serverNow();
+  const on = p.start <= at && at < p.stop;
+  const schedule = `#/live/channel/${ch.id}${api.query({ day: dayKey(new Date(p.start * 1000)) === dayKey(new Date()) ? '' : dayKey(new Date(p.start * 1000)), at: p.start })}`;
+  return h('li', { class: `prog with-ch${on ? ' on' : ''}${p.stop <= at ? ' past' : ''}` },
+    h('span', { class: 'prog-time' }, day ? h('small', {}, fmt.dayName(p.start)) : null, fmt.time(p.start), on ? h('b', {}, t('Now')) : null),
+    h('div', { class: 'prog-main' },
+      h('a', { class: 'prog-ch', href: schedule, title: t`Schedule of ${ch.name}` }, channelLogo(ch), h('span', {}, ch.name)),
+      h('b', { class: 'prog-title' }, p.title), p.subtitle ? h('span', { class: 'prog-sub' }, p.subtitle) : null,
+      h('span', { class: 'prog-meta' }, [`${fmt.time(p.start)} – ${fmt.time(p.stop)}`, fmt.duration(p.stop - p.start), p.category].filter(Boolean).join(' · ')),
+      on ? h('span', { class: 'ch-bar' }, h('i', { style: { width: `${done(p, at) * 100}%` } })) : null),
+    h('div', { class: 'prog-acts' },
+      on ? h('button', { class: 'btn small', type: 'button', onclick: () => watch(ch) }, icon('play'), t('Watch')) : null,
+      recordControl(ch, p, onRecorded)));
+}
+
+/** A channel with nothing in the guide at the moment asked about: a slice of the schedules lists it all the same. */
+function quietRow(ch, day) {
+  return h('li', { class: 'prog with-ch quiet' },
+    h('span', { class: 'prog-time' }, '—'),
+    h('div', { class: 'prog-main' },
+      h('a', { class: 'prog-ch', href: `#/live/channel/${ch.id}${api.query({ day })}`, title: t`Schedule of ${ch.name}` }, channelLogo(ch), h('span', {}, ch.name)),
+      h('span', { class: 'prog-meta' }, ch.guide ? t('Nothing listed at this time') : t('Not in the guide'))));
+}
+
+/** The moments a slice of the schedules is offered at, besides any other a time field takes. */
+const TIMES = ['07:00', '12:00', '18:00', '20:00', '21:00', '22:00', '23:00'];
+const clockOf = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+
 export async function liveView(ctx) {
   await loadLive();
   ctx.tab('live');
@@ -104,19 +138,61 @@ export async function liveView(ctx) {
       live.can_manage ? h('a', { class: 'btn primary', href: '#/settings' }, t('Open Settings')) : null);
   }
   const q = ctx.query;
-  const state = { group: q.get('group') || '', favorites: q.get('fav') === '1', q: q.get('q') || '' };
+  // `at`: a moment other than now, to see what every channel shows then.
+  const state = { group: q.get('group') || '', favorites: q.get('fav') === '1', q: q.get('q') || '', at: Number(q.get('at')) || null };
   if (state.group && !live.groups.some((g) => g.name === state.group)) state.group = '';
   const page = h('div', { class: 'page live' });
   const count = h('span', { class: 'count' });
-  const find = h('input', { type: 'search', class: 'ch-find', placeholder: t('Find a channel'), 'aria-label': t('Find a channel'), value: state.q, autocomplete: 'off' });
-  page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), find));
+  const find = h('input', { type: 'search', class: 'ch-find', placeholder: t('Find a channel or a programme'), 'aria-label': t('Find a channel or a programme'), value: state.q, autocomplete: 'off' });
+  const whenLabel = h('span', {});
+  const whenBtn = h('button', { class: 'btn when-btn', type: 'button', 'aria-expanded': String(!!state.at), onclick: () => { whenPanel.hidden = !whenPanel.hidden; whenBtn.setAttribute('aria-expanded', String(!whenPanel.hidden)); } },
+    icon('clock'), whenLabel);
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), h('div', { class: 'live-tools' }, find, whenBtn)));
   const why = unwatchable();
   if (why) page.append(h('p', { class: 'note' }, why));
 
+  // Another moment: a day and a time, and what every channel shows then.
+  const whenPanel = h('div', { class: 'when-panel', hidden: !state.at, role: 'group', 'aria-label': t('What is on at another time') });
+  const pick = (day, clock) => {
+    const [hh, mm] = clock.split(':').map(Number);
+    const moment = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh, mm);
+    // A moment within a minute of now is now.
+    state.at = Math.abs(moment.getTime() - Date.now()) < 60000 ? null : Math.floor(moment.getTime() / 1000);
+    reload();
+  };
+  const paintWhen = () => {
+    const chosen = state.at ? new Date(state.at * 1000) : null;
+    const today = dayStart(new Date());
+    const days = Array.from({ length: 8 }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i));
+    const day = chosen ? dayStart(chosen) : today;
+    const clock = chosen ? clockOf(chosen) : '';
+    // A day pressed keeps the time chosen; with none yet, the next whole hour today, else the evening.
+    const timeFor = (d) => clock || (dayKey(d) === dayKey(today) ? clockOf(new Date(Math.ceil(Date.now() / 3600000) * 3600000)) : '21:00');
+    const field = h('input', { type: 'time', step: '300', value: clock, 'aria-label': t('Another time'), onchange: (e) => { if (e.target.value) pick(day, e.target.value); } });
+    whenPanel.replaceChildren(
+      h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Day') }, days.map((d) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(!!chosen && dayKey(d) === dayKey(day)),
+        onclick: () => pick(d, timeFor(d)) }, fmt.dayName(d.getTime() / 1000)))),
+      h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Time') },
+        h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(!chosen), onclick: () => { state.at = null; reload(); } }, t('Now')),
+        // Each said the way clocks are read here: 21:00, or 9:00 PM.
+        TIMES.map((time) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(clock === time), onclick: () => pick(day, time) },
+          fmt.time(new Date(today.getFullYear(), today.getMonth(), today.getDate(), ...time.split(':').map(Number)).getTime() / 1000))),
+        field));
+    whenLabel.textContent = chosen ? `${fmt.dayName(state.at)}, ${fmt.time(state.at)}` : t('Now');
+    whenBtn.classList.toggle('on', !!chosen);
+  };
+
   const chips = h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Groups of channels') });
+  const sliceHead = h('h2', { class: 'list-head', hidden: true });
   const grid = h('div', { class: 'grid channels' });
+  // What every channel shows at the moment chosen: a slice through their schedules.
+  const slice = h('ol', { class: 'progs slice', hidden: true });
   const nothing = h('p', { class: 'lede', hidden: true });
-  page.append(chips, grid, nothing);
+  // Programmes the words are found in, on every channel, from now on.
+  const foundHead = h('h2', { class: 'list-head', hidden: true });
+  const found = h('ol', { class: 'progs found', hidden: true });
+  page.append(whenPanel, chips, sliceHead, grid, slice, nothing, foundHead, found);
+  const onRecorded = (first) => { if (first) ctx.reload(); };
 
   const cards = new Map();
   let offset = 0, total = 0, run_ = 0, stopInfinite = null;
@@ -129,20 +205,54 @@ export async function liveView(ctx) {
   };
   const load = async () => {
     const mine = run_;
-    const res = await api.get(`/live/channels${api.query({ group: state.group, favorites: state.favorites ? '1' : '', q: state.q, offset, limit: 60 })}`);
+    const res = await api.get(`/live/channels${api.query({ group: state.group, favorites: state.favorites ? '1' : '', q: state.q, offset, limit: 60, at: state.at || '' })}`);
     if (mine !== run_) return false;
-    setClock(res.at);
+    setClock(res.now || res.at);
     total = res.total;
     count.textContent = String(total);
     for (const ch of res.channels) {
-      const card = channelCard(ch, watch);
-      cards.set(ch.id, card);
-      grid.append(card);
+      if (state.at) {
+        slice.append(ch.now ? programmeRow(ch, ch.now, { watch, onRecorded }) : quietRow(ch, dayKey(new Date(state.at * 1000))));
+        cards.set(ch.id, { channel: ch, paint() {} });
+      } else {
+        const card = channelCard(ch, watch);
+        cards.set(ch.id, card);
+        grid.append(card);
+      }
     }
     offset += res.channels.length;
     nothing.hidden = total > 0;
     nothing.textContent = state.q ? t('No channel is called anything like “{0}”.', state.q) : state.favorites ? t('No favourites yet: the star on a channel makes it one.') : t('No channels here.');
     return offset < total && res.channels.length > 0;
+  };
+  // The guide searched for the words, beside the channels whose names have them.
+  const findProgrammes = async () => {
+    const mine = run_;
+    const words = state.q;
+    found.replaceChildren();
+    foundHead.hidden = true;
+    found.hidden = true;
+    if (words.length < 2) return 0;
+    const res = await api.get(`/live/programmes${api.query({ q: words, limit: 100 })}`);
+    if (mine !== run_) return 0;
+    const list = res.programmes;
+    foundHead.replaceChildren(t('In the guide'), h('span', { class: 'count' }, res.more ? `${list.length}+` : String(list.length)));
+    foundHead.hidden = false;
+    found.hidden = false;
+    if (!list.length) {
+      found.append(h('li', { class: 'none' }, t('Nothing in the guide is called anything like “{0}”.', words)));
+      return 0;
+    }
+    // Day by day, each day saying its name.
+    let last = '';
+    for (const p of list) {
+      const day = dayKey(new Date(p.start * 1000));
+      if (day !== last) found.append(h('li', { class: 'day-break' }, fmt.dayName(p.start)));
+      last = day;
+      found.append(programmeRow(p.channel, p, { watch, onRecorded }));
+    }
+    if (res.more) found.append(h('li', { class: 'none' }, t('More is found than is shown: a word more finds less.')));
+    return list.length;
   };
   const paintChips = () => {
     const chip = (label, n, pressed, change) => h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(pressed), onclick: () => { Object.assign(state, change); reload(); } },
@@ -156,15 +266,26 @@ export async function liveView(ctx) {
     run_++;
     if (stopInfinite) stopInfinite();
     // What watched for the end of the last list goes with it.
-    const sentinel = grid.nextElementSibling;
-    if (sentinel && sentinel.classList.contains('sentinel')) sentinel.remove();
+    for (const list of [grid, slice]) {
+      const sentinel = list.nextElementSibling;
+      if (sentinel && sentinel.classList.contains('sentinel')) sentinel.remove();
+    }
     cards.clear();
     grid.replaceChildren();
+    slice.replaceChildren();
     offset = 0;
-    history.replaceState(null, '', `#/live${api.query({ group: state.group, fav: state.favorites ? '1' : '', q: state.q })}`);
+    history.replaceState(null, '', `#/live${api.query({ group: state.group, fav: state.favorites ? '1' : '', q: state.q, at: state.at || '' })}`);
     paintChips();
+    paintWhen();
+    grid.hidden = !!state.at;
+    slice.hidden = !state.at;
+    sliceHead.hidden = !state.at;
+    if (state.at) sliceHead.textContent = t('{0}, {1}: what is on', fmt.dayName(state.at), fmt.time(state.at));
     try {
-      if (await load()) stopInfinite = infinite(grid, load);
+      const [more, programmes] = await Promise.all([load(), findProgrammes().catch((e) => { toast(e.message, 'error'); return 0; })]);
+      // Words that name no channel but are found in the guide: the guide's answer is the one.
+      if (!total && programmes) nothing.hidden = true;
+      if (more) stopInfinite = infinite(state.at ? slice : grid, load);
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -179,7 +300,8 @@ export async function liveView(ctx) {
 
   // What is on moves by itself: the bars every half minute, and a card whose programme ended is asked about again.
   async function refreshNow(all) {
-    if (!page.isConnected) return;
+    // A slice of the schedules is of a moment of its own: it does not move with the clock.
+    if (!page.isConnected || state.at) return;
     const at = serverNow();
     const stale = [];
     for (const [id, card] of cards) {
@@ -198,8 +320,7 @@ export async function liveView(ctx) {
   const timer = setInterval(() => { if (!document.hidden) refreshNow(false); }, 30000);
   ctx.cleanup(() => clearInterval(timer));
 
-  paintChips();
-  if (await load()) stopInfinite = infinite(grid, load);
+  await reload();
   return page;
 }
 
@@ -255,6 +376,8 @@ export async function channelView(ctx, id) {
   await loadLive();
   ctx.tab('live');
   const wanted = /^\d{4}-\d{2}-\d{2}$/.test(ctx.query.get('day') || '') ? ctx.query.get('day') : dayKey(new Date());
+  // A programme to show: the one on at this moment, from a slice of the schedules or a search of the guide.
+  const shown = Number(ctx.query.get('at')) || null;
   const [y, m, d] = wanted.split('-').map(Number);
   const today = dayKey(new Date()) === wanted;
   const from = new Date(y, m - 1, d);
@@ -314,7 +437,8 @@ export async function channelView(ctx, id) {
     const on = p.start <= at && at < p.stop;
     const minutes = Math.round((p.stop - p.start) / 60);
     const bar = on ? h('span', { class: 'ch-bar' }, h('i', { style: { width: `${done(p, at) * 100}%` } })) : null;
-    return h('li', { class: `prog${past ? ' past' : ''}${on ? ' on' : ''}`, style: { minHeight: `${Math.max(3.4, Math.min(9, minutes * 0.07)).toFixed(2)}rem` } },
+    const here = shown !== null && p.start <= shown && shown < p.stop;
+    return h('li', { class: `prog${past ? ' past' : ''}${on ? ' on' : ''}${here ? ' here' : ''}`, style: { minHeight: `${Math.max(3.4, Math.min(9, minutes * 0.07)).toFixed(2)}rem` } },
       h('span', { class: 'prog-time' }, fmt.time(p.start), on ? h('b', {}, t('Now')) : null),
       h('div', { class: 'prog-main' },
         h('b', { class: 'prog-title' }, p.title), p.subtitle ? h('span', { class: 'prog-sub' }, p.subtitle) : null,
@@ -342,6 +466,16 @@ export async function channelView(ctx, id) {
     rows.push(row(p));
   }
   page.append(h('ol', { class: 'progs' }, rows));
+  if (shown !== null) {
+    // Brought into view once the page is on the screen; one among what was on earlier today is opened to.
+    ctx.later(() => {
+      const target = page.querySelector('.prog.here');
+      if (!target) return;
+      const folded = target.closest('details');
+      if (folded) folded.open = true;
+      target.scrollIntoView({ block: 'center' });
+    }, 60);
+  }
   // The page follows the clock: when what is on ends, or a recording may have moved on, it is drawn again.
   const next = res.programmes.find((p) => p.stop > at);
   const busy = res.programmes.some((p) => p.recording && ['recording', 'saving'].includes(p.recording.state));

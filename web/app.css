@@ -847,6 +847,36 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 /* The channels: a card each, with its logo on a light plate, what it shows now and how far along that is. */
 .page-head .ch-find { width: min(18rem, 100%); border-radius: 999px; padding-left: 1rem; }
 .live > .note { margin-bottom: 1rem; }
+/* The search box, and the moment the channels are told at: now, or another day and time. */
+.live-tools { display: flex; gap: .5rem; align-items: center; }
+@media (max-width: 560px) {
+  .live-tools { flex-wrap: wrap; width: 100%; }
+  .live-tools .ch-find { flex: 1 1 12rem; }
+}
+.when-btn { border-radius: 999px; }
+.when-btn.on { border-color: var(--brass); color: var(--ink); box-shadow: inset 0 -2px var(--brass); }
+.when-btn svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.when-panel { display: grid; gap: .55rem; margin: 0 0 1.1rem; padding: .8rem .9rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raise); }
+.live .when-panel .genre-row { margin: 0; align-items: center; }
+.when-panel input[type="time"] { width: auto; min-height: 2.15rem; padding: .2rem .6rem; flex: none; }
+.live .list-head { font-size: 1.3125rem; font-weight: 500; margin: .4rem 0 .9rem; }
+.live .list-head .count { color: var(--ink-3); font-size: 1rem; font-weight: 400; margin-left: .6rem; }
+.progs.found { margin-top: .2rem; }
+.progs .none { color: var(--ink-2); padding: .4rem 0; }
+/* A programme with its channel: a slice of every schedule at one moment, and what a search of the guide found. */
+.prog-ch { display: inline-flex; align-items: center; gap: .55rem; color: var(--ink-2); font-size: .875rem; margin-bottom: .3rem; }
+.prog-ch:hover { color: var(--ink); }
+.prog-ch .ch-logo { width: 2rem; height: 2rem; border-radius: 6px; padding: .15rem; font-size: .75rem; }
+.prog-ch .ch-logo.none svg { width: 1rem; height: 1rem; }
+.prog.with-ch .prog-title { display: block; }
+.prog.with-ch .prog-sub { margin-left: 0; display: block; }
+.prog-time small { display: block; color: var(--ink-3); font-size: .75rem; font-weight: 500; }
+.prog.quiet { background: none; }
+.prog.quiet .prog-meta { margin-top: 0; }
+.prog.here { border-color: var(--brass); background: rgb(217 183 108 / .08); }
+.live-tools .ch-find { width: min(21rem, 100%); }
+/* Rows of several channels keep their times in one column, a row with nothing listed too. */
+@media (min-width: 701px) { .prog.with-ch { grid-template-columns: 6.4rem minmax(0, 1fr) auto; } }
 .live .genre-row { margin: 0 0 1.1rem; }
 .grid.channels { grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr)); gap: .65rem; }
 .ch { position: relative; background: var(--raise); border: 1px solid var(--line); border-radius: 12px; }

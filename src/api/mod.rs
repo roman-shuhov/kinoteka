@@ -263,6 +263,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         // Playlists, hiding channels and recording change what the server holds and fetches, and need an admin.
         "/live"
         | "/live/channels"
+        | "/live/programmes"
         | "/live/channels/{id}/logo"
         | "/live/channels/{id}/guide"
         | "/live/play/{id}"
@@ -680,6 +681,7 @@ pub fn router(state: AppState) -> Router {
         .route("/live/sources/{id}/refresh", post(live::source_refresh))
         .route("/live/groups", get(live::groups))
         .route("/live/channels", get(live::channels))
+        .route("/live/programmes", get(live::find_programmes))
         .route("/live/channels/hide", post(live::hide))
         .route("/live/channels/{id}/logo", get(live::logo))
         .route("/live/channels/{id}/guide", get(live::guide))
@@ -767,6 +769,7 @@ mod tests {
         for (method, pattern) in [
             (Method::GET, "/live"),
             (Method::GET, "/live/channels"),
+            (Method::GET, "/live/programmes"),
             (Method::GET, "/live/channels/{id}/logo"),
             (Method::GET, "/live/channels/{id}/guide"),
             (Method::POST, "/live/channels/{id}/play"),

@@ -277,6 +277,7 @@ CREATE TABLE IF NOT EXISTS guide.programmes(
   description TEXT,
   category TEXT,
   icon TEXT,
+  search TEXT,                           -- its title and subtitle as they are searched: lower case, "ё" as "е"
   PRIMARY KEY(source_id, channel, start)
 ) WITHOUT ROWID;
 "#;
@@ -627,6 +628,14 @@ impl Db {
              PRAGMA guide.journal_size_limit=33554432;",
         )?;
         c.execute_batch(GUIDE_SCHEMA)?;
+        // A guide written before programmes were searched has no words to search them by: they are written as the
+        // guide is next read, and worked out meanwhile (see `live::find_programmes`).
+        let searchable: bool =
+            c.query_row("SELECT COUNT(*) FROM pragma_table_info('programmes', 'guide') WHERE name='search'", [], |r| r.get::<_, i64>(0))?
+                > 0;
+        if !searchable {
+            c.execute_batch("ALTER TABLE guide.programmes ADD COLUMN search TEXT;")?;
+        }
         add_functions(&c)?;
         // A transaction takes the write lock when it begins. One that read first and wrote later could not take it
         // once another connection had written meanwhile ("database is locked" at once, waiting would not help);

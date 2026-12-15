@@ -564,16 +564,19 @@ fn put_programmes(c: &mut Connection, source: i64, batch: &mut Vec<xmltv::Progra
     let tx = c.transaction()?;
     {
         let mut put = tx.prepare(
-            "INSERT INTO guide.programmes(source_id, channel, start, stop, title, subtitle, description, category, icon)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO guide.programmes(source_id, channel, start, stop, title, subtitle, description, category, icon, search)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(source_id, channel, start) DO UPDATE SET
                stop=CASE WHEN excluded.stop>excluded.start THEN excluded.stop ELSE stop END,
-               title=excluded.title, subtitle=excluded.subtitle, description=excluded.description, category=excluded.category, icon=excluded.icon
+               title=excluded.title, subtitle=excluded.subtitle, description=excluded.description, category=excluded.category, icon=excluded.icon,
+               search=excluded.search
              WHERE (excluded.stop>excluded.start AND stop IS NOT excluded.stop) OR title IS NOT excluded.title OR subtitle IS NOT excluded.subtitle
-                OR description IS NOT excluded.description OR category IS NOT excluded.category OR icon IS NOT excluded.icon",
+                OR description IS NOT excluded.description OR category IS NOT excluded.category OR icon IS NOT excluded.icon
+                OR search IS NOT excluded.search",
         )?;
         for p in batch.drain(..) {
-            put.execute(params![source, p.channel, p.start, p.stop, p.title, p.subtitle, p.description, p.category, p.icon])?;
+            let words = search_key(&[Some(&p.title), p.subtitle.as_deref()]);
+            put.execute(params![source, p.channel, p.start, p.stop, p.title, p.subtitle, p.description, p.category, p.icon, words])?;
         }
     }
     tx.commit()?;
@@ -1084,6 +1087,65 @@ pub fn channels(c: &Connection, f: &Filter, at: i64) -> Result<Value> {
     Ok(json!({ "channels": out, "total": total, "at": at }))
 }
 
+/// The most programmes a search of the guide answers with.
+const MOST_FOUND: i64 = 300;
+
+/// Programmes whose title or subtitle has the words searched for (in that order, any case, `ё` as `е`), from what
+/// is on at `at` onwards, soonest first, on every channel that is listed; each with its channel.
+pub fn find_programmes(c: &Connection, words: &str, at: i64, limit: i64) -> Result<Value> {
+    let folded = search_key(&[Some(words)]);
+    let words: Vec<&str> = folded.split_whitespace().take(8).collect();
+    if words.is_empty() {
+        return Ok(json!({ "programmes": [], "more": false, "at": at }));
+    }
+    let escape = |w: &str| w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("%{}%", words.iter().map(|w| escape(w)).collect::<Vec<_>>().join("%"));
+    let limit = limit.clamp(1, MOST_FOUND);
+    // A channel's shift is in minutes; the guide's times are by its own clock.
+    let mut stmt = c.prepare(
+        "SELECT p.start, p.stop, p.title, p.subtitle, p.description, p.category, c.id, c.shift * 60
+         FROM live_channels c JOIN guide.programmes p ON p.source_id=c.source_id AND p.channel=c.guide_channel
+         WHERE c.hidden=0 AND c.guide_channel IS NOT NULL AND p.stop + c.shift * 60 > ?1
+           AND COALESCE(p.search, kt_fold(p.title || ' ' || COALESCE(p.subtitle, ''))) LIKE ?2 ESCAPE '\\'
+         ORDER BY p.start + c.shift * 60, c.source_id, c.ord LIMIT ?3",
+    )?;
+    let found: Vec<(i64, i64, Value)> = stmt
+        .query_map(params![at, pattern, limit + 1], |r| {
+            let (start, stop, channel, shift): (i64, i64, i64, i64) = (r.get(0)?, r.get(1)?, r.get(6)?, r.get(7)?);
+            Ok((channel, start + shift, programme_json(start, stop, r, shift, None)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let more = found.len() as i64 > limit;
+    let found = &found[..found.len().min(limit as usize)];
+    let mut ids: Vec<i64> = found.iter().map(|(id, _, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let asked = recordings_of(c, &ids)?;
+    let mut told: HashMap<i64, Value> = HashMap::new();
+    for chunk in ids.chunks(500) {
+        let listed = channels(c, &Filter { ids: chunk.to_vec(), limit: 500, ..Default::default() }, at)?;
+        for ch in listed["channels"].as_array().into_iter().flatten() {
+            let mut ch = ch.clone();
+            // What it shows now is not what was searched for.
+            if let Some(o) = ch.as_object_mut() {
+                o.remove("now");
+                o.remove("next");
+            }
+            told.insert(ch["id"].as_i64().unwrap_or(0), ch);
+        }
+    }
+    let programmes: Vec<Value> = found
+        .iter()
+        .filter_map(|(id, start, p)| {
+            let mut p = p.clone();
+            p["recording"] = asked.get(&(*id, *start)).map_or(Value::Null, |(rid, state)| json!({ "id": rid, "state": state }));
+            p["channel"] = told.get(id)?.clone();
+            Some(p)
+        })
+        .collect();
+    Ok(json!({ "programmes": programmes, "more": more, "at": at }))
+}
+
 /// One channel as a client is told of it.
 pub fn channel_json(c: &Connection, id: i64, at: i64) -> Result<Value> {
     let found = channels(c, &Filter { ids: vec![id], hidden: true, limit: 1, ..Default::default() }, at)?;
@@ -1581,6 +1643,89 @@ mod tests {
         assert_eq!((found.title.as_str(), found.start, found.stop), ("Shifted into now", at - 600, at + 3000));
         assert_eq!(programme_at(&c, &news_ch, at).unwrap().map(|p| p.title).as_deref(), Some("Shifted into now"));
         assert!(programme(&c, &news_ch, at).unwrap().is_none() && programme_at(&c, &news_ch, at + 3001).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_guide_is_searched_by_what_a_programme_is_called_and_told_at_any_moment() {
+        let (_tmp, db) = db();
+        let mut list = m3u::Playlist {
+            channels: vec![
+                entry("first", "Первый канал", Some("first"), "http://tv.example/key/1"),
+                entry("news", "News 24", None, "http://tv.example/key/2"),
+            ],
+            ..Default::default()
+        };
+        list.channels[1].shift = 60;
+        let source = add(&db, &list);
+        let c = db.get().unwrap();
+        c.execute("UPDATE live_channels SET guide_channel=key", []).unwrap();
+        let at = 1_000_000;
+        for (channel, start, stop, title, subtitle) in [
+            ("first", at - 7200, at - 3600, "Ирония судьбы", None),
+            ("first", at - 600, at + 3000, "Ирония судьбы, или С лёгким паром!", None),
+            ("first", at + 3000, at + 6000, "Новости", Some("Ирония дня")),
+            ("first", at + 86_400, at + 90_000, "ИРОНИЯ СУДЬБЫ. ПРОДОЛЖЕНИЕ", None),
+            // By the guide's own clock an hour earlier: in truth it is on now.
+            ("news", at - 4200, at - 600, "Ирония в новостях", None),
+        ] {
+            c.execute(
+                "INSERT INTO guide.programmes(source_id, channel, start, stop, title, subtitle) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![source, channel, start, stop, title, subtitle],
+            )
+            .unwrap();
+        }
+        let found = |words: &str, limit: i64| -> (Vec<(String, String, i64)>, bool) {
+            let r = find_programmes(&c, words, at, limit).unwrap();
+            let list = r["programmes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["title"].as_str().unwrap().to_string(),
+                        p["channel"]["name"].as_str().unwrap().to_string(),
+                        p["start"].as_i64().unwrap(),
+                    )
+                })
+                .collect();
+            (list, r["more"].as_bool().unwrap())
+        };
+        // In any case, "ё" as "е", the words in their order; what is over is not found, and a subtitle is.
+        let (fate, more) = found("ирония СУДЬБЫ", 50);
+        assert_eq!(
+            fate,
+            [
+                ("Ирония судьбы, или С лёгким паром!".to_string(), "Первый канал".to_string(), at - 600),
+                ("ИРОНИЯ СУДЬБЫ. ПРОДОЛЖЕНИЕ".to_string(), "Первый канал".to_string(), at + 86_400)
+            ]
+        );
+        assert!(!more);
+        assert_eq!(found("легким", 50).0.len(), 1);
+        assert_eq!(found("судьбы ирония", 50).0.len(), 0);
+        let (all, _) = found("ирония", 50);
+        assert_eq!(
+            all.iter().map(|(t, ch, start)| (t.as_str(), ch.as_str(), *start)).collect::<Vec<_>>(),
+            [
+                ("Ирония судьбы, или С лёгким паром!", "Первый канал", at - 600),
+                ("Ирония в новостях", "News 24", at - 600),
+                ("Новости", "Первый канал", at + 3000),
+                ("ИРОНИЯ СУДЬБЫ. ПРОДОЛЖЕНИЕ", "Первый канал", at + 86_400)
+            ]
+        );
+        let (two, more) = found("ирония", 2);
+        assert_eq!((two.len(), more), (2, true));
+        assert!(found("   ", 50).0.is_empty() && found("100%", 50).0.is_empty());
+        let one = find_programmes(&c, "новост", at, 50).unwrap();
+        assert!(one["programmes"][0]["channel"]["now"].is_null() && one["programmes"][0]["channel"]["logo"].is_null());
+        // A hidden channel's programmes are not found.
+        c.execute("UPDATE live_channels SET hidden=1 WHERE key='news'", []).unwrap();
+        assert_eq!(found("ирония", 50).0.len(), 3);
+
+        // What each channel shows at another moment: tomorrow evening, a slice through their schedules.
+        let slice = channels(&c, &Filter { limit: 50, ..Default::default() }, at + 87_000).unwrap();
+        assert_eq!(slice["at"], at + 87_000);
+        assert_eq!(slice["channels"][0]["now"]["title"], "ИРОНИЯ СУДЬБЫ. ПРОДОЛЖЕНИЕ");
+        assert!(slice["channels"][0]["next"].is_null());
     }
 
     #[test]

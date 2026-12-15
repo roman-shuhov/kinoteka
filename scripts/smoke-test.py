@@ -2800,6 +2800,19 @@ def main():
             progs = day.get("programmes", [])
             check("a channel's guide for a stretch of time is in order and without gaps",
                   len(progs) >= 9 and all(a["stop"] == b["start"] for a, b in zip(progs, progs[1:])) and day.get("first", at) < at < day.get("last", 0), str(progs[:2])[:300])
+            # The guide searched by what a programme is called, in any case; and every channel at another moment.
+            sessions = live("GET", "/programmes?q=" + urllib.parse.quote("СЕАНС"))
+            hits = sessions.get("programmes", [])
+            check("the guide is searched by what a programme is called: from what is on now, soonest first, each with its channel",
+                  len(hits) >= 3 and all("сеанс" in p["title"].lower() and p["channel"]["name"] == "Кино ТВ" for p in hits)
+                  and all(a["start"] <= b["start"] for a, b in zip(hits, hits[1:])) and hits[0]["stop"] > at and "url" not in json.dumps(hits)
+                  and live("GET", "/programmes?q=" + urllib.parse.quote("nothing like this")).get("programmes") == [], str(hits[:2])[:300])
+            later = at + 26 * 3600
+            sliced = {c["name"]: c for c in live("GET", f"/channels?at={later}").get("channels", [])}
+            then = sliced.get("First HD", {}).get("now") or {}
+            check("what every channel shows at another moment, a slice through their schedules",
+                  then.get("start", later + 1) <= later < then.get("stop", 0) and sliced["Кино ТВ"]["now"]["start"] <= later
+                  and sliced["Radio Wave"]["now"] is None and abs(live("GET", f"/channels?at={later}").get("now", 0) - at) < 120, str(then)[:200])
             st, hd, logo = live("GET", f"/channels/{old}/logo", raw=True)
             st2, _, logo2 = live("GET", f"/channels/{far_away}/logo", raw=True)
             live("GET", f"/channels/{old}/logo", raw=True)

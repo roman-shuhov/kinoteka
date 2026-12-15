@@ -134,6 +134,9 @@ pub struct ChannelsQuery {
     offset: Option<i64>,
     #[serde(default)]
     limit: Option<i64>,
+    /// A moment (Unix seconds) to tell what each channel shows at, instead of now: a slice through the schedules.
+    #[serde(default)]
+    at: Option<i64>,
 }
 
 fn on(flag: &Option<String>) -> bool {
@@ -154,7 +157,28 @@ pub async fn channels(State(app): State<AppState>, Extension(who): Extension<Who
         offset: q.offset.unwrap_or(0),
         limit: q.limit.unwrap_or(60),
     };
-    Ok(Json(blocking(|| live::channels(&*app.db.get()?, &filter, now()))?))
+    let clock = now();
+    // As far as a guide reaches, either way: a week back (what is kept of it is less), a month ahead.
+    let at = q.at.map_or(clock, |at| at.clamp(clock - 7 * 86_400, clock + 31 * 86_400));
+    let mut out = blocking(|| live::channels(&*app.db.get()?, &filter, at))?;
+    // The server's own clock, which the guide's times are told by, whatever moment was asked about.
+    out["now"] = json!(clock);
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct FindQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /live/programmes?q=`: programmes of every listed channel whose name has these words, from what is on now
+/// onwards, soonest first.
+pub async fn find_programmes(State(app): State<AppState>, Query(q): Query<FindQuery>) -> Result<Json<Value>> {
+    let words: String = q.q.chars().take(100).collect();
+    Ok(Json(blocking(|| live::find_programmes(&*app.db.get()?, &words, now(), q.limit.unwrap_or(100)))?))
 }
 
 #[derive(Deserialize)]

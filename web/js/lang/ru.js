@@ -923,6 +923,17 @@ export default {
   'On: {0} film or show asks for it now.': forms('Включён: сейчас его спрашивает {0} фильм или сериал.', 'Включён: сейчас его спрашивают {0} фильма и сериала.', 'Включён: сейчас его спрашивают {0} фильмов и сериалов.'),
   'Forgotten? It is taken off on the server\u2019s machine:': 'Забыли? Его снимают на машине сервера:',
   '(in Docker:': '(в Docker:',
+  // live television: another moment, and the guide searched
+  'Find a channel or a programme': 'Найти канал или передачу',
+  'What is on at another time': 'Что идёт в другое время',
+  'Another time': 'Другое время',
+  '{0}, {1}: what is on': '{0}, {1}: что идёт',
+  'In the guide': 'В программе передач',
+  'Nothing in the guide is called anything like “{0}”.': 'В программе передач нет ничего похожего на «{0}».',
+  'More is found than is shown: a word more finds less.': 'Найдено больше, чем показано: ещё одно слово сузит поиск.',
+  'Nothing listed at this time': 'На это время ничего не указано',
+  'Not in the guide': 'Нет в программе передач',
+  Time: 'Время',
   $server: {
     // what the check of the provider's library found
     'No provider\'s library is set up.': 'Онлайн-кинотеатр не подключён.',
