@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from catalog import FILMS, SHOWS, MISSING_PARTS, CUSTOM  # noqa: E402
+from media import MEDIA, fits  # noqa: E402
 
 W, H = 960, 540
 FPS = 24
@@ -234,11 +235,20 @@ def srt(lines):
     return "\n".join(out)
 
 def hosted():
-    """What the media host keeps, by key: each film's length, picture size and sound (make-media.py's media.json)."""
+    """What the media host keeps, by key: each film's length, picture size and sound (make-media.py's media.json).
+    Only films made from a file that is the film (media.fits): one the host still keeps from a wrong file, until a
+    run of make-media.py takes it off, plays its stand-in reel."""
     path = Path(sys.argv[1]).resolve() / "media.json"
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8")).get("films", {})
+    entries = {e["key"]: e for e in MEDIA}
+    films = {}
+    for key, real in json.loads(path.read_text(encoding="utf-8")).get("films", {}).items():
+        if key in entries and fits(entries[key], real.get("source", "")):
+            films[key] = real
+        else:
+            print(f"  {key}: the host's copy, from {real.get('source')}, is not this film; it plays its stand-in reel")
+    return films
 
 def stand_in(build, card, key, seconds, out, size, media, kept):
     """The film's reel; for a film the host keeps, one of the real film's length, size and sound."""

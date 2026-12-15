@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from media import MEDIA  # noqa: E402
+from media import MEDIA, fits  # noqa: E402
 
 API = os.environ.get("COMMONS_API", "https://commons.wikimedia.org/w/api.php")
 # Wikimedia asks every program that fetches from it to say what it is and how to reach whoever runs it.
@@ -51,12 +51,6 @@ def ask(**params):
     return json.loads(fetch(API + "?" + urllib.parse.urlencode(params)))
 
 
-def plain(text):
-    """Lower case, without accents and punctuation: for telling whether a file's name has a film's words."""
-    text = unicodedata.normalize("NFKD", text)
-    return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in text if not unicodedata.combining(c)).lower()).strip()
-
-
 def files(titles):
     """What Commons says of these files: address, size, checksum, picture size, length, licence and its versions."""
     out = {}
@@ -77,17 +71,9 @@ def files(titles):
     return out
 
 
-def named(f, entry):
-    """Whether a file's name is the film's: one of its titles, word for word and in order, and every other word it
-    must have (the shorts' "blender", an episode's own title)."""
-    name = f" {plain(f['title'])} "
-    titles = entry["title"] if isinstance(entry["title"], list) else [entry["title"]]
-    return any(f" {plain(t)} " in name for t in titles) and all(f" {plain(w)} " in name for w in entry.get("also", []))
-
-
 def find(entry):
     """The file a film is fetched from: the one media.py names, or the best that a search finds, with what else came
-    up. A file found by search must be named as the film is (`named`) and be about as long as it."""
+    up. A file found by search must be named as the film is (media.fits) and be about as long as it."""
     if entry.get("commons"):
         got = files([entry["commons"]])
         return got.get(entry["commons"]), []
@@ -99,10 +85,10 @@ def find(entry):
         names += [h["title"] for h in hits.get("query", {}).get("search", []) if h["title"] not in names]
     found = list(files(names).values()) if names else []
     seconds = entry["minutes"] * 60
-    fits = [f for f in found if f["mediatype"] == "VIDEO" and f.get("duration")
-            and abs(f["duration"] - seconds) <= seconds / 6 + 20 and named(f, entry)]
-    fits.sort(key=lambda f: (-min(f.get("height") or 0, entry["height"]), -(f.get("size") or 0)))
-    return (fits[0] if fits else None), found
+    good = [f for f in found if f["mediatype"] == "VIDEO" and f.get("duration")
+            and abs(f["duration"] - seconds) <= seconds / 6 + 20 and fits(entry, f["title"])]
+    good.sort(key=lambda f: (-min(f.get("height") or 0, entry["height"]), -(f.get("size") or 0)))
+    return (good[0] if good else None), found
 
 
 def source(f, height):
@@ -188,11 +174,19 @@ def main():
             raise
 
     if listing:
-        films = {e["key"]: m for e in MEDIA if (m := meta(e["key"]))}
+        films, wrong = {}, []
+        for e in MEDIA:
+            m = meta(e["key"])
+            if m and fits(e, m.get("source", "")):
+                films[e["key"]] = m
+            elif m:
+                wrong.append(f"{e['key']} ← {m.get('source')}")
         s3.put_object(Bucket=bucket, Key="media.json",
                       Body=json.dumps({"films": films, "updated": int(time.time())}, ensure_ascii=False, indent=1).encode(),
                       ContentType="application/json; charset=utf-8", CacheControl="no-cache")
         say("notice", f"media.json lists {len(films)} of the {len(MEDIA)} films; missing: {', '.join(e['key'] for e in MEDIA if e['key'] not in films) or 'none'}")
+        if wrong:
+            say("warning", f"left out of media.json, as the file each was made from is not that film (a run takes it off the host): {'; '.join(wrong)}")
         return
 
     work = Path(tempfile.mkdtemp(prefix="kinotk-media-"))

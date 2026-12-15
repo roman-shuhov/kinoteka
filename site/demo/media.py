@@ -14,7 +14,28 @@ within a sixth of; `height`, the picture's height on the host at most; `crf` and
 `audio`, False to leave the sound out; `credit`, the line its licence asks for, shown with the film.
 """
 
+import re
+import unicodedata
+
 BLENDER = "Blender Foundation | studio.blender.org"
+
+
+def plain(text):
+    """Lower case, without accents and punctuation: for telling whether a file's name has a film's words."""
+    text = unicodedata.normalize("NFKD", text)
+    return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in text if not unicodedata.combining(c)).lower()).strip()
+
+
+def fits(entry, source):
+    """Whether the file on Commons named `source` may be this film: the very file its entry names, or for a film found
+    by search, one named as the film is: one of its titles, word for word and in order, and every other word it must
+    have (the shorts' "blender", an episode's own title). The runners pick files by it, and the site's build and
+    media.json leave out a film the host still keeps from a file that is not it."""
+    if entry.get("commons"):
+        return source == entry["commons"]
+    name = f" {plain(source)} "
+    titles = entry["title"] if isinstance(entry["title"], list) else [entry["title"]]
+    return any(f" {plain(t)} " in name for t in titles) and all(f" {plain(w)} " in name for w in entry.get("also", []))
 
 MEDIA = [
     # ── Blender's open films (CC BY), in the order they came out ──

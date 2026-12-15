@@ -54,7 +54,7 @@ jobs:
           path: |
             site/build/library
             site/build/art
-          key: site-library-${{ hashFiles('site/demo/catalog.py', 'site/demo/make-library.py', 'site/demo/art/*.js', 'site/demo/art/*.html', 'site/demo/art/*.py') }}
+          key: site-library-${{ hashFiles('site/demo/catalog.py', 'site/demo/make-library.py', 'site/demo/media.py', 'site/demo/art/*.js', 'site/demo/art/*.html', 'site/demo/art/*.py') }}
 
       - name: Build the site
         env:
