@@ -300,6 +300,11 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
             Need::Viewer
         }
         "/portal/play" | "/portal/progress" | "/portal/match" if *method == Method::POST => Need::Viewer,
+        // A film of the provider's library saved into the library, and the saves followed or called off: the
+        // household's, an app's included (a guest's phone is refused by the handlers).
+        "/portal/save" if *method == Method::POST => Need::Viewer,
+        "/portal/saves" if read => Need::Viewer,
+        "/portal/saves/{id}" if *method == Method::DELETE => Need::Viewer,
         "/portal/relay/{id}" if *method == Method::DELETE => Need::Viewer,
         "/live/channels/{id}/favorite" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/live/play/{id}" if *method == Method::DELETE => Need::Viewer,
@@ -858,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn whoever_watches_may_open_the_providers_library_and_only_an_admin_sets_it_up() {
+    fn whoever_watches_may_open_the_providers_library_and_save_from_it_and_only_an_admin_sets_it_up() {
         let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/portal");
         for (method, pattern) in [
             (Method::GET, "/portal"),
@@ -873,6 +878,10 @@ mod tests {
             (Method::POST, "/portal/match"),
             (Method::GET, "/portal/relay/{id}/{n}"),
             (Method::DELETE, "/portal/relay/{id}"),
+            // Saving a film into the library: the household's phones too (a guest's is refused by the handler).
+            (Method::POST, "/portal/save"),
+            (Method::GET, "/portal/saves"),
+            (Method::DELETE, "/portal/saves/{id}"),
         ] {
             assert_eq!(need_of(method.clone(), pattern), Need::Viewer, "{method} {pattern}");
         }
@@ -882,9 +891,6 @@ mod tests {
             (Method::DELETE, "/portal/source"),
             (Method::GET, "/portal/source"),
             (Method::POST, "/portal/check"),
-            (Method::POST, "/portal/save"),
-            (Method::GET, "/portal/saves"),
-            (Method::DELETE, "/portal/saves/{id}"),
             (Method::POST, "/portal/item/{id}"),
             (Method::PUT, "/portal/progress"),
         ] {

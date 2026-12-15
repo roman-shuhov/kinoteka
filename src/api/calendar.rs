@@ -3,13 +3,14 @@
 //! calendar, never offline, and what it answers is kept a while.
 
 use super::{blocking, AppState};
+use crate::auth::Who;
 use crate::error::{AppError, Result};
 use crate::model;
 use crate::tmdb::Tmdb;
 use crate::util::now;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -359,7 +360,8 @@ pub struct PinFilm {
 /// `POST /calendar/wanted`: pins a film of the calendar the library does not have, so that it opens like one of the
 /// library's: TMDB's details, artwork and cast, and its trailers, extras and theme music fetched at once (see
 /// `wanted`). Answers its title's `item`; a film the library has already is answered with that one (`created: false`).
-pub async fn pin_film(State(app): State<AppState>, Json(b): Json<PinFilm>) -> Result<Json<Value>> {
+pub async fn pin_film(State(app): State<AppState>, Extension(who): Extension<Who>, Json(b): Json<PinFilm>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
     let app2 = app.clone();
     let out = tokio::task::spawn_blocking(move || crate::wanted::pin(&app2, b.tmdb, b.title.as_deref().unwrap_or(""), b.date.as_deref()))
         .await??;
@@ -369,13 +371,14 @@ pub async fn pin_film(State(app): State<AppState>, Json(b): Json<PinFilm>) -> Re
 }
 
 /// `DELETE /calendar/wanted/{item}`: unpins it, with what was fetched for it.
-pub async fn unpin_film(State(app): State<AppState>, Path(item): Path<i64>) -> Result<Json<Value>> {
+pub async fn unpin_film(State(app): State<AppState>, Extension(who): Extension<Who>, Path(item): Path<i64>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
     blocking(|| crate::wanted::unpin(&app, item))?;
     app.smart.touch();
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> Result<Json<Value>> {
+pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, Query(q): Query<FilmsQuery>) -> Result<Json<Value>> {
     let (from, to) = match (day(&q.from), day(&q.to)) {
         (Some(from), Some(to)) if from <= to => (from, to),
         _ => return Err(AppError::bad("from and to are days, YYYY-MM-DD, the first not after the second")),
@@ -469,8 +472,9 @@ pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> 
         .collect();
     Ok(Json(json!({
         "from": from, "to": to, "own": own, "films": films, "count": total, "tmdb_note": note, "country": filters.dates_of(),
-        // Whoever may watch may pin one of these films, but where nothing may be fetched (offline, or the public demo).
-        "can_pin": !app.cfg.offline,
+        // Whoever may watch may pin one of these films, but a guest's phone, and where nothing may be fetched (offline, or
+        // the public demo).
+        "can_pin": !app.cfg.offline && !who.is_guest(),
     })))
 }
 

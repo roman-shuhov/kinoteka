@@ -1073,9 +1073,13 @@ def main():
               plain_redeem == 403 and wrong.get("http_error") == 403 and joined.get("token", "").startswith("kd_")
               and joined.get("device", {}).get("guest") is True and joined["device"].get("ends_at") == made["pass"].get("ends_at")
               and again.get("http_error") == 403 and "used already" in again.get("body", ""), str(joined)[:300] + str(again)[:200])
-        check("the guest watches from outside, as a paired phone does, and hands out nothing",
+        guest_pin = over_tls("POST", "/calendar/wanted", {"tmdb": 603, "title": "The Matrix"}, headers=guest_phone)
+        guest_save = over_tls("POST", "/portal/save", {"id": 1}, headers=guest_phone)
+        check("the guest watches from outside, as a paired phone does, and hands out nothing, pins nothing, saves nothing",
               "rows" in over_tls("GET", "/home", headers=guest_phone)
-              and over_tls("POST", "/devices/passes", {"lasts": "hour"}, headers=guest_phone).get("http_error") == 403)
+              and over_tls("POST", "/devices/passes", {"lasts": "hour"}, headers=guest_phone).get("http_error") == 403
+              and guest_pin.get("http_error") == 403 and "guest" in guest_pin.get("body", "")
+              and guest_save.get("http_error") == 403 and "guest" in guest_save.get("body", ""), str(guest_pin)[:200] + str(guest_save)[:200])
         owner_sees = call("GET", "/devices/passes").get("passes", [])
         phone_sees = call("GET", "/devices/passes", headers=phone).get("passes", [])
         guests = [d for d in call("GET", "/devices").get("devices", []) if d.get("guest")]
@@ -3512,7 +3516,7 @@ def main():
             # Who may do what, and from where.
             call("PUT", "/access", {"home": "watch", "outside": "signin"}, headers=admin)
             visitor = [portal(m, p, b).get("http_error") for m, p, b in (("PUT", "/source", {"line": vp_line}), ("DELETE", "/source", None), ("POST", "/check", None),
-                                                                        ("POST", "/save", {"id": by["Брат"]["id"]}), ("GET", "/saves", None))]
+                                                                        ("GET", "/saves", None))]
             visitor_sees = portal("GET")
             from_away = portal("GET", "/root", headers=away)
             away_play = portal("POST", "/play", {"id": by["Ирония судьбы"]["id"], **WEB_CAPS}, headers=away)
@@ -3521,8 +3525,9 @@ def main():
             if away_play.get("relay"):
                 portal("DELETE", f"/relay/{away_play['relay']}", headers=away)
             call("PUT", "/access", {"home": "open", "outside": "off"}, headers=admin)
-            check("a visitor at home browses and plays; setting the library up and checking it are the admin's; away from home it opens too, through the server",
-                  visitor == [403] * 5 and visitor_sees.get("set") is True and "host" not in visitor_sees and portal("GET", "/root", headers=home).get("sections")
+            check("a visitor at home browses, plays and may save a film; setting the library up and checking it are the admin's; away from home it opens too, through the server",
+                  visitor == [403, 403, 403, None] and visitor_sees.get("set") is True and "host" not in visitor_sees
+                  and visitor_sees.get("can_save") is True and visitor_sees.get("libraries") and portal("GET", "/root", headers=home).get("sections")
                   and from_away.get("sections") and away_sees.get("watchable") is True and away_sees.get("at_home") is False
                   and away_play.get("how") == "relay-file" and away_st == 206 and len(away_piece) == 100 and "SECRET-TOKEN" not in json.dumps(away_play),
                   str(visitor) + str(from_away)[:200] + str(away_play)[:300] + str(away_st))

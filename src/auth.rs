@@ -149,6 +149,19 @@ impl Who {
     pub fn is_admin(&self) -> bool {
         self.role == Some(Role::Admin)
     }
+    /// Whether this is a guest's phone, paired by a guest pass: it watches, and adds nothing to the library.
+    pub fn is_guest(&self) -> bool {
+        self.device.as_ref().is_some_and(|d| d.guest)
+    }
+
+    /// Refuses a guest's phone what only the household does: pinning a film, saving one from the provider's library.
+    pub fn not_a_guest(&self) -> Result<()> {
+        if self.is_guest() {
+            return Err(AppError::Forbidden("a guest watches: pinning and saving films are for the household".into()));
+        }
+        Ok(())
+    }
+
     pub fn require_user(&self) -> Result<&UserRef> {
         self.user.as_ref().ok_or_else(|| AppError::Unauthorized("sign in first".into()))
     }

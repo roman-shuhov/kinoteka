@@ -69,7 +69,10 @@ pub async fn summary(State(app): State<AppState>, Extension(who): Extension<Who>
         // Where it is, by its host only: the rest of the address, and the key, stay on the server.
         out["host"] = json!(link.as_ref().map(portal::host));
         out["adult"] = json!(adult);
-        // The libraries of films a film can be saved into, the first by default.
+    }
+    if !who.is_guest() {
+        // The libraries of films a film can be saved into, the first by default: for the household, an app included,
+        // not for a guest's phone.
         let libraries = blocking(|| -> Result<Vec<Value>> {
             Ok(portal::save::libraries(&*app.db.get()?)?.into_iter().map(|(id, name, _)| json!({ "id": id, "name": name })).collect())
         })?;
@@ -158,7 +161,7 @@ pub async fn item(State(app): State<AppState>, Extension(who): Extension<Who>, P
     let mut out = asking(&app, move |app| portal::card(app, id)).await?;
     // A card can say more than its list did, adult included.
     not_hidden(&app, id)?;
-    if who.is_admin() && out["kind"] == "film" {
+    if !who.is_guest() && out["kind"] == "film" {
         // Whether it was saved into a library of films, or is being.
         out["save"] = blocking(|| -> Result<Value> { Ok(portal::save::of_film(&*app.db.get()?, id)?.unwrap_or(Value::Null)) })?;
     }
@@ -176,20 +179,23 @@ pub struct SaveBody {
 }
 
 /// `POST /portal/save`: saves a film of the provider's library into a library of films, after those already
-/// waiting. Its details, trailer and extras follow once it is there.
-pub async fn save(State(app): State<AppState>, Json(body): Json<SaveBody>) -> Result<Json<Value>> {
+/// waiting. Its details, trailer and extras follow once it is there. Whoever may watch, but a guest's phone.
+pub async fn save(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<SaveBody>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
     not_hidden(&app, body.id)?;
     let out = blocking(|| portal::save::ask(&app, body.id, body.version.as_deref(), body.library))?;
     Ok(Json(out))
 }
 
 /// `GET /portal/saves`: what is being saved, what waits, and what was saved lately.
-pub async fn saves(State(app): State<AppState>) -> Result<Json<Value>> {
+pub async fn saves(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
     Ok(Json(blocking(|| portal::save::list(&*app.db.get()?))?))
 }
 
 /// `DELETE /portal/saves/{id}`: a save is called off, or forgotten once it is over.
-pub async fn save_drop(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+pub async fn save_drop(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
     blocking(|| portal::save::drop_save(&app, id))?;
     Ok(Json(json!({ "ok": true })))
 }
