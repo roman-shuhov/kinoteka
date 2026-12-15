@@ -1,0 +1,77 @@
+# The demo's real films: fetched from Wikimedia Commons, converted once into what every player plays as it is, and
+# kept on kinotk.com's media host (Cloudflare R2, https://media.kinotk.com) with media.json, which the site's build
+# reads (site/demo/make-media.py; the films are listed in site/demo/media.py). A film is made again only when its
+# file on Commons or the way films are converted changes. Needs the secrets KINOTK_R2_ACCESS_KEY_ID,
+# KINOTK_R2_SECRET_ACCESS_KEY and KINOTK_R2_ENDPOINT (an R2 token that may read and write the kinotk-media bucket);
+# without them it only says which file each film would come from.
+name: Demo films
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/demo/media.py", "site/demo/make-media.py", ".github/workflows/media.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: kinotk-media
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  films:
+    # Six runners, each with its share of the films by length (make-media.py --shard), so that all fit in one run.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --break-system-packages -q boto3
+
+      - name: Fetch, convert and keep this runner's films
+        env:
+          R2_KEY: ${{ secrets.KINOTK_R2_ACCESS_KEY_ID }}
+          R2_SECRET: ${{ secrets.KINOTK_R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.KINOTK_R2_ENDPOINT }}
+          BUCKET: kinotk-media
+          STOP_AFTER_MINUTES: "290"
+        run: python3 site/demo/make-media.py --shard ${{ matrix.shard }}/6
+
+  list:
+    # media.json, from what the runners kept, whatever became of any one of them.
+    needs: films
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: python3 -m pip install --break-system-packages -q boto3
+      - name: Write media.json
+        env:
+          R2_KEY: ${{ secrets.KINOTK_R2_ACCESS_KEY_ID }}
+          R2_SECRET: ${{ secrets.KINOTK_R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.KINOTK_R2_ENDPOINT }}
+          BUCKET: kinotk-media
+        run: |
+          if [ -z "$R2_KEY" ] || [ -z "$R2_SECRET" ] || [ -z "$R2_ENDPOINT" ]; then
+            echo "::notice::No R2 secrets: nothing to list."
+            exit 0
+          fi
+          python3 site/demo/make-media.py --list
+      - name: Can players reach them?
+        run: |
+          code=$(curl -s -o /tmp/media.json -w '%{http_code}' https://media.kinotk.com/media.json || true)
+          if [ "$code" = 200 ]; then
+            echo "::notice::https://media.kinotk.com/media.json answers: $(python3 -c 'import json; print(len(json.load(open("/tmp/media.json"))["films"]))') films listed."
+          else
+            echo "::warning::https://media.kinotk.com/media.json answers $code: connect media.kinotk.com to the kinotk-media bucket (R2, the bucket, Settings, Custom Domains)."
+          fi

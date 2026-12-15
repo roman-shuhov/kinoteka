@@ -239,7 +239,8 @@ def stand_in(build, card, key, seconds, out, size, media, kept):
     real = media.get(key) if key else None
     if real:
         reel(build, card, real["duration"], out, (real["width"], real["height"]), channels=min(2, max(1, real.get("channels") or 1)))
-        kept[out.relative_to(LIB).as_posix()] = key
+        # Under the name the host keeps it by: a new way of converting films is a new name.
+        kept[out.relative_to(LIB).as_posix()] = real.get("path") or key
     else:
         reel(build, card, seconds, out, size)
 
