@@ -4,7 +4,8 @@
 // best known after them, dimmed, in the order chosen: best known, rating, date or title. Films still to come are in it too.
 
 import { api } from './api.js';
-import { h, icon, posterCard, dialog } from './ui.js';
+import { h, icon, posterCard, dialog, toast, wantedBadge } from './ui.js';
+import { who } from './auth.js';
 import { t, tn, tServer, language } from './i18n.js';
 import { online } from './portal.js';
 
@@ -597,6 +598,7 @@ async function markOnline(films, root) {
 
 /** A film's card that opens it in the provider's library: as it was, with a mark that says so. */
 function onlineCard(card, there) {
+  card.querySelector('.pin-film')?.remove();
   const link = h('a', { class: 'card online', href: `#/online/item/${there}`, title: card.title }, ...card.childNodes);
   link.querySelector('.art').append(h('span', { class: 'online-mark' }, icon('play'), t('Online')));
   return link;
@@ -607,13 +609,45 @@ function filmCard(f) {
   const today = todayIso();
   const upcoming = f.date && f.date > today;
   const when = f.date ? dates({ day: 'numeric', month: 'short', year: 'numeric' }).format(parse(f.date)) : null;
+  // A film pinned already: greyed, saying that only its trailers and extras are here, as in the list of films.
+  const pinned = f.item && f.pinned;
   const art = h('div', { class: 'art' },
     f.poster ? h('img', { src: f.poster, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'blank' }, f.title),
-    !upcoming && f.rating ? h('span', { class: 'score', title: f.votes ? tn(f.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') }, icon('star'), f.rating.toFixed(1)) : null,
-    upcoming ? h('span', { class: 'badge' }, when ? t('Comes out {0}', when) : t('Still to come')) : null);
+    f.rating && (pinned || !upcoming) ? h('span', { class: 'score', title: f.votes ? tn(f.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') }, icon('star'), f.rating.toFixed(1)) : null,
+    pinned ? wantedBadge({ release_date: f.date })
+      : upcoming ? h('span', { class: 'badge' }, when ? t('Comes out {0}', when) : t('Still to come')) : null);
   const body = [art, h('div', { class: 'title' }, f.title), h('div', { class: 'sub' }, [when, f.original_title && f.original_title !== f.title ? f.original_title : null].filter(Boolean).join(' · '))];
-  if (f.item) return h('a', { class: 'card', href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
+  if (f.item) return h('a', { class: `card${pinned ? ' wanted' : ''}`, href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
   const there = onlineOf.get(f.tmdb);
   const ghost = h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb) }, ...body);
+  // A film to pin, unless the provider's library has it: that one opens Online, where it can be saved for real.
+  if (who.can_manage) ghost.prepend(pinButton(f));
   return there ? onlineCard(ghost, there) : ghost;
+}
+
+/**
+ * A film the library does not have, pinned at one press: its page opens, with TMDB's details, artwork and cast, and
+ * its trailers, extras and theme music on their way. In the list of films it stands greyed, saying so.
+ */
+function pinButton(f) {
+  const label = (text) => [icon('pushpin'), h('span', {}, text)];
+  const button = h('button', {
+    class: 'pin-film', type: 'button', title: t('Pin it: its details, trailers and extras join your films'),
+    'aria-label': t('Pin “{0}”: its details, trailers and extras join your films', f.title),
+    onclick: async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      button.disabled = true;
+      button.replaceChildren(...label(t('Pinning…')));
+      try {
+        const pinned = await api.post('/calendar/wanted', { tmdb: f.tmdb, title: f.title, date: f.date });
+        location.hash = `#/item/${pinned.item}`;
+      } catch (err) {
+        toast(err.message, 'error');
+        button.disabled = false;
+        button.replaceChildren(...label(t('Pin')));
+      }
+    },
+  }, ...label(t('Pin')));
+  return button;
 }

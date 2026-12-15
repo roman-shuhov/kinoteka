@@ -527,7 +527,7 @@ function watchedButton(item, ctx) {
   }, watched ? icon('check') : null, watched ? t('Watched') : t('Mark as watched'));
 }
 
-function hero(item, { kicker, body, wide, art }) {
+function hero(item, { kicker, body, wide, art, extra }) {
   const backdrop = item.images.backdrop;
   const posterUrl = wide ? item.images.thumb : item.images.poster;
   // A title logo replaces the text title, but only once it has really loaded.
@@ -536,7 +536,7 @@ function hero(item, { kicker, body, wide, art }) {
     class: 'logo', src: `${item.images.logo}?w=780`, alt: '', hidden: true,
     onload: (e) => { if (e.target.naturalWidth > 40) { e.target.hidden = false; title.classList.add('sr-only'); } },
   }) : null;
-  return h('div', { class: 'hero' },
+  return h('div', { class: `hero${extra ? ` ${extra}` : ''}` },
     backdrop ? h('div', { class: 'backdrop' }, img(backdrop, { widths: [780, 1280, 1920], sizes: '100vw', eager: true })) : null,
     h('div', { class: 'hero-body' },
       art || h('div', { class: `poster ${wide ? 'wide' : ''}` },
@@ -657,6 +657,35 @@ function collectionLinks(item) {
   ];
 }
 
+/**
+ * On the page of a film pinned from the release calendar: before anything else, that only its trailers and extras are
+ * here and when the film comes out; for the owner, a press to unpin it. While its trailers are still being fetched the
+ * page looks again now and then, for a few minutes.
+ */
+function wantedNote(item, ctx) {
+  if (!item.wanted) return null;
+  const day = fmt.isoDay(item.release_date);
+  const coming = item.release_date && item.release_date.slice(0, 10) > new Date().toISOString().slice(0, 10);
+  const waiting = !item.extras.length && !(item.music || []).length;
+  if (waiting) {
+    const tries = (wantedNote.tries[item.id] = (wantedNote.tries[item.id] || 0) + 1);
+    if (tries < 30) ctx.later(() => ctx.refresh(), 6000);
+  }
+  return h('div', { class: 'wanted-note', role: 'note' }, icon('clapper'),
+    h('div', {},
+      h('b', {}, t('Only its trailers and extras are here')),
+      h('p', {}, [day ? (coming ? t('The film itself comes out {0}, and is not in your library.', day) : t('The film itself came out {0}, and is not in your library.', day))
+        : t('The film itself is not in your library.'),
+      waiting ? t('Its trailers and extras are on their way: they show up here as they come.') : null].filter(Boolean).join(' '))),
+    who.can_manage ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+      await api.del(`/calendar/wanted/${item.id}`);
+      toast(t('“{0}” is unpinned', item.title));
+      if (history.length > 1) history.back();
+      else location.hash = '#/';
+    }) }, icon('pushpin'), t('Unpin')) : null);
+}
+wantedNote.tries = {};
+
 /** On the page of a hidden title: that it is hidden, and for the owner a press to show it again. */
 function hiddenNote(item, ctx) {
   if (!item.hidden) return null;
@@ -674,18 +703,23 @@ function titlePage(ctx, item) {
   const trailer = item.extras.find((f) => f.extra_type === 'trailer');
   const kicker = episode ? [h('a', { href: `#/item/${item.root_id}` }, item.root_title), `   ${fmt.episode(item)}`]
     : item.kind === 'video' && item.taken_at ? fmt.day(item.taken_at) : null;
+  // A film pinned from the calendar has nothing to play but its trailers: the first of them is what the page offers.
+  const wanted = item.wanted;
   const page = h('div', {},
     hiddenNote(item, ctx),
     hero(item, {
       wide: item.kind !== 'movie',
       kicker,
+      extra: wanted ? 'wanted' : null,
       body: [
+        wantedNote(item, ctx),
         item.tagline ? h('p', { class: 'tagline' }, item.tagline) : null,
-        facts([[t('Year'), item.kind === 'video' ? null : item.year], [t('Length'), fmt.duration(item.duration)], [t('Rated'), rated(item)],
-          [t('Score'), item.rating ? item.rating.toFixed(1) : null], [t('Edition'), item.edition], [t('Audio'), languageBoxes(item, 6)]]),
-        h('div', { class: 'btn-row' }, playButtons(item, ctx),
-          trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, t('Trailer')) : null,
-          fetchNowButton(item, ctx), watchedButton(item, ctx), moreButton(item, ctx), hideButton(item, ctx)),
+        facts([[t('Year'), item.kind === 'video' ? null : item.year], [wanted ? t('Out') : t('Length'), wanted ? fmt.isoDay(item.release_date) : fmt.duration(item.duration)],
+          [t('Rated'), rated(item)], [t('Score'), item.rating ? item.rating.toFixed(1) : null], [t('Edition'), item.edition], [t('Audio'), languageBoxes(item, 6)]]),
+        h('div', { class: 'btn-row' }, wanted ? null : playButtons(item, ctx),
+          trailer ? h('button', { class: `btn${wanted ? ' primary' : ''}`, type: 'button', onclick: () => play(item, { fileId: trailer.id }) },
+            wanted ? icon('play') : null, t('Trailer')) : null,
+          fetchNowButton(item, ctx), wanted ? null : watchedButton(item, ctx), moreButton(item, ctx), hideButton(item, ctx)),
         item.overview ? h('p', { class: 'overview' }, item.overview) : null,
         collectionLinks(item),
       ],

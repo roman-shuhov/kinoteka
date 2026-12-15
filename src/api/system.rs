@@ -84,7 +84,7 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
             // TMDB asks for its logo beside the credit; shown when a build includes web/tmdb.svg.
             "tmdb_logo": super::WebAssets::get("tmdb.svg").is_some(),
             "counts": {
-                "movies": count("SELECT COUNT(*) FROM items WHERE kind='movie'"),
+                "movies": count("SELECT COUNT(*) FROM items WHERE kind='movie' AND wanted=0"),
                 "shows": count("SELECT COUNT(*) FROM items WHERE kind='show'"),
                 "episodes": count("SELECT COUNT(*) FROM items WHERE kind='episode'"),
                 "photos": count("SELECT COUNT(*) FROM items WHERE kind='photo'"),

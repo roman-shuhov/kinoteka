@@ -437,6 +437,10 @@ pub async fn apply(State(app): State<AppState>, Path(id): Path<i64>, Json(b): Js
         let mut report = fetch_into(&app2, id, b.tmdb_id, b.language.as_deref(), true)?;
         // The media a fetch also gets, if any was chosen in Settings.
         report["media_queued"] = json!(crate::autofetch::media_after_fetch(&app2, id));
+        // A film pinned from the calendar that this one is: what was fetched for the pin comes to it.
+        if let Err(e) = crate::wanted::fold(&app2) {
+            tracing::warn!("pinned films could not be matched with the film fetched: {}", e.message());
+        }
         Ok::<Value, AppError>(report)
     })
     .await??;

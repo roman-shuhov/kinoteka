@@ -84,12 +84,13 @@ pub fn libraries(c: &Connection) -> Result<Vec<(i64, String, PathBuf)>> {
 }
 
 /// A title of a library of films that is plainly this film: the same name, in either alphabet it was given, and year.
+/// A film pinned from the release calendar is not one: it has no film, and saving the film is what it waits for.
 fn in_library(c: &Connection, title: &str, year: Option<i64>) -> Result<Option<i64>> {
     let Some(year) = year else { return Ok(None) };
     let name = crate::util::norm_title(title);
     let mut stmt = c.prepare(
         "SELECT i.id, i.title, i.original_title FROM items i JOIN libraries l ON l.id=i.library_id
-         WHERE l.kind='movies' AND i.kind='movie' AND i.year BETWEEN ?1 - 1 AND ?1 + 1",
+         WHERE l.kind='movies' AND i.kind='movie' AND i.wanted=0 AND i.year BETWEEN ?1 - 1 AND ?1 + 1",
     )?;
     let rows: Vec<(i64, String, Option<String>)> =
         stmt.query_map([year], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;

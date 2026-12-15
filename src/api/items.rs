@@ -239,9 +239,12 @@ pub async fn progress(State(app): State<AppState>, Path(id): Path<i64>, Json(p):
     let event = p.event.as_deref().unwrap_or("progress");
     let (now_played, payload) = blocking(|| -> Result<(Option<bool>, Value)> {
         let c = app.db.get()?;
-        let exists: Option<i64> = c.query_row("SELECT id FROM items WHERE id=?1", [id], |r| r.get(0)).optional()?;
-        if exists.is_none() {
-            return Err(AppError::not_found("item not found"));
+        let wanted: Option<bool> = c.query_row("SELECT wanted FROM items WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        match wanted {
+            None => return Err(AppError::not_found("item not found")),
+            // A pinned film has no film to be partway through: what plays is a trailer of it, and nothing is noted.
+            Some(true) => return Ok((None, Value::Null)),
+            Some(false) => {}
         }
         let saved = model::save_progress_at(&c, id, p.position.max(0.0), p.duration.max(0.0), event == "ended", p.at)?;
         let Some(played) = saved else {

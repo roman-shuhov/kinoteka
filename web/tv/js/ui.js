@@ -92,17 +92,28 @@
     var sub = series ? KT.count(series.count, ['film', 'films'], ['фильм', 'фильма', 'фильмов'])
       : (it.kind === 'show' && it.unplayed ? KT.count(it.unplayed, ['new episode', 'new episodes'], ['новая серия', 'новые серии', 'новых серий'])
         : (it.year || ''));
-    var el = h('div', { 'class': 'tile f', role: 'button', 'aria-label': title },
+    // A film pinned from the release calendar: greyed, saying that only its trailers and extras are here.
+    var pinned = !series && it.wanted;
+    var el = h('div', { 'class': 'tile f' + (pinned ? ' wanted' : ''), role: 'button', 'aria-label': title },
       h('div', { 'class': 'art' },
         art(it.images && (it.images.poster || it.images.thumb), 320, title),
         series ? h('div', { 'class': 'stack' }, String(series.count)) : null,
         it.state && it.state.played ? h('div', { 'class': 'seen' }) : null,
+        !series && it.locked ? h('div', { 'class': 'lock', title: t('Asks for the PIN') }) : null,
+        pinned ? KT.wantedBadge(it) : null,
         progress(it.state)),
       h('div', { 'class': 'name' }, title),
       h('div', { 'class': 'sub' }, String(sub)));
     el._act = function () { act(it, el); };
     el._item = it;
     return el;
+  };
+
+  /** On a pinned film's poster: "Trailers only", and the day it comes out or came out. */
+  KT.wantedBadge = function (it) {
+    var day = KT.day(it.release_date), coming = KT.ahead(it.release_date);
+    return h('div', { 'class': 'wanted-badge' + (coming ? ' coming' : '') }, h('b', {}, t('Trailers only')),
+      day ? h('span', {}, coming ? t('Comes out {0}', day) : t('Out {0}', day)) : null);
   };
 
   /** A wide tile: an episode, an extra, something to go on with. */

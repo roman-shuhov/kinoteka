@@ -302,7 +302,7 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
         }
         let mut rows = Vec::new();
         let movies_tail = format!(
-            "WHERE i.library_id=? AND i.kind='movie' AND {} AND {} AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",
+            "WHERE i.library_id=? AND i.kind='movie' AND i.wanted=0 AND {} AND {} AND {} ORDER BY {} DESC, i.id DESC LIMIT 24",
             crate::model::SHOWN,
             crate::model::not_a_copy_in_library("i"),
             crate::model::one_per_series(),

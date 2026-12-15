@@ -681,7 +681,9 @@ pub fn apply(conn: &mut Connection, lib: &LibraryRow, roots_ok: &[String], found
     }
     // Items that were not seen again.
     let stale: Vec<ItemRef> = {
-        let mut stmt = tx.prepare("SELECT id, kind, title, year, path FROM items WHERE library_id=?1 AND scan_gen<?2")?;
+        // A film pinned from the release calendar has no files a scan could see: it stays until it is unpinned, or
+        // until the film itself comes (`wanted::fold`).
+        let mut stmt = tx.prepare("SELECT id, kind, title, year, path FROM items WHERE library_id=?1 AND scan_gen<?2 AND wanted=0")?;
         let rows = stmt.query_map(params![lib.id, gen], |r| {
             Ok(ItemRef { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, year: r.get(3)?, path: r.get(4)? })
         })?;

@@ -295,7 +295,9 @@ pub fn add_found(db: &Db, scanned: i64) -> Result<Vec<Added>> {
             let (id, kind, paths) = row?;
             libraries.push(Library { id, kind, paths: serde_json::from_str(&paths).unwrap_or_default() });
         }
-        let mut stmt = c.prepare("SELECT f.path FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1 AND i.kind='movie'")?;
+        // A pinned film's files are its trailers, in the data folder: no part of the library's folders.
+        let mut stmt =
+            c.prepare("SELECT f.path FROM files f JOIN items i ON i.id=f.item_id WHERE i.library_id=?1 AND i.kind='movie' AND i.wanted=0")?;
         let files: Vec<String> = stmt.query_map([scanned], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         (libraries, files)
     };

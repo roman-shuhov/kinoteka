@@ -7,7 +7,7 @@ use crate::error::{AppError, Result};
 use crate::model;
 use crate::tmdb::Tmdb;
 use crate::util::now;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::{params, Connection};
@@ -167,7 +167,7 @@ fn ranges(text: &str) -> Result<Vec<(String, String)>> {
 /// director's (`?4`) and those whose title has the words (`?5`, as `LIKE` takes them).
 fn own_condition() -> String {
     format!(
-        "i.kind='movie' AND i.hidden=0 AND {} AND (i.release_date BETWEEN ?1 AND ?2
+        "i.kind='movie' AND i.hidden=0 AND i.wanted=0 AND {} AND (i.release_date BETWEEN ?1 AND ?2
            OR (i.release_date IS NULL AND i.year IS NOT NULL AND printf('%04d-01-01', i.year) >= ?1 AND printf('%04d-12-31', i.year) <= ?2))
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM credits cr JOIN people pe ON pe.id=cr.person_id
                                    WHERE cr.item_id=i.id AND cr.role='actor' AND pe.tmdb_id=?3))
@@ -346,6 +346,35 @@ pub struct FilmsQuery {
 
 /// The films of a stretch: the library's own (`own`, in the order they came out) and TMDB's best known
 /// (`films`, each with the library's title where the library has it), with how many TMDB knows in all.
+#[derive(Deserialize)]
+pub struct PinFilm {
+    tmdb: i64,
+    /// As the calendar names it, and the day it came out there: for a title TMDB does not answer for at once.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+/// `POST /calendar/wanted`: pins a film of the calendar the library does not have, so that it opens like one of the
+/// library's: TMDB's details, artwork and cast, and its trailers, extras and theme music fetched at once (see
+/// `wanted`). Answers its title's `item`; a film the library has already is answered with that one (`created: false`).
+pub async fn pin_film(State(app): State<AppState>, Json(b): Json<PinFilm>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let out = tokio::task::spawn_blocking(move || crate::wanted::pin(&app2, b.tmdb, b.title.as_deref().unwrap_or(""), b.date.as_deref()))
+        .await??;
+    // The collections that keep to a search, and the series TMDB puts it in, see it.
+    app.smart.touch();
+    Ok(Json(out))
+}
+
+/// `DELETE /calendar/wanted/{item}`: unpins it, with what was fetched for it.
+pub async fn unpin_film(State(app): State<AppState>, Path(item): Path<i64>) -> Result<Json<Value>> {
+    blocking(|| crate::wanted::unpin(&app, item))?;
+    app.smart.touch();
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> Result<Json<Value>> {
     let (from, to) = match (day(&q.from), day(&q.to)) {
         (Some(from), Some(to)) if from <= to => (from, to),
@@ -403,15 +432,19 @@ pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> 
         Ok((list, total)) => (list, total, None),
         Err(e) => (Vec::new(), None, Some(e.message())),
     };
-    // Which of TMDB's films the library has: those open their page.
+    // Which of TMDB's films the library has, or has pinned: those open their page. A pinned film is not the library's
+    // own: it stays among TMDB's, marked as pinned.
     let ids: Vec<i64> = list.iter().filter_map(|f| f["id"].as_i64()).collect();
-    let mine: HashMap<i64, i64> = blocking(|| -> Result<HashMap<i64, i64>> {
+    let mine: HashMap<i64, (i64, bool)> = blocking(|| -> Result<HashMap<i64, (i64, bool)>> {
         let c = app.db.get()?;
         let mut stmt = c.prepare(&format!(
-            "SELECT i.tmdb_id, i.id FROM items i WHERE i.kind='movie' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))",
+            "SELECT i.tmdb_id, i.id, i.wanted FROM items i
+             WHERE i.kind='movie' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))
+             ORDER BY i.wanted DESC",
             model::not_a_copy("i")
         ))?;
-        let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        // A film the library has for real wins over its pin: later rows replace earlier ones.
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })?;
     let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
@@ -429,7 +462,8 @@ pub async fn films(State(app): State<AppState>, Query(q): Query<FilmsQuery>) -> 
                 "votes": f["vote_count"].as_i64().unwrap_or(0),
                 "poster": f["poster_path"].as_str().filter(|p| crate::tmdb::valid_image_path(p))
                     .map(|p| format!("/api/v1/calendar/picture?path={}", crate::util::url_encode(p))),
-                "item": mine.get(&id),
+                "item": mine.get(&id).map(|(item, _)| item),
+                "pinned": mine.get(&id).is_some_and(|(_, pinned)| *pinned),
             }))
         })
         .collect();

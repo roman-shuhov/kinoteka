@@ -13,6 +13,16 @@
     return parts.join('  ·  ');
   }
 
+  /** On a pinned film's page, before anything else: that only its trailers and extras are here, and when the film
+   *  itself comes out. */
+  function wantedNote(d) {
+    if (!d.wanted) return null;
+    var day = KT.day(d.release_date);
+    return h('div', { 'class': 'wanted-note' }, h('b', {}, t('Only its trailers and extras are here')),
+      h('span', {}, day ? (KT.ahead(d.release_date) ? t('The film itself comes out {0}, and is not in your library.', day)
+        : t('The film itself came out {0}, and is not in your library.', day)) : t('The film itself is not in your library.')));
+  }
+
   function backdrop(p, src) {
     if (!src) return;
     var img = h('img', { src: KT.url(src, 1280), alt: '' });
@@ -39,7 +49,7 @@
   KT.detailPage = function (id, options) {
     options = options || {};
     var p = KT.page('detail');
-    var d = null, episodes = [], seasons = [], season = null, version = null;
+    var d = null, episodes = [], seasons = [], season = null, version = null, looks = 0;
     var actions = h('div', { 'class': 'actions fg' });
     var below = h('div', { 'class': 'below' });
     var drawn = false;
@@ -88,7 +98,22 @@
         actions.appendChild(b);
         return b;
       }
-      if (playable()) {
+      if (d.wanted) {
+        // A pinned film has nothing to play but its trailers and extras: its first trailer is what the page offers.
+        var trailer = KT.find(d.extras || [], function (f) { return f.extra_type === 'trailer'; }) || (d.extras || [])[0];
+        if (trailer) {
+          add('main', t('Trailer'), function () {
+            KT.play(d.id, { file: trailer.id, extra: true, title: (trailer.label || trailer.extra_label || t('Trailer')) + ' · ' + d.title });
+          }, 'primary first');
+        } else {
+          actions.appendChild(h('p', { 'class': 'note' }, t('Its trailers and extras are on their way.')));
+          // They come in a minute or two: the page looks again now and then, while it is open.
+          if (looks < 20) {
+            looks += 1;
+            setTimeout(function () { if (p.el.parentNode && d && d.wanted) load(false); }, 6000);
+          }
+        }
+      } else if (playable()) {
         var st = d.state;
         // The version chosen, or the one this television takes best.
         var auto = KT.autoVersion(mains());
@@ -120,9 +145,11 @@
         }
       }
       var watched = d.kind === 'show' ? d.unplayed === 0 && d.children > 0 : !!(d.state && d.state.played);
-      add('seen', watched ? t('Watched ✓') : t('Mark as watched'), function () {
-        KT.api(watched ? 'DELETE' : 'POST', 'items/' + d.id + '/played').then(function () { load(false); }, function (err) { KT.say(err.message); });
-      });
+      if (!d.wanted) {
+        add('seen', watched ? t('Watched ✓') : t('Mark as watched'), function () {
+          KT.api(watched ? 'DELETE' : 'POST', 'items/' + d.id + '/played').then(function () { load(false); }, function (err) { KT.say(err.message); });
+        });
+      }
       if (d.kind === 'episode' && d.root_id) {
         add('show', d.root_title || t('The show'), function () { KT.nav.open(KT.detailPage(d.root_id, { season: d.parent_id })); });
       }
@@ -212,12 +239,13 @@
         backdrop(p, d.images && d.images.backdrop);
         var poster = d.images && (d.kind === 'episode' ? (d.images.thumb || d.images.poster) : (d.images.poster || d.images.thumb));
         KT.put(p.inner,
-          h('div', { 'class': 'head' + (d.kind === 'episode' ? ' still' : '') },
+          h('div', { 'class': 'head' + (d.kind === 'episode' ? ' still' : '') + (d.wanted ? ' wanted' : '') },
             poster ? h('div', { 'class': 'poster' }, h('img', { src: KT.url(poster, 480), alt: '' })) : null,
             h('div', { 'class': 'info' },
               h('h1', {}, title),
               under ? h('p', { 'class': 'tagline' }, under) : null,
               h('p', { 'class': 'meta' }, metaLine(d)),
+              wantedNote(d),
               d.overview ? h('p', { 'class': 'story' }, d.overview) : null,
               actions)),
           below);

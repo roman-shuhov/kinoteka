@@ -50,6 +50,7 @@ const SVG = {
   at: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 8.4v4.8a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.5 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
+  pushpin: '<svg viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5l-.6 6.3L6.5 13h11l-2.9-3.2-.6-6.3M12 13v7.5"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5"/></svg>',
   rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.7" style="fill:currentColor;stroke:none"/></svg>',
   stop: '<svg viewBox="0 0 24 24" class="solid"><rect x="6" y="6" width="12" height="12" rx="2.2"/></svg>',
@@ -129,6 +130,11 @@ export const fmt = {
     if (s < 3600) return t`${Math.round(s / 60)} min ago`;
     if (s < 86400) return t`${Math.round(s / 3600)} h ago`;
     return fmt.date(ts);
+  },
+  /** A day as TMDB and the server write it, "2027-03-12", the way it is said here: "12 Mar 2027". */
+  isoDay(day) {
+    const d = day && new Date(`${day.slice(0, 10)}T00:00:00Z`);
+    return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(locale(), { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' }) : '';
   },
   /** Kilobits a second: 6200 -> "6.2 Mbps", 850 -> "850 kbps". */
   rate(kbps) {
@@ -225,20 +231,32 @@ export function languageBoxes(it, max = 3) {
 export function posterCard(it, opts = {}) {
   const series = opts.series && it.series ? it.series : null;
   const title = series ? series.name : it.title;
+  // A film pinned from the calendar: only its trailers and extras are here, which its card says at a glance.
+  const wanted = it.wanted && !series;
+  const score = opts.score || (wanted ? it.rating : null);
   const art = h('div', { class: 'art' },
     it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
-    series ? null : progressBar(it), series ? null : playedMark(it), opts.score ? scoreBadge(opts.score) : null, series ? null : lockMark(it));
+    series || wanted ? null : progressBar(it), series || wanted ? null : playedMark(it), score ? scoreBadge(score) : null, series ? null : lockMark(it),
+    wanted ? wantedBadge(it) : null);
   const sub = opts.sub !== undefined ? opts.sub
     : series ? tn(series.count, '{0} film', '{0} films')
       : it.kind === 'season' ? tn(it.children, '{0} episode', '{0} episodes') : it.year || '';
   const boxes = series || opts.sub !== undefined ? null : languageBoxes(it);
-  const card = h('a', { class: `card${series ? ' series' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
+  const card = h('a', { class: `card${series ? ' series' : ''}${wanted ? ' wanted' : ''}`, href: series ? `#/collection/${series.id}` : opts.href || `#/item/${it.id}`, title }, art,
     h('div', { class: 'title' }, title), sub || boxes ? h('div', { class: 'sub' }, sub ? h('span', {}, sub) : null, boxes) : null);
   if (!opts.onFetch || series || it.fetched || !['movie', 'show'].includes(it.kind)) return card;
   // The button sits on the card, not in it: a link cannot hold a button. A remote's arrows pass it by.
   return h('div', { class: 'card-wrap' }, card,
     h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
+}
+
+/** What a pinned film's poster says: only trailers and extras are here, and the day the film comes out (or came out). */
+export function wantedBadge(it) {
+  const day = fmt.isoDay(it.release_date);
+  const coming = it.release_date && it.release_date.slice(0, 10) > new Date().toISOString().slice(0, 10);
+  return h('span', { class: `wanted-badge${coming ? ' coming' : ''}` },
+    h('b', {}, t('Trailers only')), day ? h('span', {}, coming ? t('Comes out {0}', day) : t('Out {0}', day)) : null);
 }
 
 /** A title that asks for the adult PIN before it plays: a lock in a corner of its picture. */

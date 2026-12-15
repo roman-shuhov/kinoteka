@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -308,6 +308,12 @@ CREATE TABLE portal_matches(
   ref INTEGER REFERENCES portal_refs(id) ON DELETE CASCADE,  -- the provider's film it is; NULL: the provider has none
   checked_at INTEGER NOT NULL
 );
+"#;
+
+/// Version 18: a film pinned from the release calendar before the library has it: its details, trailers and extras,
+/// and no film (see `wanted`).
+const SCHEMA_V18: &str = r#"
+ALTER TABLE items ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0;   -- 1: pinned, no film yet: only its details, trailers and extras
 "#;
 
 /// Version 16: a title can be marked to ask for the adult PIN, whatever its rating (see `pin`).
@@ -638,6 +644,9 @@ impl Db {
                 }
                 if version < 17 {
                     tx.execute_batch(SCHEMA_V17)?;
+                }
+                if version < 18 {
+                    tx.execute_batch(SCHEMA_V18)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

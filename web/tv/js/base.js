@@ -164,6 +164,22 @@
 
   // ── Time, as a player and a page say it ─────────────────────────────────
   function two(n) { return n < 10 ? '0' + n : String(n); }
+  var MONTHS = {
+    en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+    ru: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
+  };
+  /** A day from "2099-06-01", as people write it: "June 1, 2099", "1 июня 2099". Without Intl, which old sets lack. */
+  KT.day = function (iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+    if (!m) return '';
+    var month = MONTHS[KT.lang][parseInt(m[2], 10) - 1], day = parseInt(m[3], 10);
+    return KT.lang === 'ru' ? day + ' ' + month + ' ' + m[1] : month + ' ' + day + ', ' + m[1];
+  };
+  /** Whether a day ("2099-06-01") is still to come. */
+  KT.ahead = function (iso) {
+    var now = new Date();
+    return !!iso && iso.slice(0, 10) > now.getFullYear() + '-' + two(now.getMonth() + 1) + '-' + two(now.getDate());
+  };
   KT.clock = function (seconds) {
     seconds = Math.max(0, Math.floor(seconds || 0));
     var h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = seconds % 60;

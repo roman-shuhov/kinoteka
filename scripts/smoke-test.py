@@ -159,6 +159,10 @@ MORE_VIDEOS = {
     346364: [("itTrailerAA", "Trailer", "Trailer")],
 }
 THEMES = {603: "themeAAAAAA", 70160: "hg1ThemeAAA"}
+# A film TMDB knows that no library has, still to come: what the release calendar's pin asks for.
+PINNED = {"id": 1300001, "en": "The Pinned One", "ru": "Закреплённый", "date": "2099-06-01", "rating": 7.9}
+MORE_VIDEOS[PINNED["id"]] = [("pinTrailerA", "Trailer", "Teaser Trailer"), ("pinFeatureA", "Featurette", "Making of")]
+THEMES[PINNED["id"]] = "pinThemeAAA"
 # The set of The Hunger Games has a theme of its own; TMDB lists two more films of it that the library lacks:
 # one that came out, and one still to come.
 HUNGER_SET = zlib.crc32(b"The Hunger Games Collection")
@@ -274,6 +278,9 @@ def tmdb_answer(path, query):
         lo, hi = one("primary_release_date.gte"), one("primary_release_date.lte")
         films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
                  for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
+        if lo <= PINNED["date"] <= hi:
+            films.append({"id": PINNED["id"], "title": PINNED[lang], "original_title": PINNED["en"], "release_date": PINNED["date"], "overview": "",
+                          "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg"})
         return {"page": 1, "total_pages": 1, "total_results": len(films) * 100 + 7, "results": films}
     if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
         return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
@@ -291,6 +298,13 @@ def tmdb_answer(path, query):
         fits = lambda name: plain(name) == text or plain(name).startswith(text + " ")
         return {"results": [brief(kind, ident, t, lang) for (kind, ident), t in CATALOG.items()
                             if kind == parts[1] and text and any(fits(n) for n in t["names"]) and (not year or year == t["date"][:4])]}
+    if parts[0] == "movie" and len(parts) == 2 and parts[1] == str(PINNED["id"]):
+        return {"id": PINNED["id"], "title": PINNED[lang], "original_title": PINNED["en"], "release_date": PINNED["date"],
+                "overview": "Он ещё не вышел." if lang == "ru" else "It is not out yet.", "tagline": None,
+                "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg", "backdrop_path": "/pinned-backdrop.jpg",
+                "genres": [{"id": 18, "name": "драма" if lang == "ru" else "Drama"}], "imdb_id": None, "external_ids": {},
+                "production_companies": [], "credits": {"cast": [], "crew": []}, "images": {"backdrops": [], "logos": []},
+                "release_dates": {"results": []}, "belongs_to_collection": None}
     if len(parts) < 2 or not parts[1].isdigit() or (parts[0], int(parts[1])) not in CATALOG:
         return None
     kind, ident = parts[0], int(parts[1])
@@ -2504,6 +2518,73 @@ def main():
               firsts[:1] == [(1, True)] and [t for t, _ in firsts].count(1) == 1
               and [(p.get("tmdb"), p.get("films", 0) > 0) for p in directors.get("people", [])][:1] == [(2, True)]
               and short.get("people") == [], str(actors)[:300] + str(directors)[:200])
+
+        print("A film pinned from the release calendar (second server)")
+        movie_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies")
+        check("pinning is for an admin", call("POST", "/calendar/wanted", {"tmdb": PINNED["id"]}).get("http_error") in (401, 403))
+        pinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
+        pin_id = pinned.get("item")
+        pin_page = call("GET", f"/items/{pin_id}", headers=home)
+        check("a film the library lacks is pinned from the calendar: a title in the first library of films, with TMDB's details and artwork, and no film",
+              pinned.get("created") is True and pin_page.get("wanted") is True and pin_page.get("library_id") == movie_libs[0]
+              and pin_page.get("title") == PINNED["en"] and pin_page.get("release_date") == PINNED["date"] and pin_page.get("rating") == PINNED["rating"]
+              and pin_page.get("overview") == "It is not out yet." and pin_page["images"]["poster"] and pin_page.get("files") == [], str(pin_page)[:400])
+        pin_jobs = pulls_done(pin_id)
+        check("its trailers, extras and theme are fetched at once, whatever Settings say a fetch also gets",
+              media_of(pin_id) == (["youtube:pinFeatureA", "youtube:pinTrailerA"], ["youtube:pinThemeAAA"]), str(pin_jobs)[:300])
+        again = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"]}, headers=home)
+        in_list = [i for i in call("GET", f"/items?kind=movie&library={movie_libs[0]}&limit=200", headers=home)["items"] if i["id"] == pin_id]
+        check("pinned again, it is the same title; it stands among the films, said to be pinned, with the day it comes out",
+              again == {"item": pin_id, "created": False} and in_list and in_list[0].get("wanted") is True
+              and in_list[0].get("release_date") == PINNED["date"], str(again) + str(in_list)[:300])
+        june = call("GET", "/calendar/films?from=2099-06-01&to=2099-06-30", headers=home)
+        june_counts = call("GET", "/calendar/counts?ranges=2099-06-01..2099-06-30", headers=home)
+        on_calendar = [f for f in june.get("films", []) if f.get("tmdb") == PINNED["id"]]
+        check("on the calendar it stays among TMDB's films, pinned, opening its page; it is not counted as the library's own",
+              on_calendar and on_calendar[0].get("item") == pin_id and on_calendar[0].get("pinned") is True
+              and pin_id not in [i["id"] for i in june.get("own", [])] and (june_counts.get("counts") or [{}])[0].get("own") == 0
+              and not [f for f in june.get("films", []) if f.get("tmdb") != PINNED["id"] and f.get("pinned")],
+              str(june)[:400] + str(june_counts))
+        picks = {i["id"] for _ in range(25) for i in call("GET", f"/items?kind=movie&library={movie_libs[0]}&sort=random&limit=1", headers=home)["items"]}
+        rows = [it["id"] for row in call("GET", "/home", headers=home).get("rows", []) for it in row.get("items", [])]
+        check("it is never picked at random, nor among the films recently added", picks and pin_id not in picks and pin_id not in rows, str(picks))
+        teaser = [f for f in call("GET", f"/items/{pin_id}", headers=home)["extras"] if f.get("origin") == "youtube:pinTrailerA"]
+        played = call("POST", f"/files/{teaser[0]['id']}/playback", {"caps": WEB}, headers=home) if teaser else {}
+        call("POST", f"/libraries/{movie_libs[0]}/scan", {}, headers=home)
+        time.sleep(0.5)
+        scans_done()
+        told = call("POST", f"/items/{pin_id}/progress", {"position": 2.0, "duration": 2.0, "event": "ended"}, headers=home)
+        after = call("GET", f"/items/{pin_id}", headers=home)
+        check("its trailer plays, a scan leaves it be, and what a player tells of it counts for nothing",
+              played.get("url") and after.get("wanted") is True and told.get("played") is False and not (after.get("state") or {}).get("played"),
+              str(played)[:200] + str(told) + str(after.get("state")))
+        # The film itself comes, into another library, not fetched yet: found by its name and year.
+        place("pinned/The Pinned One (2099)/The Pinned One (2099).mkv")
+        came = call("POST", "/libraries", {"name": "Пришедшие", "kind": "movies", "paths": [os.path.join(cyr, "pinned")]}, headers=home)
+        came_id = came.get("id") or came.get("library", {}).get("id")
+        scans_done()
+        for _ in range(100):
+            if call("GET", f"/items/{pin_id}", headers=home).get("http_error") == 404:
+                break
+            time.sleep(0.2)
+        arrived = call("GET", f"/items?kind=movie&library={came_id}", headers=home).get("items", [])
+        film = call("GET", f"/items/{arrived[0]['id']}", headers=home) if arrived else {}
+        moved = [f for f in film.get("extras", []) if f.get("origin") == "youtube:pinTrailerA"]
+        st_moved = call("GET", f"/files/{moved[0]['id']}/stream", headers={**home, "Range": "bytes=0-99"}, raw=True)[0] if moved else 0
+        check("when the film itself comes, the pin goes into it: its trailers, extras and theme move over, and it is fetched as the pin was",
+              call("GET", f"/items/{pin_id}", headers=home).get("http_error") == 404 and film.get("tmdb_id") == PINNED["id"] and not film.get("wanted")
+              and media_of(film.get("id", 0)) == (["youtube:pinFeatureA", "youtube:pinTrailerA"], ["youtube:pinThemeAAA"]) and st_moved in (200, 206)
+              and not os.path.exists(os.path.join(data2, "metadata", "items", str(pin_id))), str(film)[:400])
+        call("DELETE", f"/libraries/{came_id}", headers=home)
+        repinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
+        pulls_done(repinned.get("item", 0))
+        unpinned = call("DELETE", f"/calendar/wanted/{repinned.get('item')}", headers=home)
+        real_film = next(i["id"] for i in call("GET", f"/items?kind=movie&library={movie_libs[0]}&limit=50", headers=home)["items"] if not i.get("wanted"))
+        check("unpinned, it goes, with what was fetched for it", repinned.get("created") is True and unpinned.get("ok") is True
+              and call("GET", f"/items/{repinned.get('item')}", headers=home).get("http_error") == 404
+              and not os.path.exists(os.path.join(data2, "metadata", "items", str(repinned.get("item"))))
+              and call("DELETE", f"/calendar/wanted/{real_film}", headers=home).get("http_error") == 404
+              and call("GET", f"/items/{real_film}", headers=home).get("id") == real_film, str(unpinned))
 
         print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})

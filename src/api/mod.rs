@@ -643,6 +643,8 @@ pub fn router(state: AppState) -> Router {
         .route("/calendar/picture", get(calendar::picture))
         .route("/calendar/people", get(calendar::people))
         .route("/calendar/key", get(calendar::key))
+        .route("/calendar/wanted", post(calendar::pin_film))
+        .route("/calendar/wanted/{item}", delete(calendar::unpin_film))
         .route("/collections/candidates", get(items::collection_candidates))
         .route("/collections/candidates/picture", get(items::candidate_picture))
         .route("/collections/{id}", get(items::collection).put(items::update_collection).delete(items::delete_collection))

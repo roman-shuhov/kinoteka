@@ -240,3 +240,22 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
 .pin-pad { width: 23.4rem; margin: 0 auto; font-size: 0; }
 .pin-pad .btn { display: inline-block; width: 6.6rem; margin: .4rem; font-size: 1.5rem; text-align: center; }
 .sheet .pin-said { min-height: 1.8rem; margin-top: .8rem; color: #ef7a66; }
+
+/* A film pinned from the release calendar: greyed, with what it is at the foot of its poster. */
+.tile.wanted .art img { -webkit-filter: grayscale(1) brightness(.62); filter: grayscale(1) brightness(.62); }
+.tile.wanted .name { color: #b7c2bb; }
+.head.wanted .poster img { -webkit-filter: grayscale(1) brightness(.7); filter: grayscale(1) brightness(.7); }
+.wanted-badge { position: absolute; left: .45rem; right: .45rem; bottom: .5rem; padding: .3rem .35rem; border-radius: .35rem; text-align: center;
+  background: rgba(11, 22, 18, .9); border: 1px solid rgba(217, 183, 108, .45); font-size: .85rem; line-height: 1.25; }
+.wanted-badge b { display: block; font-weight: 600; color: #f1e9d6; }
+.wanted-badge span { display: block; color: #b7c2bb; }
+.wanted-badge.coming span { color: #d9b76c; }
+.wanted-note { margin: .2rem 0 1rem; padding: .7rem 1rem; border-radius: .5rem; background: rgba(217, 183, 108, .12); border: 1px solid rgba(217, 183, 108, .5); max-width: 44rem; }
+.wanted-note b { display: block; font-size: 1.25rem; font-weight: 600; color: #f1e9d6; }
+.wanted-note span { display: block; margin-top: .2rem; color: #d6cdb8; }
+/* A title that asks for the adult PIN: a lock drawn in a corner of its poster. */
+.lock { position: absolute; left: .5rem; bottom: .6rem; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: rgba(11, 22, 18, .85); }
+.lock:before { content: ""; position: absolute; left: .58rem; top: .32rem; width: .44rem; height: .42rem; border: .14rem solid #d9b76c; border-bottom: 0;
+  border-radius: .3rem .3rem 0 0; }
+.lock:after { content: ""; position: absolute; left: .48rem; top: .8rem; width: .84rem; height: .62rem; border-radius: .12rem; background: #d9b76c; }
+.tile.wanted .lock { bottom: 3.7rem; }

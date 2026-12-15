@@ -96,6 +96,16 @@
     'Actors': 'Актёры',
     'Yours': 'Ваши',
     'Director': 'Режиссёр',
-    'Writer': 'Сценарист'
+    'Writer': 'Сценарист',
+    'Asks for the PIN': 'Нужен PIN',
+    'Trailers only': 'Только трейлеры',
+    'Comes out {0}': 'Выйдет {0}',
+    'Out {0}': 'Вышел {0}',
+    'Trailer': 'Трейлер',
+    'Only its trailers and extras are here': 'Здесь только трейлеры и дополнения',
+    'The film itself comes out {0}, and is not in your library.': 'Сам фильм выходит {0}, и его нет в вашей библиотеке.',
+    'The film itself came out {0}, and is not in your library.': 'Сам фильм вышел {0}, но его нет в вашей библиотеке.',
+    'The film itself is not in your library.': 'Самого фильма нет в вашей библиотеке.',
+    'Its trailers and extras are on their way.': 'Трейлеры и дополнения загружаются.'
   };
 })();
