@@ -694,6 +694,7 @@ pub fn router(state: AppState) -> Router {
         .route("/live/recordings", get(live::recordings).post(live::record))
         .route("/live/recordings/{id}", delete(live::recording_remove))
         .route("/live/recordings/{id}/stop", post(live::recording_stop))
+        .route("/live/recordings/{id}/move", post(live::recording_move))
         .route("/portal", get(portal::summary))
         .route("/portal/source", put(portal::source_set).delete(portal::source_remove))
         .route("/portal/check", post(portal::check))
@@ -800,6 +801,7 @@ mod tests {
             (Method::POST, "/live/recordings"),
             (Method::DELETE, "/live/recordings/{id}"),
             (Method::POST, "/live/recordings/{id}/stop"),
+            (Method::POST, "/live/recordings/{id}/move"),
             (Method::POST, "/live/channels"),
             (Method::PUT, "/live/play/{id}"),
         ] {

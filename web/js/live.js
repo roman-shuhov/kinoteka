@@ -130,12 +130,16 @@ const clockOf = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(
 export async function liveView(ctx) {
   await loadLive();
   ctx.tab('live');
+  // What was recorded, and what is to be, comes first: here rather than in a tab of its own.
+  const recorded = await recordingsRow(ctx);
   if (!live.channels) {
-    return h('div', { class: 'empty' }, h('h1', {}, t('No television here yet')),
+    const none = h('div', { class: 'empty' }, h('h1', {}, t('No television here yet')),
       h('p', {}, live.can_manage
         ? t('Add the playlist link of your television subscription in Settings, and its channels appear here with their guide.')
         : t('Whoever looks after this server has not added a playlist of channels.')),
       live.can_manage ? h('a', { class: 'btn primary', href: '#/settings' }, t('Open Settings')) : null);
+    // The channels went, and what was recorded from them stayed.
+    return recorded ? h('div', { class: 'page live' }, h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'))), recorded, none) : none;
   }
   const q = ctx.query;
   // `at`: a moment other than now, to see what every channel shows then.
@@ -150,6 +154,7 @@ export async function liveView(ctx) {
   page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), h('div', { class: 'live-tools' }, find, whenBtn)));
   const why = unwatchable();
   if (why) page.append(h('p', { class: 'note' }, why));
+  if (recorded) page.append(recorded);
 
   // Another moment: a day and a time, and what every channel shows then.
   const whenPanel = h('div', { class: 'when-panel', hidden: !state.at, role: 'group', 'aria-label': t('What is on at another time') });
@@ -335,8 +340,8 @@ function recordControl(ch, p, onChange) {
   const paint = () => {
     const r = p.recording;
     const over = p.stop <= serverNow();
-    if (r && r.state === 'recorded') {
-      box.replaceChildren(h('a', { class: 'btn small quiet', href: live.recordings_library ? `#/library/${live.recordings_library}` : '#/live' }, icon('check'), t('Recorded')));
+    if (r && ['recorded', 'moving', 'moved'].includes(r.state)) {
+      box.replaceChildren(h('a', { class: 'btn small quiet', href: '#/live' }, icon('check'), t('Recorded')));
     } else if (r && (r.state === 'recording' || r.state === 'saving')) {
       box.replaceChildren(live.can_manage && r.state === 'recording'
         ? h('button', { class: 'btn small recording', type: 'button', title: t('Stop recording and keep what there is'), onclick: (e) => run(e.currentTarget, async () => {
@@ -518,71 +523,137 @@ function dueCard(r, ctx) {
     acts.length ? h('div', { class: 'rec-acts' }, acts) : null);
 }
 
-export async function recordedView(ctx, libraryId) {
-  await loadLive();
-  ctx.tab(`library/${libraryId}`);
-  const lib = ctx.libraries.find((l) => String(l.id) === String(libraryId));
-  const [told, items] = await Promise.all([api.get('/live/recordings'),
-    api.get(`/items${api.query({ library: libraryId, kind: 'video', sort: 'added', order: 'desc', limit: 500 })}`).catch(() => ({ items: [] }))]);
-  setClock(told.at);
-  const byId = new Map(items.items.map((it) => [it.id, it]));
-  const recs = told.recordings;
-  const coming = recs.filter((r) => ['scheduled', 'recording', 'saving'].includes(r.state));
-  const made = recs.filter((r) => r.state === 'recorded');
-  const failed = recs.filter((r) => r.state === 'failed');
-  const mine = new Set(made.map((r) => r.item).filter(Boolean));
-  const others = items.items.filter((it) => !mine.has(it.id));
-  const page = h('div', { class: 'page live recorded' });
-  page.append(h('div', { class: 'page-head' }, h('h1', {}, lib ? recordedName(lib) : t('Recorded'), h('span', { class: 'count' }, String(made.length + others.length))),
-    live.channels ? h('a', { class: 'btn quiet', href: '#/live' }, icon('aerial'), t('Live TV')) : null));
-  if (!recs.length && !others.length) {
-    page.append(h('p', { class: 'lede' }, t('Nothing is recorded yet. Open a channel’s schedule and press Record on a programme: it is kept here once it has been on.')));
-    return page;
-  }
-  const going = coming.filter((r) => r.state !== 'scheduled');
-  const due = coming.filter((r) => r.state === 'scheduled');
-  if (going.length) {
-    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Being recorded'), h('span', { class: 'count' }, String(going.length))),
-      h('div', { class: 'grid wide' }, going.map((r) => dueCard(r, ctx)))));
-  }
-  if (due.length) {
-    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Coming up'), h('span', { class: 'count' }, String(due.length))),
-      h('div', { class: 'grid wide' }, due.map((r) => dueCard(r, ctx)))));
-  }
-  const play = (it) => { stopMusic(); playItem(it, { onClose: ctx.refresh }).catch(playError); };
-  const remove = (r) => (live.can_manage ? h('button', { class: 'rec-del', type: 'button', title: t('Delete this recording'), 'aria-label': t`Delete the recording of ${r.title}`, 'data-nav': 'skip',
+/** Deletes a finished recording, its file included, once asked. */
+function removeButton(r, ctx) {
+  return live.can_manage ? h('button', { class: 'rec-del', type: 'button', title: t('Delete this recording'), 'aria-label': t`Delete the recording of ${r.title}`, 'data-nav': 'skip',
     onclick: async (e) => {
       if (!await confirmDialog(t('Delete this recording?'), t('“{0}” is deleted from the server’s disk. This cannot be undone.', r.title), t('Delete'), true)) return;
       await run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); toast(t('Deleted')); ctx.refresh(); });
-    } }, icon('trash')) : null);
-  if (made.length) {
-    const cards = made.map((r) => {
-      const it = r.item ? byId.get(r.item) : null;
-      const sub = `${r.channel_name} · ${fmt.dayName(r.start)}, ${fmt.time(r.start)}`;
-      if (!it) {
-        // Its file is written, and the library has not looked at it yet; or its file is no longer where it was.
-        return h('div', { class: 'rec due' }, h('div', { class: 'art' }, h('span', { class: 'rec-what' }, icon(r.missing ? 'unseen' : 'clock'), r.missing ? t('Its file is gone') : t('Nearly there'))),
-          h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, sub), remove(r) ? h('div', { class: 'rec-acts' }, remove(r)) : null);
-      }
-      return h('div', { class: 'rec' }, wideCard(it, { play: true, title: r.title, sub, onclick: () => play(it) }),
-        r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null, remove(r));
-    });
-    page.append(h('section', { class: 'shelf' }, coming.length ? h('h2', {}, t('Recorded'), h('span', { class: 'count' }, String(made.length))) : null, h('div', { class: 'grid wide' }, cards)));
+    } }, icon('trash')) : null;
+}
+
+/**
+ * A finished recording moved into a library of films or of shows, at one press: it is named as the guide named it
+ * (a film by its name and year, an episode under its show), and its details are fetched once it is there.
+ */
+function moveButtons(r, places, ctx) {
+  if (!live.can_manage || !places || r.missing) return [];
+  const go = (kind, lib) => h('button', { class: 'btn small quiet', type: 'button',
+    title: kind === 'movies' ? t('Moves it into this library of films, named as the guide named it, and fetches its details')
+      : t('Moves it into this library of shows, under its show, and fetches its details'),
+    onclick: (e) => run(e.currentTarget, async () => {
+      await api.post(`/live/recordings/${r.id}/move`, { to: kind, library: lib.id });
+      toast(t('“{0}” is being moved to {1}', r.title, lib.name));
+      ctx.refresh();
+    }) }, icon(kind === 'movies' ? 'film' : 'show'), t('Move to {0}', lib.name));
+  return [...(places.movies || []).map((l) => go('movies', l)), ...(places.shows || []).map((l) => go('shows', l))];
+}
+
+/** A finished recording: a press plays it; it can be moved into films or shows, or deleted. */
+function madeCard(r, it, places, play, ctx) {
+  const sub = `${r.channel_name} · ${fmt.dayName(r.start)}, ${fmt.time(r.start)}`;
+  const acts = moveButtons(r, places, ctx);
+  if (!it) {
+    // Its file is written, and the library has not looked at it yet; or its file is no longer where it was.
+    return h('div', { class: 'rec due' }, h('div', { class: 'art' }, h('span', { class: 'rec-what' }, icon(r.missing ? 'unseen' : 'clock'), r.missing ? t('Its file is gone') : t('Nearly there'))),
+      h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, sub), h('div', { class: 'rec-acts' }, ...acts, removeButton(r, ctx)));
   }
-  if (others.length) {
-    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Also in this folder'), h('span', { class: 'count' }, String(others.length))),
-      h('div', { class: 'grid wide' }, others.map((it) => wideCard(it, { play: true, onclick: () => play(it) })))));
+  return h('div', { class: 'rec' }, wideCard(it, { play: true, title: r.title, sub, onclick: () => play(it) }),
+    r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null, removeButton(r, ctx),
+    acts.length ? h('div', { class: 'rec-acts' }, acts) : null);
+}
+
+/** A recording on its way into a library of films or of shows. */
+function movingCard(r) {
+  return h('div', { class: 'rec going moving' },
+    h('div', { class: 'art' }, channelLogo({ name: r.channel_name, logo: r.logo }), h('span', { class: 'rec-what' }, icon('fetch'), t('Moving to {0}', r.note || ''))),
+    h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, `${r.channel_name} · ${when(r)}`));
+}
+
+/** A recording that could not be made: why, and dismissed at a press. */
+function failedCard(r, ctx) {
+  return h('div', { class: 'rec due failed' },
+    h('div', { class: 'art' }, channelLogo({ name: r.channel_name, logo: r.logo }), h('span', { class: 'rec-what' }, icon('close'), t('Not recorded'))),
+    h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, `${r.channel_name} · ${when(r)}`),
+    r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null,
+    live.can_manage ? h('div', { class: 'rec-acts' }, h('button', { class: 'btn small quiet', type: 'button',
+      onclick: (e) => run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); ctx.refresh(); }) }, t('Dismiss'))) : null);
+}
+
+/** What was recorded and what is to be, and the library's other files of recordings, as cards in that order. */
+async function recordingCards(ctx) {
+  const lib = live.recordings_library;
+  const [told, items] = await Promise.all([api.get('/live/recordings'),
+    lib ? api.get(`/items${api.query({ library: lib, kind: 'video', sort: 'added', order: 'desc', limit: 500 })}`).catch(() => ({ items: [] })) : { items: [] }]);
+  setClock(told.at);
+  const recs = told.recordings || [];
+  const byId = new Map(items.items.map((it) => [it.id, it]));
+  const made = recs.filter((r) => r.state === 'recorded');
+  const mine = new Set(made.map((r) => r.item).filter(Boolean));
+  const play = (it) => { stopMusic(); playItem(it, { onClose: ctx.refresh }).catch(playError); };
+  const going = recs.filter((r) => ['recording', 'saving'].includes(r.state));
+  const due = recs.filter((r) => r.state === 'scheduled');
+  const moving = recs.filter((r) => r.state === 'moving');
+  return {
+    told, going, due, made, moving,
+    others: items.items.filter((it) => !mine.has(it.id)),
+    failed: recs.filter((r) => r.state === 'failed'),
+    made_cards: () => made.map((r) => madeCard(r, byId.get(r.item), told.move_to, play, ctx)),
+    other_cards: (others) => others.map((it) => wideCard(it, { play: true, onclick: () => play(it) })),
+    // Whether anything moves on by itself soon: something being recorded or moved, due within a minute and a half,
+    // or written and not yet seen by the scan.
+    soon: () => going.length > 0 || moving.length > 0 || due.some((r) => r.start - (told.lead || 0) - serverNow() < 90) || made.some((r) => !r.item && !r.missing),
+  };
+}
+
+/**
+ * The Live TV page's first row: what is being recorded, what is due (greyed, its name and time only), then what was
+ * recorded, newest first, a press away from playing and from being moved into films or shows. It follows along by
+ * itself while anything changes, without the page around it being drawn again.
+ */
+async function recordingsRow(ctx) {
+  const box = h('section', { class: 'row recordings' });
+  const paint = async () => {
+    let c;
+    try { c = await recordingCards(ctx); } catch { return false; }
+    const cards = [...c.going.map((r) => dueCard(r, ctx)), ...c.moving.map(movingCard), ...c.due.map((r) => dueCard(r, ctx)),
+      ...c.made_cards(), ...c.other_cards(c.others), ...c.failed.map((r) => failedCard(r, ctx))];
+    if (!cards.length) {
+      box.replaceChildren();
+      box.hidden = true;
+    } else {
+      box.hidden = false;
+      box.replaceChildren(
+        h('div', { class: 'row-head' }, h('h2', {}, t('Recordings'), h('span', { class: 'count' }, String(c.made.length + c.others.length))),
+          live.recordings_library ? h('a', { class: 'all', href: `#/library/${live.recordings_library}`, 'data-nav': 'skip' }, t('All')) : null),
+        h('div', { class: 'scroller' }, cards));
+    }
+    if (c.going.length || c.moving.length || c.due.length || c.soon()) ctx.later(paint, c.soon() ? 3000 : 30000);
+    return cards.length > 0;
+  };
+  return (await paint()) ? box : null;
+}
+
+export async function recordedView(ctx, libraryId) {
+  await loadLive();
+  ctx.tab('live');
+  const lib = ctx.libraries.find((l) => String(l.id) === String(libraryId));
+  const c = await recordingCards(ctx);
+  const page = h('div', { class: 'page live recorded' });
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, lib ? recordedName(lib) : t('Recorded'), h('span', { class: 'count' }, String(c.made.length + c.others.length))),
+    live.channels ? h('a', { class: 'btn quiet', href: '#/live' }, icon('aerial'), t('Live TV')) : null));
+  if (!c.told.recordings.length && !c.others.length) {
+    page.append(h('p', { class: 'lede' }, t('Nothing is recorded yet. Open a channel’s schedule and press Record on a programme: it is kept here once it has been on.')));
+    return page;
   }
-  if (failed.length) {
-    page.append(h('section', { class: 'shelf' }, h('h2', {}, t('Not recorded'), h('span', { class: 'count' }, String(failed.length))),
-      h('ul', { class: 'list' }, failed.map((r) => h('li', {},
-        h('div', { class: 'main' }, h('b', {}, r.title), h('span', {}, `${r.channel_name} · ${when(r)}`), r.note ? h('span', { class: 'bad' }, noted(r.note)) : null),
-        live.can_manage ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => { await api.del(`/live/recordings/${r.id}`); ctx.refresh(); }) }, t('Dismiss')) : null)))));
-  }
-  if (live.can_manage && told.free_bytes) page.append(h('p', { class: 'hint rec-room' }, t`${fmt.bytes(told.free_bytes)} free where recordings are kept.`));
+  const shelf = (title, count, cards) => h('section', { class: 'shelf' }, title ? h('h2', {}, title, h('span', { class: 'count' }, String(count))) : null, h('div', { class: 'grid wide' }, cards));
+  if (c.going.length || c.moving.length) page.append(shelf(t('Being recorded'), c.going.length + c.moving.length, [...c.going.map((r) => dueCard(r, ctx)), ...c.moving.map(movingCard)]));
+  if (c.due.length) page.append(shelf(t('Coming up'), c.due.length, c.due.map((r) => dueCard(r, ctx))));
+  if (c.made.length) page.append(shelf(c.going.length || c.due.length ? t('Recorded') : '', c.made.length, c.made_cards()));
+  if (c.others.length) page.append(shelf(t('Also in this folder'), c.others.length, c.other_cards(c.others)));
+  if (c.failed.length) page.append(shelf(t('Not recorded'), c.failed.length, c.failed.map((r) => failedCard(r, ctx))));
+  if (live.can_manage && c.told.free_bytes) page.append(h('p', { class: 'hint rec-room' }, t`${fmt.bytes(c.told.free_bytes)} free where recordings are kept.`));
   // What is in progress moves on by itself; what is due starts by itself.
-  const at = serverNow();
-  const soon = coming.some((r) => r.state !== 'scheduled' || r.start - (told.lead || 0) - at < 90) || made.some((r) => !r.item && !r.missing);
-  if (coming.length || soon) ctx.later(() => ctx.refresh(), soon ? 3000 : 30000);
+  if (c.going.length || c.moving.length || c.due.length || c.soon()) ctx.later(() => ctx.refresh(), c.soon() ? 3000 : 30000);
   return page;
 }

@@ -15,7 +15,7 @@ import { t, followSetting } from './i18n.js';
 import { searchAssist } from './searchbox.js';
 import { prefs, startPage } from './browse.js';
 import { calendarView } from './calendar.js';
-import { live, loadLive, liveView, channelView, recordedView, recordedName } from './live.js';
+import { live, loadLive, liveView, channelView, recordedView } from './live.js';
 import { online, loadOnline, onlineView, onlineItemView } from './portal.js';
 
 const main = document.getElementById('main');
@@ -104,8 +104,8 @@ function paintTabs(current) {
   tabs.replaceChildren(...[
     tab('home', start.label, '#/'),
     ...state.libraries.filter((l) => l !== start.only && l !== recorded).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
-    live.channels ? tab('live', t('Live TV'), '#/live') : null,
-    recorded ? tab(`library/${recorded.id}`, recordedName(recorded), `#/library/${recorded.id}`) : null,
+    // Live TV holds what was recorded too, first: it stays while anything recorded does, channels or none.
+    live.channels || recorded ? tab('live', t('Live TV'), '#/live') : null,
     // The provider's library of films, beside its channels.
     online.set ? tab('online', t('Online'), '#/online') : null,
     tab('collections', t('Collections'), '#/collections'),

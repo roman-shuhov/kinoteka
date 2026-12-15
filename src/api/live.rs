@@ -379,12 +379,13 @@ pub async fn play_leave(State(app): State<AppState>, Path(id): Path<String>) -> 
 /// `GET /live/recordings`: what is to be recorded, is being recorded, and was.
 pub async fn recordings(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
     let mut out = blocking(|| dvr::list(&app))?;
-    if !who.is_admin() {
+    if who.is_admin() {
+        // The libraries a finished recording can be moved into.
+        out["move_to"] = blocking(|| live::moves::places(&*app.db.get()?))?;
+    } else if let Some(o) = out.as_object_mut() {
         // Where on the server they are kept is the admin's business.
-        if let Some(o) = out.as_object_mut() {
-            o.remove("folder");
-            o.remove("free_bytes");
-        }
+        o.remove("folder");
+        o.remove("free_bytes");
     }
     Ok(Json(out))
 }
@@ -409,6 +410,24 @@ pub async fn record(State(app): State<AppState>, Json(body): Json<RecordBody>) -
         json!({ "id": made["id"], "title": made["title"], "channel": made["channel_name"], "start": made["start"], "stop": made["stop"] }),
     );
     Ok(Json(made))
+}
+
+#[derive(Deserialize)]
+pub struct MoveBody {
+    /// "movies" or "shows".
+    to: String,
+    /// Which library of that kind; the first when left out.
+    #[serde(default)]
+    library: Option<i64>,
+}
+
+/// `POST /live/recordings/{id}/move`: a finished recording goes into a library of films or of shows, named as the
+/// guide named it. It is moved in the background ("moving"), and its details are fetched once the scan has seen it.
+pub async fn recording_move(State(app): State<AppState>, Path(id): Path<i64>, Json(body): Json<MoveBody>) -> Result<Json<Value>> {
+    let shelf = live::moves::Shelf::parse(&body.to)?;
+    let app2 = app.clone();
+    let out = tokio::task::spawn_blocking(move || live::moves::ask(&app2, id, shelf, body.library)).await??;
+    Ok(Json(out))
 }
 
 /// `POST /live/recordings/{id}/stop`: ends a recording in progress and keeps what there is.

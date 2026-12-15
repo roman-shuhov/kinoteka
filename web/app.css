@@ -945,6 +945,12 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 /* What was recorded, and before it what will be: greyed, with its name and its time, until it has been on. */
 .recorded .shelf > h2 { margin-top: .2rem; }
 .rec { position: relative; min-width: 0; }
+.scroller > .rec { width: var(--wide); }
+.live > .row.recordings { margin-top: 1rem; }
+.live > .row.recordings .row-head { padding: 0; }
+.live > .row.recordings .scroller { padding-left: 0; padding-right: 0; }
+.row.recordings .row-head .count { color: var(--ink-3); font-size: 1rem; font-weight: 400; margin-left: .6rem; }
+.rec.going.moving .art { border-color: var(--line); color: var(--ink-2); }
 .rec .card.wide { width: auto; }
 .rec.due .art, .rec.going .art { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; display: grid; place-content: center; justify-items: center; gap: .7rem; }
 .rec.due .ch-logo { filter: grayscale(1); opacity: .55; }

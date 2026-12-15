@@ -14,6 +14,7 @@
 
 pub mod dvr;
 pub mod m3u;
+pub mod moves;
 pub mod stream;
 pub mod xmltv;
 

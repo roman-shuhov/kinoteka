@@ -581,6 +581,8 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
             if let Some(app) = app.upgrade() {
                 // A film saved from the provider's library that is a title now gets its details, trailer and extras.
                 portal::save::after_scan(&app, &rt);
+                // A recording moved into a library of films or shows that is a title now gets its details.
+                live::moves::after_scan(&app, &rt);
                 // Shows the scan came upon, beside the libraries or among the films, become a library by themselves.
                 match autolib::add_found(&app.db, library) {
                     Ok(added) => {
@@ -677,6 +679,8 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     tokio::spawn(live::keep_fresh(app.clone()));
     tokio::spawn(app.live.streams.clone().keep());
     tokio::spawn(live::dvr::keep(app.clone()));
+    // A recording the server stopped moving in the middle is to be moved again: its file is still where it was.
+    live::moves::recover(&app);
     tokio::spawn(portal::keep_tidy(app.clone()));
     tokio::spawn(portal::save::keep_saving(app.clone()));
 

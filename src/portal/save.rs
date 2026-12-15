@@ -165,7 +165,7 @@ pub fn drop_save(app: &App, id: i64) -> Result<()> {
 
 /// A file's name for a film: `Title (Year).ext`, with what file systems refuse taken out, and a number added where
 /// a file of that name is there already.
-fn place_for(folder: &Path, title: &str, year: Option<i64>, ext: &str) -> PathBuf {
+pub(crate) fn place_for(folder: &Path, title: &str, year: Option<i64>, ext: &str) -> PathBuf {
     let base = match year {
         Some(year) => format!("{} ({year})", crate::live::dvr::file_name(title)),
         None => crate::live::dvr::file_name(title),

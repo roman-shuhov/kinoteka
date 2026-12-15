@@ -94,6 +94,7 @@ Events for one plugin are delivered one at a time, in the order they happened.
 | `recording.started` | It began | `id`, `title`, `channel`, `start`, `stop` |
 | `recording.finished` | It is in its file, which its library is about to scan | `id`, `title`, `channel`, `path`, `seconds` |
 | `recording.failed` | Nothing of it could be kept | `id`, `title`, `channel`, `reason` |
+| `recording.moved` | A finished recording was moved into a library of films or of shows; its scan follows | `id`, `title`, `library`, `path` |
 | `portal.saved` | A film of the provider's library was saved into a library of films; its scan follows | `id`, `title`, `path` |
 | `portal.started` | A film or an episode of the provider's library begins to play | `id`, `title`, `series` (its title, or `null`), `how` (`relay-hls`, `relay-file` or `convert`), `address` of whoever started it |
 

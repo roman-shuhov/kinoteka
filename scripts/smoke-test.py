@@ -3113,6 +3113,40 @@ def main():
             check("a recording outlasts the server stopping: its channel goes with the server, is taken up again when it is back, and the two pieces are one file",
                   left == [] and bool(resumed) and whole.get("state") == "recorded" and (whole.get("duration") or 0) >= 6
                   and "a gap" in (whole.get("note") or "") and not os.path.exists(work), str(left) + str(whole)[:300])
+            # A finished recording moved into a library of films, another into a library of shows: named as the
+            # libraries' scans read them, and titles of those libraries once scanned.
+            moved = os.path.join(tmp, "moved")
+            os.makedirs(os.path.join(moved, "films"), exist_ok=True)
+            os.makedirs(os.path.join(moved, "shows"), exist_ok=True)
+            films_lib = call("POST", "/libraries", {"name": "Moved films", "kind": "movies", "paths": [os.path.join(moved, "films")]}, headers=admin).get("id")
+            shows_lib = call("POST", "/libraries", {"name": "Moved shows", "kind": "shows", "paths": [os.path.join(moved, "shows")]}, headers=admin).get("id")
+            places = live("GET", "/recordings", headers=admin).get("move_to") or {}
+            by_viewer = live("POST", f"/recordings/{whole.get('id')}/move", {"to": "movies"})
+            nowhere = live("POST", f"/recordings/{whole.get('id')}/move", {"to": "music"}, headers=admin)
+            to_films = live("POST", f"/recordings/{whole.get('id')}/move", {"to": "movies", "library": films_lib}, headers=admin)
+            to_shows = live("POST", f"/recordings/{patched.get('id')}/move", {"to": "shows", "library": shows_lib}, headers=admin)
+            check("a finished recording can be moved, by the admin, into a library of films or of shows: it is being moved at once",
+                  films_lib in [l["id"] for l in places.get("movies", [])] and shows_lib in [l["id"] for l in places.get("shows", [])]
+                  and "move_to" not in live("GET", "/recordings") and by_viewer.get("http_error") == 403 and nowhere.get("http_error") == 400
+                  and (to_films.get("state"), to_films.get("note"), to_shows.get("state"), to_shows.get("note")) == ("moving", "Moved films", "moving", "Moved shows"),
+                  str([places, by_viewer.get("http_error"), nowhere.get("http_error"), to_films, to_shows])[:600])
+            gone_both = wait_for(lambda: whole.get("id") not in recordings() and patched.get("id") not in recordings(), 20)
+            film_files = [f for f in os.listdir(os.path.join(moved, "films")) if not f.startswith(".")]
+            show_files = sorted(os.path.relpath(os.path.join(d, f), os.path.join(moved, "shows")) for d, _, fs in os.walk(os.path.join(moved, "shows")) for f in fs)
+            episode = [f for f in show_files if f.endswith(".mkv")]
+            nfo = open(os.path.join(moved, "shows", episode[0][:-4] + ".nfo")).read() if episode else ""
+            year = time.strftime("%Y")
+            check("…and is moved: a film by its name, an episode with no numbers under its show, the year it was on as its season, with what the guide said beside it",
+                  bool(gone_both) and len(film_files) == 1 and film_files[0].endswith(".mkv") and film_files[0][:-4] == whole.get("title")
+                  and len(episode) == 1 and episode[0].startswith(os.path.join("Flaky", f"Season {year}", f"Flaky - S{year}E01 - "))
+                  and f"<season>{year}</season>" in nfo and "<episode>1</episode>" in nfo,
+                  str([gone_both, whole.get("title"), film_files, show_files, nfo[:300]]))
+            again = live("POST", f"/recordings/{whole.get('id')}/move", {"to": "shows"}, headers=admin)
+            film_titles = wait_for(lambda: call("GET", f"/items?library={films_lib}&kind=movie", headers=admin).get("items"), 20) or []
+            show_titles = wait_for(lambda: call("GET", f"/items?library={shows_lib}&kind=show", headers=admin).get("items"), 20) or []
+            check("…where the scan makes them titles of those libraries, and they are moved once",
+                  len(film_titles) == 1 and [t.get("title") for t in show_titles] == ["Flaky"] and again.get("http_error") == 400 and "moved already" in again.get("body", ""),
+                  str([[t.get("title") for t in film_titles], [t.get("title") for t in show_titles], again])[:300])
             lost = live("POST", "/recordings", {"channel": gone, "minutes": 1}, headers=admin)
             why = wait_for(lambda: (recordings().get(lost.get("id")) or {}).get("note"), 15)
             live("DELETE", f"/recordings/{lost.get('id')}", headers=admin)

@@ -190,7 +190,7 @@ pub(crate) fn file_name(text: &str) -> String {
 }
 
 /// A moment by the server's own clock, for a file's name: `2026-12-14 21.30`.
-fn local_stamp(at: i64) -> String {
+pub(crate) fn local_stamp(at: i64) -> String {
     // SAFETY: localtime_r writes only to the struct it is handed, and reads nothing of ours.
     let tm = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -269,7 +269,7 @@ fn told(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Value> {
 
 const TOLD: &str = "id, channel_id, channel_name, title, subtitle, description, category, start, stop, state, note, path, size, duration, created_at, finished_at";
 
-fn one(c: &Connection, id: i64) -> Result<Value> {
+pub(crate) fn one(c: &Connection, id: i64) -> Result<Value> {
     c.query_row(&format!("SELECT {TOLD} FROM live_recordings WHERE id=?1"), [id], |r| told(c, r))
         .optional()?
         .ok_or_else(|| AppError::not_found("no such recording"))
@@ -280,7 +280,7 @@ fn one(c: &Connection, id: i64) -> Result<Value> {
 pub fn list(app: &App) -> Result<Value> {
     let c = app.db.get()?;
     let mut stmt = c.prepare(&format!(
-        "SELECT {TOLD} FROM live_recordings
+        "SELECT {TOLD} FROM live_recordings WHERE state<>'moved'
          ORDER BY CASE state WHEN 'recording' THEN 0 WHEN 'saving' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END,
                   CASE WHEN state='scheduled' THEN start ELSE -start END, id"
     ))?;
@@ -383,6 +383,7 @@ pub fn remove(app: &App, id: i64) -> Result<()> {
         .optional()?
         .ok_or_else(|| AppError::not_found("no such recording"))?;
     match state.as_str() {
+        "moving" => return Err(AppError::bad("it is being moved just now: delete it once it is there")),
         // Whoever looks after recordings ends it and takes the row away with what was recorded so far.
         "recording" | "saving" => {
             app.live.dvr.discard.lock().unwrap().insert(id);
