@@ -712,15 +712,19 @@ export async function personView(ctx, id) {
 // ───────────────────────────── collections ─────────────────────────────
 
 export async function collectionsView(ctx) {
-  const { collections } = await api.get('/collections');
+  // A TV show is a collection too, of its episodes: the shows stand here as a group of their own.
+  const [{ collections }, shows] = await Promise.all([
+    api.get('/collections'),
+    api.get(`/items${api.query({ kind: 'show', sort: 'title', limit: 500 })}`).then((r) => r.items, () => []),
+  ]);
   const page = h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length))),
+    h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length + shows.length))),
       who.can_manage ? h('button', { class: 'btn', type: 'button', onclick: async () => {
         const id = await newCollection();
         if (id) ctx.go(`#/collection/${id}`);
       } }, icon('plus'), t('New collection')) : null));
-  const groups = [['series', t('Series'), 'stack'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'], ['actor', t('Actors'), 'user'],
-    ['custom', t('Yours'), 'stack']];
+  const groups = [['series', t('Series'), 'stack'], ['shows', t('TV shows'), 'show'], ['studio', t('Studios'), 'studio'], ['director', t('Directors'), 'clapper'],
+    ['actor', t('Actors'), 'user'], ['custom', t('Yours'), 'stack']];
   // A group folds at its name, and stays folded in this browser: folded ones gather at the top, out of the way.
   const folded = new Set(prefs.get('collections.folded', '').split(',').filter(Boolean));
   const stack = h('div', { class: 'folded-stack' });
@@ -731,7 +735,7 @@ export async function collectionsView(ctx) {
     page.append(stack, ...shelves.filter((s) => !folded.has(s.dataset.kind)));
   };
   for (const [kind, label, glyph] of groups) {
-    const list = collections.filter((c) => (c.kind || 'series') === kind);
+    const list = kind === 'shows' ? shows : collections.filter((c) => (c.kind || 'series') === kind);
     // Whoever may manage adds a studio, director or actor of their own choosing: the greyed card at the end does.
     const adds = who.can_manage && ABOUT_SOMEONE.includes(kind);
     if (!list.length && !adds) continue;
@@ -746,11 +750,13 @@ export async function collectionsView(ctx) {
     } }, icon('chevron'), icon(glyph), label, h('span', { class: 'count' }, String(list.length)));
     const shelf = h('section', { class: `shelf${folded.has(kind) ? ' folded' : ''}`, 'data-kind': kind },
       h('h2', {}, fold, adds ? addHeadButton(kind, ctx.refresh) : null),
-      h('div', { class: 'grid' }, list.map(collectionCard), adds ? addCard(kind, ctx.refresh) : null));
+      h('div', { class: 'grid' },
+        kind === 'shows' ? list.map((show) => posterCard(show)) : list.map(collectionCard),
+        adds ? addCard(kind, ctx.refresh) : null));
     shelves.push(shelf);
   }
   place();
-  if (!collections.length) {
+  if (!collections.length && !shows.length) {
     page.append(h('p', { class: 'lede' }, who.can_manage
       ? t('Collections group titles that belong together: a series of films, a studio’s films, a director’s, an actor’s, or your own picks and searches. Series, studios, directors and actors appear by themselves once their films are fetched.')
       : t('Collections group titles that belong together. There are none yet.')));
