@@ -569,7 +569,7 @@ pub fn walk_shows(root: &Path, out: &mut Vec<FoundItem>) {
     let l = list_dir(root);
     let mut shows: Vec<(String, ParsedName, ShowBuilder)> = Vec::new();
     for (dir, dir_name) in &l.dirs {
-        let name = parse_movie_name(dir_name);
+        let name = parse_show_name(dir_name);
         let mut b = ShowBuilder::new(path_str(dir));
         b.visit(dir, None, None, 0);
         shows.push((norm_title(&name.title), name, b));
