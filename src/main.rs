@@ -9,6 +9,7 @@ mod access;
 mod api;
 mod auth;
 mod autofetch;
+mod autolib;
 mod cast;
 mod config;
 mod datadir;
@@ -522,8 +523,32 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     // With "fetch on its own" switched on, every scan is followed by a look for titles without details.
     {
         let app = Arc::downgrade(&app);
-        scanner.after_each_scan(move |_library| {
+        scanner.after_each_scan(move |library| {
             if let Some(app) = app.upgrade() {
+                // Shows the scan came upon, beside the libraries or among the films, become a library by themselves.
+                match autolib::add_found(&app.db, library) {
+                    Ok(added) => {
+                        if !added.is_empty() {
+                            app.scanner.rewatch();
+                        }
+                        for a in added {
+                            match a.found.among {
+                                Some(films) => {
+                                    tracing::info!(
+                                        "found TV shows among the films in {}: they are the library \"{}\" now",
+                                        a.found.path,
+                                        a.name
+                                    );
+                                    // The films library lets go of what it took for films.
+                                    app.scanner.request(films);
+                                }
+                                None => tracing::info!("found TV shows in {}: added as the library \"{}\"", a.found.path, a.name),
+                            }
+                            app.scanner.request(a.id);
+                        }
+                    }
+                    Err(e) => tracing::warn!("could not look for TV shows beside the libraries: {}", e.message()),
+                }
                 app.smart.touch();
                 if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {
                     app.autofetch.start(&app, autofetch::Scope::default());

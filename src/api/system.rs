@@ -82,6 +82,7 @@ const SETTINGS: &[&str] = &[
     "ui.language",
     "fetch.auto",
     "files.delete",
+    "libraries.find_shows",
     "fetch.media",
     "fetch.keep_free_gb",
     "update.repo",
@@ -125,6 +126,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "files.delete" => {
                     // Whether a title's files may be deleted from disk through this server: off unless someone turns it on.
                     m.insert(key.to_string(), json!(app.db.setting_bool("files.delete", false)));
+                }
+                "libraries.find_shows" => {
+                    // Whether TV shows the server comes upon become a library by themselves: on unless someone turns it off.
+                    m.insert(key.to_string(), json!(crate::autolib::enabled(&app.db)));
                 }
                 "fetch.auto" => {
                     // Off unless switched on: whether titles are looked up without anyone pressing Fetch.

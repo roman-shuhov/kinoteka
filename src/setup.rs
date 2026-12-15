@@ -177,7 +177,7 @@ pub fn kind_guess(dir: &Path) -> &'static str {
 }
 
 /// The folders directly inside one, without hidden and housekeeping ones, at most 200.
-fn subfolders(dir: &Path) -> Vec<PathBuf> {
+pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<PathBuf> = entries
         .flatten()

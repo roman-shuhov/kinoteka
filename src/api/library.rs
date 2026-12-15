@@ -7,7 +7,7 @@ use crate::model::select_items;
 use crate::util::now;
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -55,6 +55,27 @@ pub struct LibraryBody {
     paths: Option<Vec<String>>,
 }
 
+/// The libraries that share a folder with this one as films and shows do: a library of films and one of shows that
+/// were given the same folder each take what is their own in it, so a change to one is a reason to scan the other.
+fn sharing(conn: &rusqlite::Connection, id: i64, kind: &str, paths: &[String]) -> rusqlite::Result<Vec<i64>> {
+    let other = match kind {
+        "movies" => "shows",
+        "shows" => "movies",
+        _ => return Ok(Vec::new()),
+    };
+    let mut stmt = conn.prepare("SELECT id, paths FROM libraries WHERE kind=?1 AND id<>?2")?;
+    let rows = stmt.query_map(params![other, id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (other_id, theirs) = row?;
+        let theirs: Vec<String> = serde_json::from_str(&theirs).unwrap_or_default();
+        if theirs.iter().any(|p| paths.contains(p)) {
+            out.push(other_id);
+        }
+    }
+    Ok(out)
+}
+
 fn clean_paths(paths: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for p in paths {
@@ -86,55 +107,92 @@ pub async fn create(State(app): State<AppState>, Json(body): Json<LibraryBody>) 
         return Err(AppError::bad(format!("kind must be one of {}", KINDS.join(", "))));
     }
     let name = body.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad("name is required"))?;
-    let id = blocking(|| -> Result<i64> {
+    let (id, shared) = blocking(|| -> Result<(i64, Vec<i64>)> {
         let paths = clean_paths(&body.paths.unwrap_or_default())?;
         let c = app.db.get()?;
-        c.execute(
-            "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, ?2, ?3, ?4)",
-            params![name, kind, serde_json::to_string(&paths)?, now()],
-        )?;
-        Ok(c.last_insert_rowid())
+        // Made by the owner, these folders are no longer ones the server was told to leave alone.
+        crate::autolib::taken_up(&app.db, &paths)?;
+        // The server may have come upon these very shows a moment ago and made a library of them: that library is
+        // meant, and takes the name and folders asked for, instead of a second one over the same folder.
+        let found = if kind == "shows" { crate::autolib::made_of(&app.db, &c, &paths)? } else { None };
+        let id = match found {
+            Some(id) => {
+                c.execute("UPDATE libraries SET name=?1, paths=?2 WHERE id=?3", params![name, serde_json::to_string(&paths)?, id])?;
+                crate::autolib::forget(&app.db, id)?;
+                id
+            }
+            None => {
+                c.execute(
+                    "INSERT INTO libraries(name, kind, paths, created_at) VALUES(?1, ?2, ?3, ?4)",
+                    params![name, kind, serde_json::to_string(&paths)?, now()],
+                )?;
+                c.last_insert_rowid()
+            }
+        };
+        Ok((id, sharing(&c, id, &kind, &paths)?))
     })?;
     app.scanner.rewatch();
     app.scanner.request(id);
+    // A library of the other kind on the same folder takes only what is its own there from now on.
+    for other in shared {
+        app.scanner.request(other);
+    }
     Ok(Json(json!({ "id": id })))
 }
 
 pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body): Json<LibraryBody>) -> Result<Json<Value>> {
-    blocking(|| -> Result<()> {
+    let shared = blocking(|| -> Result<Vec<i64>> {
         let c = app.db.get()?;
-        let exists: Option<i64> = c.query_row("SELECT id FROM libraries WHERE id=?1", [id], |r| r.get(0)).optional()?;
-        if exists.is_none() {
-            return Err(AppError::not_found("library not found"));
-        }
+        let lib = crate::scan::sync::load_library(&c, id)?.ok_or_else(|| AppError::not_found("library not found"))?;
         if let Some(name) = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             c.execute("UPDATE libraries SET name=?1 WHERE id=?2", params![name, id])?;
         }
+        // The libraries that shared a folder with it before, and those that do now.
+        let mut shared = Vec::new();
         if let Some(paths) = &body.paths {
             let paths = clean_paths(paths)?;
             c.execute("UPDATE libraries SET paths=?1 WHERE id=?2", params![serde_json::to_string(&paths)?, id])?;
+            shared = sharing(&c, id, &lib.kind, &lib.paths)?;
+            for other in sharing(&c, id, &lib.kind, &paths)? {
+                if !shared.contains(&other) {
+                    shared.push(other);
+                }
+            }
+            crate::autolib::taken_up(&app.db, &paths)?;
         }
-        Ok(())
+        // Named or pointed elsewhere by the owner, it is theirs.
+        crate::autolib::forget(&app.db, id)?;
+        Ok(shared)
     })?;
     app.scanner.rewatch();
     app.scanner.request(id);
+    for other in shared {
+        app.scanner.request(other);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn remove(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
-    let item_ids = blocking(|| -> Result<Vec<i64>> {
+    let (item_ids, shared) = blocking(|| -> Result<(Vec<i64>, Vec<i64>)> {
         let c = app.db.get()?;
         let ids: Vec<i64> = {
             let mut stmt = c.prepare("SELECT id FROM items WHERE library_id=?1")?;
             let rows = stmt.query_map([id], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let lib = crate::scan::sync::load_library(&c, id)?.ok_or_else(|| AppError::not_found("library not found"))?;
+        let shared = sharing(&c, id, &lib.kind, &lib.paths)?;
         if c.execute("DELETE FROM libraries WHERE id=?1", [id])? == 0 {
             return Err(AppError::not_found("library not found"));
         }
         c.execute("DELETE FROM people WHERE id NOT IN (SELECT person_id FROM credits)", [])?;
         crate::scan::sync::prune_collections(&c)?;
-        Ok(ids)
+        if lib.kind == "shows" {
+            // Shows found in these folders are not made a library again: the owner has just said no to that.
+            crate::autolib::leave_alone(&app.db, &lib.paths)?;
+        }
+        crate::autolib::forget(&app.db, id)?;
+        Ok((ids, shared))
     })?;
     // Uploaded and fetched artwork belongs to the removed items. Media files are never touched.
     let meta = app.cfg.meta_dir().join("items");
@@ -145,6 +203,10 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<i64>) -> Result<
     });
     app.scanner.forget(id);
     app.scanner.rewatch();
+    // A library that shared a folder with this one has all of that folder to itself again.
+    for other in shared {
+        app.scanner.request(other);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -109,11 +109,28 @@ function paintTabs(current) {
 
 async function loadLibraries() {
   state.libraries = (await api.get('/libraries')).libraries;
+  state.librariesAt = Date.now();
   paintTabs();
+}
+
+/**
+ * The server adds a library of TV shows by itself when it comes upon shows: a page that is going to another place
+ * asks, now and then, whether the libraries are still the ones its tabs stand for, and shows the tab that came.
+ */
+function noticeLibraries() {
+  if (Date.now() - (state.librariesAt || 0) < 30000) return;
+  state.librariesAt = Date.now();
+  api.get('/libraries').then(({ libraries }) => {
+    const told = (list) => list.map((l) => `${l.id}:${l.kind}:${l.name}`).join('|');
+    if (told(libraries) === told(state.libraries)) return;
+    state.libraries = libraries;
+    paintTabs();
+  }, () => {});
 }
 
 async function render({ keepScroll = false, restore = false } = {}) {
   if (document.body.classList.contains('signed-out')) return;
+  noticeLibraries();
   const token = ++state.token;
   state.cleanups.splice(0).forEach((fn) => fn());
   state.timers.splice(0).forEach(clearTimeout);

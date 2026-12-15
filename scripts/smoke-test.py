@@ -500,6 +500,7 @@ def main():
               and fresh["address"] == f"http://127.0.0.1:{port}" and fresh["runs_as"], str(fresh)[:400])
         r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [os.path.join(tmp, "no-such-folder")]})
         check("a folder that is not there is refused with the reason", r.get("http_error") == 400 and "does not exist" in r["body"], str(r)[:200])
+        check("TV shows the server comes upon are added by themselves, unless someone turns that off", get("/settings").get("libraries.find_shows") is True)
 
         print("Libraries and scanning")
         for name, kind in [("Movies", "movies"), ("Shows", "shows"), ("Photos", "photos"), ("Home videos", "homevideos")]:
@@ -1492,6 +1493,9 @@ def main():
         check("a trusted proxy's X-Forwarded-For decides, and cannot be forged by the client",
               zones == ["home", "refused", "refused", "home", "refused"], str(zones))
         call("PUT", "/settings", {"tmdb.api_key": "sekret-key-123"}, headers=home)
+        # This server has the films alone for the checks that follow. The shows that lie beside them would become a
+        # library by themselves: that is switched off until it is what is being checked.
+        call("PUT", "/settings", {"libraries.find_shows": False}, headers=home)
         call("POST", "/libraries", {"name": "Movies", "kind": "movies", "paths": [os.path.join(media, "movies")]}, headers=home)
         for _ in range(600):
             libs = call("GET", "/libraries", headers=home)["libraries"]
@@ -2469,6 +2473,76 @@ def main():
         call("PUT", "/settings", {"files.delete": False}, headers=home)
         for name in ("Doomed films", "Doomed shows"):
             call("DELETE", f"/libraries/{libs[name]['id']}", headers=home)
+
+        print("TV shows the server comes upon (second server)")
+        # Films in a folder with two shows among them, one in a season's folder and one lying loose; beside it a folder
+        # of shows nobody told the server about, whose name is misspelt and says nothing; more films; and a NAS's bin.
+        upon = os.path.join(tmp, "upon")
+        for rel in ["Films/Heat (1995)/Heat (1995).mkv", "Films/Alien (1979).mkv",
+                    "Films/Lost/Season 01/Lost S01E01.mkv", "Films/Lost/Season 01/Lost S01E02.mkv",
+                    "Films/The.Wire.S01E01.mkv", "Films/The.Wire.S01E02.mkv",
+                    "TW Shows/Fargo/Fargo.S01E01.mkv", "TW Shows/Fargo/Fargo.S01E02.mkv",
+                    "TW Shows/Old Show/01 - One.mkv", "TW Shows/Old Show/02 - Two.mkv", "TW Shows/Old Show/03 - Three.mkv",
+                    "More Films/Up (2009)/Up (2009).mkv", "#recycle/Gone/Gone.S01E01.mkv", "#recycle/Gone/Gone.S01E02.mkv"]:
+            os.makedirs(os.path.dirname(os.path.join(upon, rel)), exist_ok=True)
+            shutil.copyfile(clip, os.path.join(upon, rel))
+        before = {l["id"] for l in scans_done().values()}
+
+        def upon_libs(want=None):
+            """The libraries on these folders once every scan has ended, and what was added since this part began."""
+            for _ in range(300):
+                libs = call("GET", "/libraries", headers=home)["libraries"]
+                mine = {os.path.relpath(l["paths"][0], upon): l for l in libs if l["paths"][0].startswith(upon) and l["kind"] == "shows"}
+                if (want is None or set(mine) == want) and all(l["scanned_at"] and not (l["scan"] or {}).get("running") and not (l["scan"] or {}).get("queued") for l in libs):
+                    break
+                time.sleep(0.2)
+            return mine, [l for l in libs if l["id"] not in before]
+
+        def titles_in(kind, lib):
+            return sorted(i["title"] for i in call("GET", f"/items?kind={kind}&library={lib}&limit=200", headers=home)["items"])
+
+        upon_films = call("POST", "/libraries", {"name": "Upon films", "kind": "movies", "paths": [os.path.join(upon, "Films")]}, headers=home)["id"]
+        before.add(upon_films)
+        time.sleep(1)
+        mine, added = upon_libs()
+        check("switched off, nothing is added, and a show among the films is taken for films",
+              mine == {} and added == [] and len(titles_in("movie", upon_films)) == 6, str(sorted(mine)) + str(titles_in("movie", upon_films)))
+        call("PUT", "/settings", {"libraries.find_shows": True}, headers=home)
+        call("POST", f"/libraries/{upon_films}/scan", headers=home)
+        mine, added = upon_libs({"Films", "TW Shows"})
+        time.sleep(1)
+        mine, added = upon_libs({"Films", "TW Shows"})
+        among, beside = mine.get("Films", {}), mine.get("TW Shows", {})
+        check("shows among the films become a library of the same folder, and the films stay films",
+              among.get("name") == "TV shows" and titles_in("show", among.get("id")) == ["Lost", "The Wire"] and len(titles_in("episode", among.get("id"))) == 4
+              and titles_in("movie", upon_films) == ["Alien", "Heat"], str(among)[:200] + str(titles_in("movie", upon_films)))
+        check("a folder of shows beside a library becomes one too, whatever it is called and however its shows are numbered",
+              beside.get("name") == "TW Shows" and titles_in("show", beside.get("id")) == ["Fargo", "Old Show"] and len(titles_in("episode", beside.get("id"))) == 5,
+              str(beside)[:200])
+        elsewhere = sorted(os.path.relpath(l["paths"][0], tmp) for l in added if not l["paths"][0].startswith(upon))
+        check("more films and a bin are no shows; the shows beside the first films are found on the way",
+              set(mine) == {"Films", "TW Shows"} and all(l["kind"] == "shows" for l in added) and elsewhere == [os.path.join("media", "shows")], str(elsewhere) + str(sorted(mine)))
+        # Someone adds the same shows by hand a moment later, as the setup wizard does: the library that was made is meant.
+        by_hand = call("POST", "/libraries", {"name": "My shows", "kind": "shows", "paths": [os.path.join(upon, "TW Shows")]}, headers=home)
+        mine, added = upon_libs({"Films", "TW Shows"})
+        check("added by hand, shows the server has just found are that library under the name given, not a second one",
+              by_hand.get("id") == beside.get("id") and mine["TW Shows"]["name"] == "My shows" and mine["TW Shows"]["item_count"] == 2, str(by_hand) + str(mine.get("TW Shows"))[:200])
+        call("DELETE", f"/libraries/{beside['id']}", headers=home)
+        call("POST", f"/libraries/{upon_films}/scan", headers=home)
+        time.sleep(1.5)
+        mine, added = upon_libs({"Films"})
+        check("a library of shows someone removes is not added again", set(mine) == {"Films"}, str(sorted(mine)))
+        call("DELETE", f"/libraries/{among['id']}", headers=home)
+        time.sleep(1.5)
+        mine, added = upon_libs(set())
+        time.sleep(1)
+        mine, added = upon_libs(set())
+        check("…nor the one among the films: they have their folder to themselves again", mine == {} and len(titles_in("movie", upon_films)) == 6,
+              str(sorted(mine)) + str(titles_in("movie", upon_films)))
+        call("PUT", "/settings", {"libraries.find_shows": False}, headers=home)
+        for l in added + [{"id": upon_films}]:
+            call("DELETE", f"/libraries/{l['id']}", headers=home)
+        scans_done()
 
         print("The frame that stands for a home video (second server)")
         # A video that opens on black, goes on in the dark, shows something for nine seconds and is a dim blur for the rest.
