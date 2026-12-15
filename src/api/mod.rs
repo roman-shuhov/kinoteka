@@ -240,6 +240,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/calendar/key"
         | "/fetch/progress"
         | "/files/{id}/stream"
+        | "/files/{id}/frame"
         | "/files/{id}/subtitles/{track}"
         | "/hls/{sid}/{file}"
         | "/plays/{id}"
@@ -497,6 +498,7 @@ fn media_only_allows(app: &App, pattern: &str, path: &str) -> bool {
             check(crate::devices::item_is_media)
         }
         "/api/v1/files/{id}/stream"
+        | "/api/v1/files/{id}/frame"
         | "/api/v1/files/{id}/playback"
         | "/api/v1/files/{id}/keep"
         | "/api/v1/files/{id}/subtitles/{track}" => check(crate::devices::file_is_media),
@@ -588,6 +590,7 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}/hide", post(items::hide).delete(items::unhide))
         .route("/search/suggest", get(items::suggest))
         .route("/files/{id}/stream", get(play::stream))
+        .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))
         .route("/files/{id}/keep", post(play::keep))
         .route("/files/{id}/subtitles/{track}", get(play::subtitle))

@@ -28,7 +28,7 @@ Shows/
 
 You do not have to tell Kinoteka about your shows. A folder of shows that turns up next to a library's folder joins your TV shows library at the next scan, or becomes one, and so do shows kept in your films folder: the films stay films. A folder you take out of the TV shows library is not added again, and Settings → Libraries has a switch for it.
 
-Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP` and `1x07` are understood. A film or episode with no artwork is shown by its title on an empty card, until its details are fetched or you put a picture next to it.
+Names like `Blade.Runner.2049.2017.2160p.UHD.BluRay.x265-GRP` and `1x07` are understood. A film with no artwork is shown by its title on an empty card, until its details are fetched or you put a picture next to it; an episode without a thumbnail of its own is shown by a frame of it.
 
 ## Film series
 

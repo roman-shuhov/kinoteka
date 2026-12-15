@@ -141,7 +141,7 @@ export function videosSection(c, ctx) {
   return h('section', { class: 'section flush' }, h('h2', {}, t('Videos'), h('span', { class: 'count' }, String(videos.length))),
     h('div', { class: 'scroller' }, videos.map((v) => {
       const sub = v.what === 'trailer' && v.film ? `${what.trailer}${v.film.year ? `, ${v.film.year}` : ''}` : what[v.what] || v.what;
-      const card = wideCard({ id: 0, kind: 'video', title: v.label || sub, images: { thumb: null }, duration: v.duration, state: null, unplayed: null }, {
+      const card = wideCard({ id: 0, kind: 'video', title: v.label || sub, images: { thumb: v.frame }, duration: v.duration, state: null, unplayed: null }, {
         title: v.what === 'trailer' && v.film ? v.film.title : v.label || sub, sub, play: true, href: v.url, onclick: () => playClip(v, c.name),
       });
       if (!who.can_manage) return card;

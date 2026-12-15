@@ -333,6 +333,13 @@ async fn frame_of(app: &AppState, file: &FileRow, w: u32) -> Result<Rendered> {
     app.images.frame(std::path::Path::new(&file.path), duration, tonemap, w).await
 }
 
+/// A still of a file's video, for an extra's card: cut once and kept.
+pub async fn file_frame(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
+    let file = load_file(&app, id)?;
+    let r = frame_of(&app, &file, q.w.unwrap_or(480)).await?;
+    Ok(send_rendered(r, req).await)
+}
+
 enum ThumbSource {
     Image(String),
     Photo(FileRow),
@@ -341,12 +348,14 @@ enum ThumbSource {
 }
 
 /// Picks what represents an item visually: its artwork, the photo itself, a
-/// frame of a home video, or for an album one of the things in it.
+/// frame of an episode or a home video, or for an album one of the things in it.
 ///
-/// Nothing is cut out of a film or an episode. Picking a frame takes a second
-/// or two a title, more from a network share; a page of titles without
-/// artwork held up every page asked for after it. Such a title has no picture,
-/// and a client writes its name on an empty card.
+/// Nothing is cut out of a film, nor shown for a show or a season. Picking a
+/// frame takes a second or two a title, more from a network share, and a page
+/// of films without artwork held up every page asked for after it. Such a title
+/// has no picture, and a client writes its name on an empty card. An episode is
+/// another matter: one of its moments is what tells it from the next, and its
+/// frame is cut once, on the show's page, and kept.
 fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Result<ThumbSource> {
     let Some(kind) = conn.query_row("SELECT kind FROM items WHERE id=?1", [id], |r| r.get::<_, String>(0)).optional()? else {
         return Ok(ThumbSource::None);
@@ -366,8 +375,8 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
     };
     match kind.as_str() {
         "photo" => Ok(model::main_file(conn, id)?.map(ThumbSource::Photo).unwrap_or(ThumbSource::None)),
-        // A home video has nothing but itself to show.
-        "video" => {
+        // A home video has nothing but itself to show; an episode its own moment, where it has no thumbnail.
+        "video" | "episode" => {
             if let Some(p) = art("'thumb'")? {
                 return Ok(ThumbSource::Image(p));
             }
@@ -375,7 +384,6 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
         }
         // Each by its own artwork: `model::summary_from_row` says by the same rules whether there is any.
         "movie" => Ok(art("'thumb','backdrop'")?.map_or(ThumbSource::None, ThumbSource::Image)),
-        "episode" => Ok(art("'thumb'")?.map_or(ThumbSource::None, ThumbSource::Image)),
         "show" | "season" => Ok(art("'thumb','backdrop','poster'")?.map_or(ThumbSource::None, ThumbSource::Image)),
         _ => {
             if let Some(p) = art("'thumb','backdrop','poster'")? {
@@ -436,7 +444,7 @@ mod tests {
 
     /// What a list of titles says about a title's picture, and what the picture's address then sends, are decided in
     /// two places: here and in `model::summary_from_row`. They agree for every kind of title, with artwork and
-    /// without, and nothing but a home video is ever shown by a frame cut out of it.
+    /// without, and only a home video or an episode is ever shown by a frame cut out of it, never a film.
     #[test]
     fn a_title_says_it_has_a_picture_exactly_when_there_is_one_to_send() {
         let dir = tempfile::tempdir().unwrap();
@@ -482,8 +490,8 @@ mod tests {
             (title("movie", None, &["poster"], true), "nothing"),
             (title("movie", None, &["backdrop", "poster"], true), "/art/5-backdrop.jpg"),
             (title("movie", None, &["backdrop", "thumb"], true), "/art/6-thumb.jpg"),
-            // An episode: its own thumbnail and nothing else, however well its show is pictured.
-            (title("episode", Some(show), &[], true), "nothing"),
+            // An episode: its own thumbnail, or else one of its moments, however well its show is pictured.
+            (title("episode", Some(show), &[], true), "a frame"),
             (title("episode", Some(show), &["thumb"], true), "/art/8-thumb.jpg"),
             // A show or a season: its own artwork, not what an episode of it has.
             (show, "/art/1-backdrop.jpg"),

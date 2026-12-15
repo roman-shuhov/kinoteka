@@ -551,7 +551,7 @@ function extrasSection(item, ctx) {
   if (!item.extras.length) return null;
   return h('section', { class: 'section flush' }, h('h2', {}, t('Extras')),
     h('div', { class: 'scroller' }, item.extras.map((f) => wideCard({ ...item, kind: 'video', duration: f.duration, state: null, unplayed: null }, {
-      title: f.label || f.extra_label, sub: f.extra_label, image: null, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
+      title: f.label || f.extra_label, sub: f.extra_label, image: f.thumb, play: true, onclick: () => play(item, { fileId: f.id, onClose: ctx.refresh }),
     }))));
 }
 

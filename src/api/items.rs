@@ -1219,18 +1219,29 @@ pub async fn collection_art(
 pub struct MediaQuery {
     #[serde(default)]
     w: Option<u32>,
+    /// A still from a video, for its card.
+    #[serde(default)]
+    frame: Option<String>,
 }
 
-/// One of the pictures, videos or the theme of a studio's or person's page. Pictures come at the width asked for.
+/// One of the pictures, videos or the theme of a studio's or person's page. Pictures come at the width asked for;
+/// `?frame` sends a still from a video instead, cut once and kept.
 pub async fn collection_media(
     State(app): State<AppState>,
     Path((id, media)): Path<(i64, i64)>,
     Query(q): Query<MediaQuery>,
     req: axum::extract::Request,
 ) -> Result<axum::response::Response> {
-    let (path, what, _) = blocking(|| crate::subjects::media_file(&*app.db.get()?, id, media))?;
+    let (path, what, duration) = blocking(|| crate::subjects::media_file(&*app.db.get()?, id, media))?;
     if !path.is_file() {
         return Err(AppError::not_found("the file is missing in the data folder"));
+    }
+    if q.frame.is_some() {
+        if !matches!(what.as_str(), "trailer" | "interview" | "documentary") {
+            return Err(AppError::not_found("only a video has stills"));
+        }
+        let r = app.images.frame(&path, duration.unwrap_or(0.0), false, q.w.unwrap_or(480)).await?;
+        return Ok(super::play::send_rendered(r, req).await);
     }
     if matches!(what.as_str(), "photo" | "logo" | "wallpaper") {
         let r = app.images.resized(&path, q.w.unwrap_or(if what == "wallpaper" { 1280 } else { 500 })).await?;

@@ -178,7 +178,7 @@
       }
       if (d.extras && d.extras.length) {
         below.appendChild(KT.row(t('Extras'), KT.map(d.extras, function (f) {
-          var tile = KT.wide({ title: f.label || f.extra_label || t('Extra'), sub: [f.extra_label, KT.runtime(f.duration) || KT.clock(f.duration)].join('  ·  ') },
+          var tile = KT.wide({ image: f.thumb, title: f.label || f.extra_label || t('Extra'), sub: [f.extra_label, KT.runtime(f.duration) || KT.clock(f.duration)].join('  ·  ') },
             function () { KT.play(d.id, { file: f.id, extra: true, title: (f.label || f.extra_label || '') + ' · ' + d.title }); });
           tile._id = 'x' + f.id;
           return tile;

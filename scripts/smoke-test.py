@@ -588,16 +588,18 @@ def main():
         print("Images and streaming")
         st, hd, body = call("GET", f"{matrix['images']['poster'].removeprefix('/api/v1')}?w=320", raw=True)
         check("artwork is resized", st == 200 and body[:2] == b"\xff\xd8" and len(body) < 200_000)
-        # Nothing is cut out of a film or an episode to stand for it: one without artwork has no picture, and says so,
-        # so that a page writes its name on an empty card. Cutting one took a second or two a title, and a page of them
-        # held up every page asked for after it.
+        # Nothing is cut out of a film to stand for it: one without artwork has no picture, and says so, so that a page
+        # writes its name on an empty card. Cutting one took a second or two a title, and a page of them held up every
+        # page asked for after it. An episode without a thumbnail, and an extra, are shown by a moment of themselves,
+        # cut once and kept.
         solaris, episode = movies["Солярис"], s1["children_items"][0]
         st, hd, body = call("GET", f"/items/{solaris['id']}/thumb?w=480", raw=True)
         check("a film without artwork has no picture, and says so", st == 404 and solaris["images"] == {"poster": None, "backdrop": None, "thumb": None, "logo": None},
               f"{st} {solaris['images']}")
         st, hd, body = call("GET", f"/items/{episode['id']}/thumb?w=480", raw=True)
-        check("…nor has an episode: it is not shown by its show's pictures either, only its poster is its show's",
-              st == 404 and episode["images"]["thumb"] is None and episode["images"]["poster"] == bb["images"]["poster"], f"{st} {episode['images']}")
+        check("an episode without a thumbnail is shown by one of its moments, not by its show's pictures; only its poster is its show's",
+              st == 200 and body[:2] == b"\xff\xd8" and episode["images"]["thumb"] == f"/api/v1/items/{episode['id']}/thumb"
+              and episode["images"]["poster"] == bb["images"]["poster"], f"{st} {episode['images']}")
         st, hd, body = call("GET", f"{matrix['images']['thumb'] or '/none'}?w=480".removeprefix("/api/v1"), raw=True)
         check("a film's wide picture is its background", matrix["images"]["thumb"] == f"/api/v1/items/{matrix['id']}/thumb"
               and st == 200 and body[:2] == b"\xff\xd8", f"{st} {matrix['images']}")
@@ -606,7 +608,9 @@ def main():
         check("a show is shown by its own artwork, and one without any by nothing", st == 200 and shows["Breaking Bad"]["images"]["thumb"]
               and bare[0] == 404 and shows["The Expanse"]["images"]["thumb"] is None, f"{st} {bare[0]} {shows['The Expanse']['images']}")
         st, hd, body = call("GET", f"/files/{matrix['extras'][0]['id']}/frame?w=480", raw=True)
-        check("an extra has no picture cut for it either", st == 404 and all("thumb" not in e for e in matrix["extras"]), f"{st} {list(matrix['extras'][0])}")
+        check("an extra is shown by a still of itself, and a film's own file by none",
+              st == 200 and body[:2] == b"\xff\xd8" and all(e["thumb"] == f"/api/v1/files/{e['id']}/frame" for e in matrix["extras"])
+              and all(f.get("thumb") is None for f in matrix["files"]), f"{st} {matrix['extras'][0].get('thumb')}")
         st, hd, body = call("GET", f"/items/{clip['id']}/thumb?w=320", raw=True)
         check("a home video, which has nothing but itself to show, is shown by a frame of itself",
               st == 200 and body[:2] == b"\xff\xd8" and clip["images"]["thumb"] and clip["images"]["backdrop"], f"{st} {clip['images']}")

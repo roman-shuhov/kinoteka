@@ -634,6 +634,8 @@ pub fn page(conn: &Connection, collection: i64, lang: Option<&str>, items: &[Ite
                 "film": film.map(|w| json!({ "tmdb": w.tmdb, "title": w.title, "year": w.date.as_deref().and_then(|d| d.get(..4)) })),
                 "duration": m.duration,
                 "url": media_url(m.id),
+                // A still of the video for its card, cut once and kept.
+                "frame": format!("{}?frame", media_url(m.id)),
                 "poster": film.and_then(|w| w.poster.as_ref().map(|_| url(&format!("part-{}", w.tmdb)))),
             })
         })

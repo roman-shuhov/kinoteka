@@ -128,7 +128,7 @@ An item summary:
 }
 ```
 
-`series` is the series a film is part of when its library has two or more of its films, and `null` otherwise: films kept together in a folder (numbered or named alike), the set an NFO file names, or the set TMDB keeps a fetched film in; `count` is how many of its films are in this film's library. `languages` are the languages of a film's audio tracks, two-letter codes where the file's tag is a known one. `images.thumb` is the title's wide picture (a film's background, an episode's own thumbnail, a show's or season's artwork), and `null` where it has none: nothing is cut out of a film or an episode to stand for it, so a client writes the title on an empty card. A photo's is the photo, a home video's a frame of it, an album's its cover. `fetched` says the title's details came from TMDB; a film or show without it is one `POST /items/{id}/fetch/auto` can do at one click.
+`series` is the series a film is part of when its library has two or more of its films, and `null` otherwise: films kept together in a folder (numbered or named alike), the set an NFO file names, or the set TMDB keeps a fetched film in; `count` is how many of its films are in this film's library. `languages` are the languages of a film's audio tracks, two-letter codes where the file's tag is a known one. `images.thumb` is the title's wide picture (a film's background, a show's or season's artwork, an episode's own thumbnail or else a frame of it), and `null` where it has none: nothing is cut out of a film to stand for it, so a client writes the title on an empty card. A photo's is the photo, a home video's a frame of it, an album's its cover. `fetched` says the title's details came from TMDB; a film or show without it is one `POST /items/{id}/fetch/auto` can do at one click.
 
 Shows contain seasons, seasons contain episodes (`parent_id`), and every season and episode carries the show in `root_id` / `root_title`. For shows and seasons `unplayed` counts unwatched episodes. Albums contain photos and videos.
 
@@ -162,7 +162,7 @@ A studio, director or actor is fetched from TMDB after the films, once a month i
 Append `?w=<pixels>` to any image URL; the server snaps to 160, 320, 480, 780, 1280, 1920 or 3840 and caches the result.
 
 - `/images/{id}` — an artwork file (poster, backdrop, logo…).
-- `/items/{id}/thumb` — what `images.thumb` names: a film's thumbnail or background, an episode's thumbnail, a show's or season's thumbnail, background or poster, the photo itself, an album's cover, and for a home video a frame of it (the best-looking of several moments in its first half). `404` for a film, show, season or episode without such artwork.
+- `/items/{id}/thumb` — what `images.thumb` names: a film's thumbnail or background, an episode's thumbnail, a show's or season's thumbnail, background or poster, the photo itself, an album's cover, and for an episode without a thumbnail or a home video a frame of it (the best-looking of several moments in its first half, cut once and kept). `404` for a film, show or season without such artwork.
 - `/items/{id}/photo?w=0` — a photo at full size in a format any client can show (HEIC is converted).
 - `/people/{id}/image`.
 

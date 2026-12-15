@@ -258,12 +258,11 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
     let (root_poster, root_backdrop) = (own("root_poster")?, own("root_backdrop")?);
     let (poster, backdrop, thumb) = (own("poster")?, own("backdrop")?, own("thumb")?);
     // What stands for a title at `/items/{id}/thumb`, when there is something to stand for it. A photo is its own
-    // picture, a home video is shown by a frame of itself, an album by its cover. A film, a show, a season or an
-    // episode is shown by its artwork alone: nothing is cut out of the video for it, so one without artwork has
-    // no picture, and a client writes its name on an empty card.
+    // picture, a home video and an episode a frame of themselves where they have no artwork, an album its cover. A
+    // film, a show or a season is shown by its artwork alone: nothing is cut out of a film, so one without artwork
+    // has no picture, and a client writes its name on an empty card.
     let pictured = match kind.as_str() {
         "movie" => thumb.is_some() || backdrop.is_some(),
-        "episode" => thumb.is_some(),
         "show" | "season" => thumb.is_some() || backdrop.is_some() || poster.is_some(),
         _ => true,
     };
@@ -665,6 +664,9 @@ pub fn file_json(f: &FileRow) -> serde_json::Value {
         "audio": audio_list(f),
         "subtitles": subtitle_list(f),
         "chapters": p.map(|p| p.chapters.clone()).unwrap_or_default(),
+        // An extra's card shows a still of it, cut once and kept. A film's own files have none: nothing is cut out
+        // of a film.
+        "thumb": (f.role == "extra").then(|| format!("/api/v1/files/{}/frame", f.id)),
     })
 }
 
