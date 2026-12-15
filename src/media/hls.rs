@@ -143,7 +143,7 @@ fn as_planned(start: f64, end: f64, planned: (f64, Option<f64>), first: bool, sl
 fn starts_anew(segment: &[u8]) -> bool {
     let mut picture: Vec<u8> = Vec::new();
     let mut pid = None;
-    for packet in segment.chunks_exact(188) {
+    for packet in segment.as_chunks::<188>().0 {
         if packet[0] != 0x47 {
             return true;
         }
