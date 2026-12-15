@@ -611,7 +611,7 @@ mod tests {
             (Method::GET, Some("/tv/"), "/tv/"),
             (Method::HEAD, Some("/tv/hello"), "/tv/hello"),
             (Method::GET, None, "/tv/js/base.js"),
-            (Method::GET, None, "/js/old-browser.js"),
+            (Method::GET, None, "/js/to-tv.js"),
         ] {
             assert_eq!(need(&method, pattern, path), Need::Anyone, "{method} {path}");
         }

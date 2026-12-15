@@ -941,8 +941,10 @@ def main():
               st == 200 and json.loads(hello) == {"product": "kinoteka", "tv": 1} and hd.get("Access-Control-Allow-Origin") == "*", f"{st} {hello[:120]}")
         check("and that is all it is: nothing is taken there", dl("POST", "/tv/hello", "{}", headers={"Content-Type": "application/json"})[0] in (403, 405))
         st, _, client = dl("GET", "/")
-        check("a browser too old for the web client is sent to the television pages",
-              st == 200 and b'<script nomodule src="/js/old-browser.js">' in client and b"/tv/" in dl("GET", "/js/old-browser.js")[2])
+        sender = dl("GET", "/js/to-tv.js")[2]
+        check("the web client's page starts with the script that sends a television, or a browser too old for it, to those pages",
+              st == 200 and client.index(b'<script src="/js/to-tv.js">') < client.index(b'type="module"')
+              and b"location.replace('/tv/')" in sender and b"Tizen|Web0S" in sender and b"=>" not in sender, f"{st}")
         call("PUT", "/access", {"home": "signin"}, headers=owner)
 
         print("Playing on a television")

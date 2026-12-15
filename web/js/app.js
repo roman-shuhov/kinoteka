@@ -21,7 +21,8 @@ const searchInput = document.getElementById('search-input');
 const state = { libraries: [], cleanups: [], timers: [], token: 0, scroll: new Map(), trail: [], tab: null };
 
 history.scrollRestoration = 'manual';
-// Larger type on televisions; `?tv=1` or `?tv=0` in the address overrides the guess and is remembered.
+// Larger type for a television: `?tv=1` or `?tv=0` in the address says which, and is remembered. Without either, a
+// television's browser never gets here: to-tv.js, loaded first, has sent it to the television pages (/tv/).
 {
   const forced = new URLSearchParams(location.search).get('tv');
   try {
@@ -29,7 +30,7 @@ history.scrollRestoration = 'manual';
   } catch { /* storage unavailable */ }
   let saved = null;
   try { saved = localStorage.getItem('tv'); } catch { /* storage unavailable */ }
-  const guess = /\b(TV|SmartTV|SMART-TV|Tizen|Web0S|WebOS|AFT[A-Z]|BRAVIA|CrKey|AppleTV|GoogleTV|HbbTV)\b/.test(navigator.userAgent);
+  const guess = /\b(TV|SmartTV|SMART-TV|Tizen|Web0S|WebOS|NetCast|NETTV|VIDAA|AFT[A-Z0-9]+|BRAVIA|CrKey|Chromecast|AppleTV|GoogleTV|HbbTV)\b/.test(navigator.userAgent);
   document.documentElement.classList.toggle('tv', saved !== null ? saved === '1' : guess);
 }
 document.getElementById('settings-link').append(icon('gear'));

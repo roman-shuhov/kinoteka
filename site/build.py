@@ -60,10 +60,10 @@ def demo(again):
 def web_client(dest):
     """The web client under /demo: its absolute paths moved there, and the demo's script loaded before it."""
     # The television pages stay out of it: they ask a server, and the demo is the web client on recorded answers.
-    shutil.copytree(ROOT / "web", dest, ignore=shutil.ignore_patterns("manifest.webmanifest", "tv", "old-browser.js"))
+    shutil.copytree(ROOT / "web", dest, ignore=shutil.ignore_patterns("manifest.webmanifest", "tv", "to-tv.js"))
     index = (dest / "index.html").read_text()
     index = index.replace('<link rel="manifest" href="/manifest.webmanifest">\n', "")
-    index = index.replace('<script nomodule src="/js/old-browser.js"></script>\n', "")
+    index = index.replace('<script src="/js/to-tv.js"></script>\n', "")
     for path in ("/icon.svg", "/icon-180.png", "/fonts/", "/app.css", "/vendor/", "/js/app.js"):
         index = index.replace(f'"{path}', f'"/demo{path}')
     index = index.replace("<title>Kinoteka</title>", "<title>Kinoteka demo</title>\n<meta name=\"description\" content=\"Kinoteka's web client on a library of public-domain films, in your browser.\">")
