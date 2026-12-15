@@ -25,7 +25,7 @@ What exists today is in the README. This is what is planned next, roughly in ord
 - Choosing a channel's sound track, and its subtitles where it carries them.
 - One connection to the provider for a channel watched and recorded at the same time, and a limit on how many a subscription allows at once.
 - A series recorded every time it is on.
-- The provider's library of films and series (Edem's VPortal, say) as a library of its own.
+- The provider's library of films and series (Edem's VPortal, say): done in the server and the web client, as the Online tab. Still to do: meet a real portal (it is tested against a stand-in), its films on the television pages and in the apps, and a film of it kept on a device or played on a television.
 
 ## Library
 

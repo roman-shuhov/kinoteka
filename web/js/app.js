@@ -16,6 +16,7 @@ import { searchAssist } from './searchbox.js';
 import { prefs, startPage } from './browse.js';
 import { calendarView } from './calendar.js';
 import { live, loadLive, liveView, channelView, recordedView, recordedName } from './live.js';
+import { online, loadOnline, onlineView, onlineItemView } from './portal.js';
 
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
@@ -105,6 +106,8 @@ function paintTabs(current) {
     ...state.libraries.filter((l) => l !== start.only && l !== recorded).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
     live.channels ? tab('live', t('Live TV'), '#/live') : null,
     recorded ? tab(`library/${recorded.id}`, recordedName(recorded), `#/library/${recorded.id}`) : null,
+    // The provider's library of films, beside its channels.
+    online.set ? tab('online', t('Online'), '#/online') : null,
     tab('collections', t('Collections'), '#/collections'),
     // Every film of a year, a month or a week, the library's and the rest: only where there are films.
     start.kind === 'movie' ? tab('calendar', t('Release calendar'), '#/calendar') : null,
@@ -114,8 +117,9 @@ function paintTabs(current) {
 }
 
 async function loadLibraries() {
-  // With the libraries, whether there is any television: its channels and its recordings have tabs of their own.
-  const [libs] = await Promise.all([api.get('/libraries'), loadLive()]);
+  // With the libraries, whether there is any television (its channels and its recordings have tabs of their own)
+  // and a provider's library of films.
+  const [libs] = await Promise.all([api.get('/libraries'), loadLive(), loadOnline()]);
   state.libraries = libs.libraries;
   state.librariesAt = Date.now();
   paintTabs();
@@ -172,6 +176,7 @@ async function render({ keepScroll = false, restore = false } = {}) {
       break;
     }
     case 'live': tab = 'live'; view = parts[1] === 'channel' && parts[2] ? channelView(ctx, parts[2]) : liveView(ctx); break;
+    case 'online': tab = 'online'; view = parts[1] === 'item' && parts[2] ? onlineItemView(ctx, parts[2]) : onlineView(ctx); break;
     case 'item': tab = state.tab; view = views.itemView(ctx, parts[1]); break;
     case 'person': tab = state.tab; view = views.personView(ctx, parts[1]); break;
     case 'collections': tab = 'collections'; view = views.collectionsView(ctx); break;
@@ -203,7 +208,7 @@ async function render({ keepScroll = false, restore = false } = {}) {
   main.replaceChildren(el);
   scrollTo(0, y);
   if (focused) refocus(focused);
-  const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search'), calendar: t('Release calendar') };
+  const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search'), calendar: t('Release calendar'), online: parts[1] ? '' : t('Online') };
   const h1 = main.querySelector('h1');
   document.title = `${titles[parts[0]] || (h1 ? h1.firstChild.textContent : '') || t('Home')} — Kinoteka`.replace(/^Home — /, '');
 }

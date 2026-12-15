@@ -11,6 +11,7 @@ pub mod items;
 pub mod library;
 pub mod live;
 pub mod play;
+pub mod portal;
 pub mod system;
 
 use crate::access::{has_proxy_headers, Access, Reason, Seen};
@@ -64,6 +65,8 @@ pub struct App {
     pub dlna: crate::dlna::Dlna,
     /// Live television: playlists and their guides, the channels being watched, and recordings.
     pub live: Arc<crate::live::Live>,
+    /// The provider's library of films and series: its answers, pictures and the films being relayed.
+    pub portal: Arc<crate::portal::Portal>,
     /// Accounts, sessions and the access switches.
     pub auth: Auth,
     /// Phones and televisions paired at home.
@@ -264,6 +267,22 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
             Need::Viewer
         }
         "/live/channels/{id}/play" if *method == Method::POST => Need::Viewer,
+        // The provider's library: whoever may watch browses it and plays from it (on the home network: the
+        // handlers see to that). Setting it up and checking it need an admin.
+        "/portal"
+        | "/portal/root"
+        | "/portal/list"
+        | "/portal/search"
+        | "/portal/item/{id}"
+        | "/portal/continue"
+        | "/portal/picture/{id}"
+        | "/portal/relay/{id}/{n}"
+            if read =>
+        {
+            Need::Viewer
+        }
+        "/portal/play" | "/portal/progress" if *method == Method::POST => Need::Viewer,
+        "/portal/relay/{id}" if *method == Method::DELETE => Need::Viewer,
         "/live/channels/{id}/favorite" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/live/play/{id}" if *method == Method::DELETE => Need::Viewer,
         // Pairing is for whoever may watch at home; the handler refuses it from outside.
@@ -624,6 +643,19 @@ pub fn router(state: AppState) -> Router {
         .route("/live/recordings", get(live::recordings).post(live::record))
         .route("/live/recordings/{id}", delete(live::recording_remove))
         .route("/live/recordings/{id}/stop", post(live::recording_stop))
+        .route("/portal", get(portal::summary))
+        .route("/portal/source", put(portal::source_set).delete(portal::source_remove))
+        .route("/portal/check", post(portal::check))
+        .route("/portal/root", get(portal::root))
+        .route("/portal/list", get(portal::list))
+        .route("/portal/search", get(portal::search))
+        .route("/portal/item/{id}", get(portal::item))
+        .route("/portal/continue", get(portal::to_continue))
+        .route("/portal/picture/{id}", get(portal::picture))
+        .route("/portal/play", post(portal::play))
+        .route("/portal/progress", post(portal::progress))
+        .route("/portal/relay/{id}", delete(portal::relay_close))
+        .route("/portal/relay/{id}/{n}", get(portal::relay_part))
         .route("/dlna", get(crate::dlna::status))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
@@ -714,6 +746,37 @@ mod tests {
             (Method::POST, "/live/recordings/{id}/stop"),
             (Method::POST, "/live/channels"),
             (Method::PUT, "/live/play/{id}"),
+        ] {
+            assert_eq!(need_of(method.clone(), pattern), Need::Admin, "{method} {pattern}");
+        }
+    }
+
+    #[test]
+    fn whoever_watches_may_open_the_providers_library_and_only_an_admin_sets_it_up() {
+        let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/portal");
+        for (method, pattern) in [
+            (Method::GET, "/portal"),
+            (Method::GET, "/portal/root"),
+            (Method::GET, "/portal/list"),
+            (Method::GET, "/portal/search"),
+            (Method::GET, "/portal/item/{id}"),
+            (Method::GET, "/portal/continue"),
+            (Method::GET, "/portal/picture/{id}"),
+            (Method::POST, "/portal/play"),
+            (Method::POST, "/portal/progress"),
+            (Method::GET, "/portal/relay/{id}/{n}"),
+            (Method::DELETE, "/portal/relay/{id}"),
+        ] {
+            assert_eq!(need_of(method.clone(), pattern), Need::Viewer, "{method} {pattern}");
+        }
+        // The line holds the subscription's key; the check says what the portal answers.
+        for (method, pattern) in [
+            (Method::PUT, "/portal/source"),
+            (Method::DELETE, "/portal/source"),
+            (Method::GET, "/portal/source"),
+            (Method::POST, "/portal/check"),
+            (Method::POST, "/portal/item/{id}"),
+            (Method::PUT, "/portal/progress"),
         ] {
             assert_eq!(need_of(method.clone(), pattern), Need::Admin, "{method} {pattern}");
         }

@@ -318,7 +318,7 @@ impl Session {
                 }
             } else {
                 run.failures += 1;
-                let log = run.stderr.lock().unwrap().trim().to_string();
+                let log = self.spec.told_safely(run.stderr.lock().unwrap().trim());
                 if run.used_hw && run.head.is_none() {
                     // Hardware encoding did not even start: use software from now on.
                     tracing::warn!("hardware transcode failed, falling back to software: {log}");
@@ -362,7 +362,7 @@ impl Session {
         tokio::fs::create_dir_all(&self.dir).await?;
         let use_hw = self.spec.vaapi.is_some() && !self.hw_disabled.load(Ordering::Relaxed);
         let args = self.spec.ffmpeg_args(n, &self.dir, use_hw);
-        tracing::debug!("ffmpeg {}", args.join(" "));
+        tracing::debug!("ffmpeg {}", self.spec.told_safely(&args.join(" ")));
         let mut cmd = tokio::process::Command::new(&mgr.ffmpeg);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(target_os = "linux")]

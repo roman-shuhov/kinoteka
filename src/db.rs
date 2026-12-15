@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -350,6 +350,41 @@ CREATE UNIQUE INDEX live_recordings_once ON live_recordings(channel_id, start) W
 CREATE INDEX live_recordings_state ON live_recordings(state, start);
 "#;
 
+/// Version 15: a provider's library of films and series (a "portal", such as Edem's VPortal). What the portal lists
+/// is kept for a client to be given numbers instead: the requests that open its folders, films and series, the
+/// addresses of its streams and pictures. With them, what is known of each thing it listed, and where each was
+/// left off.
+const SCHEMA_V15: &str = r#"
+CREATE TABLE portal_refs(
+  id INTEGER PRIMARY KEY,
+  hash TEXT NOT NULL UNIQUE,             -- of the body: the same request is the same number, every time it is listed
+  body TEXT NOT NULL,                    -- {"r": the request that opens it, "u": its stream's address} or {"i": a picture's address}
+  seen_at INTEGER NOT NULL
+);
+CREATE TABLE portal_items(
+  ref INTEGER PRIMARY KEY REFERENCES portal_refs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,                    -- folder | film | series
+  title TEXT NOT NULL,
+  year INTEGER,
+  description TEXT,
+  duration INTEGER,                      -- minutes, as the portal says
+  age INTEGER,
+  adult INTEGER NOT NULL DEFAULT 0,
+  poster INTEGER,                        -- portal_refs of its pictures
+  wide INTEGER,
+  series INTEGER,                        -- for an episode: the series it was listed in…
+  season INTEGER,                        -- …and the season, where the series has seasons
+  seen_at INTEGER NOT NULL
+);
+CREATE TABLE portal_progress(
+  ref INTEGER PRIMARY KEY REFERENCES portal_refs(id) ON DELETE CASCADE,
+  position REAL NOT NULL,
+  duration REAL NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX portal_progress_recent ON portal_progress(updated_at);
+"#;
+
 /// Version 11: studios, directors and actors as subjects of collections of their own: what TMDB tells about each (a
 /// studio's history, a person's life, every film of theirs), and their pictures, theme and videos, kept in the data
 /// folder. TMDB's ids of studios, and how well known a person is, come with every fetch of a title.
@@ -559,6 +594,9 @@ impl Db {
                 }
                 if version < 14 {
                     tx.execute_batch(SCHEMA_V14)?;
+                }
+                if version < 15 {
+                    tx.execute_batch(SCHEMA_V15)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

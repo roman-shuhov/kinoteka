@@ -132,7 +132,7 @@ pub fn host_of(url: &str) -> Option<(String, u16)> {
 }
 
 /// An address on this machine or on a home network: nothing a stranger's playlist should send the server to.
-fn inner(ip: IpAddr) -> bool {
+pub(crate) fn inner(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(a) => {
             let [first, second, ..] = a.octets();
@@ -152,7 +152,7 @@ fn inner(ip: IpAddr) -> bool {
     }
 }
 
-fn resolve(host: &str, port: u16) -> Vec<IpAddr> {
+pub(crate) fn resolve(host: &str, port: u16) -> Vec<IpAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return vec![ip];
     }
@@ -177,11 +177,16 @@ pub fn may_fetch(source: &str, target: &str) -> bool {
 
 /// What ffmpeg or a library said went wrong, without the addresses it quotes: they hold the subscription's key.
 pub fn without_addresses(text: &str) -> String {
+    addresses_as(text, "the channel's address")
+}
+
+/// The same, each address said as `word`.
+pub fn addresses_as(text: &str, word: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
         out.push_str(&rest[..at]);
-        out.push_str("the channel's address");
+        out.push_str(word);
         let end = rest[at..].find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '>' | ')')).map(|n| at + n).unwrap_or(rest.len());
         // A sentence's own full stop or colon after the address stays with the sentence.
         let address = &rest[at..end];
@@ -212,7 +217,7 @@ fn get(url: &str, what: &str, whole: Duration) -> Result<ureq::Response> {
     }
 }
 
-fn read_capped(reader: impl Read, cap: u64, what: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_capped(reader: impl Read, cap: u64, what: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(cap + 1).read_to_end(&mut bytes).map_err(|_| AppError::unavailable(format!("{what} broke off while it was being read")))?;
     if bytes.len() as u64 > cap {

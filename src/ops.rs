@@ -51,6 +51,8 @@ impl Kind {
         match parts.as_slice() {
             ["files", _, "stream"]
             | ["hls", _, _]
+            | ["live", "play", _, _]
+            | ["portal", "relay", _, _]
             | ["cast", "media", ..]
             | ["collections", _, "theme"]
             | ["collections", _, "media", _] => Kind::Media,
@@ -60,6 +62,8 @@ impl Kind {
             | ["people", _, "image"]
             | ["collections", _, "art", _]
             | ["calendar", "picture"]
+            | ["live", "channels", _, "logo"]
+            | ["portal", "picture", _]
             | ["connect", "qr.svg"] => Kind::Pictures,
             _ => Kind::Data,
         }
@@ -411,6 +415,12 @@ mod tests {
             ("/api/v1/cast/media/key/film.mp4", Kind::Media),
             ("/api/v1/collections/4/media/9", Kind::Media),
             ("/dlna/media/7/film.mkv", Kind::Media),
+            ("/api/v1/live/play/abc/seg-12.ts", Kind::Media),
+            ("/api/v1/live/channels/3/logo", Kind::Pictures),
+            ("/api/v1/live/channels", Kind::Data),
+            ("/api/v1/portal/relay/abc/0", Kind::Media),
+            ("/api/v1/portal/picture/12", Kind::Pictures),
+            ("/api/v1/portal/list", Kind::Data),
         ] {
             assert_eq!(Kind::of(path), kind, "{path}");
         }

@@ -1,4 +1,5 @@
-// Settings: libraries, access, the opt-in fetch, playback, live television, plugins, hooks and updates.
+// Settings: libraries, access, the opt-in fetch, playback, live television and the provider's library of films,
+// plugins, hooks and updates.
 
 import { api } from './api.js';
 import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
@@ -7,6 +8,7 @@ import { themePref } from './music.js';
 import { fetchDetails, mediaCost } from './editor.js';
 import { LIVE } from './castbar.js';
 import { t, tn, tServer, followSetting, language, LANGUAGES } from './i18n.js';
+import { onlineSection } from './portal.js';
 
 const KINDS = { movies: t('Movies'), shows: t('TV shows'), photos: t('Photos'), homevideos: t('Home videos') };
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
@@ -632,7 +634,9 @@ function liveSection(ctx, data, groups, settings) {
   const guide = h('input', { type: 'text', inputmode: 'url', placeholder: 'http://…/epg.xml.gz', autocomplete: 'off', spellcheck: 'false' });
   const file = h('input', { type: 'file', accept: '.m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl', hidden: true });
   const added = (r) => {
-    toast(tn(r.channels, 'Added {0} channel', 'Added {0} channels'));
+    // A provider's line for its library of films, pasted here: the server set that library up instead.
+    if (r.portal) toast(t('That line is a library of films and series: it is under Online now'));
+    else toast(tn(r.channels, 'Added {0} channel', 'Added {0} channels'));
     ctx.reload();
   };
   const add = (e) => {
@@ -976,10 +980,10 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
     api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null),
-    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] }))]);
+    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null)]);
   // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
   const apps = paired.devices.filter((d) => d.platform !== 'dlna');
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
@@ -996,6 +1000,7 @@ export async function settingsView(ctx) {
       fetchSection(ctx, settings, info),
       playbackSection(ctx, settings, info),
       liveSection(ctx, television, groups.groups, settings),
+      onlineSection(ctx, library),
       televisionsSection(ctx, cast),
       dlnaSection(ctx, dlna, settings, tvs),
       devicesSection(ctx, reach, apps, access.outside),

@@ -69,15 +69,35 @@ export function autoVersion(files) {
 }
 
 /**
+ * A film of the provider's library in the shape the player knows a title by. `p` is what it was started with,
+ * `ep` the film or episode now playing; `p.list`, the episodes it is among, says which comes next.
+ */
+function portalDetail(p, ep = p) {
+  const list = p.list || [];
+  const at = list.findIndex((e) => e.id === ep.id);
+  return {
+    id: ep.id, kind: 'portal', title: ep.title, year: ep.year,
+    root_title: ep.series_title || p.series_title || '',
+    images: { poster: ep.poster || ep.picture || p.poster || null },
+    state: { position: ep.position || 0, played: !!ep.watched },
+    files: [{ id: 0, role: 'main', audio: [], subtitles: [] }],
+    next: at >= 0 && at + 1 < list.length ? list[at + 1] : null,
+  };
+}
+
+/**
  * Plays an item. `opts.start` is a position in seconds; without it playback
  * resumes where it stopped. `opts.fileId` picks a version or an extra; without it a film in several versions plays
  * the one `autoVersion` picks, on a television the first.
- * `opts.tv`, a television from /cast, plays it there instead: the player opens as its remote.
+ * `opts.tv`, a television from /cast, plays it there instead: the player opens as its remote. `opts.portal` is a
+ * film of the provider's library (portal.js): asked for, and kept track of, by its own number.
  */
 export async function playItem(item, opts = {}) {
   if (current) return;
-  let detail = item.files ? item : await api.get(`/items/${item.id}`);
-  let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId)) || (opts.tv ? detail.files[0] : autoVersion(detail.files));
+  const portal = opts.portal || null;
+  let detail = portal ? portalDetail(portal) : item.files ? item : await api.get(`/items/${item.id}`);
+  let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId))
+    || (opts.tv || portal ? detail.files[0] : autoVersion(detail.files));
   if (!file) throw new Error(t('There is no playable file for this item.'));
   const isExtra = file.role !== 'main';
   let start = opts.start;
@@ -91,7 +111,9 @@ export async function playItem(item, opts = {}) {
     tv: null, tvTimer: 0, tvTick: 0, airplayOn: false, loadAt: 0,
     // How it travels: the quality asked of a television, the server's count of what this device fetched, how far
     // away the server is, and whether to show any of it in the corner.
-    tvQuality: 'auto', flow: null, away: distance(), stats: statsWanted(), statsTimer: 0 };
+    tvQuality: 'auto', flow: null, away: distance(), stats: statsWanted(), statsTimer: 0,
+    // Which of the versions the provider gives a film in ("HD", "1080p"…), once one is chosen.
+    version: portal ? portal.version || null : null };
   // A television. The server plays on a Chromecast, or a television with Google Cast, by itself, and this
   // page is then only its remote: any browser will do, and the film plays on when this device sleeps.
   // Safari, and every browser on an iPhone or iPad, can also hand what plays here to an AirPlay device,
@@ -115,6 +137,8 @@ export async function playItem(item, opts = {}) {
     title: t('Audio, subtitles and quality'), onclick: () => toggleMenu() }, icon('gear'));
   // Lists the televisions the server knows, and AirPlay where the browser has it.
   const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Play on a television'), title: t('Play on a television'), onclick: () => toggleTvMenu() }, icon('tv'));
+  // A television is handed a file of the library: a film of the provider's is not one.
+  if (portal) tvBtn.hidden = true;
   const onTvText = h('span', {});
   const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), onTvText);
   // A few numbers in a corner of the picture, for whoever asked for them. It takes no presses and sits clear of
@@ -334,6 +358,9 @@ export async function playItem(item, opts = {}) {
     } else if (detail.kind === 'episode') {
       title.textContent = detail.title;
       subtitle.textContent = `${detail.root_title || ''}  ${fmt.episode(detail)}`.trim();
+    } else if (detail.kind === 'portal') {
+      title.textContent = detail.title;
+      subtitle.textContent = detail.root_title || (detail.year ? String(detail.year) : '');
     } else {
       title.textContent = detail.title;
       subtitle.textContent = detail.year ? String(detail.year) : '';
@@ -352,6 +379,7 @@ export async function playItem(item, opts = {}) {
   function dropSource() {
     if (st.hls) { st.hls.destroy(); st.hls = null; }
     if (st.info && st.info.session) api.del(`/hls/${st.info.session}`).catch(() => {});
+    if (st.info && st.info.relay) api.del(`/portal/relay/${st.info.relay}`).catch(() => {});
     st.flow = null;
     video.removeAttribute('src');
     video.querySelectorAll('track').forEach((track) => track.remove());
@@ -370,17 +398,20 @@ export async function playItem(item, opts = {}) {
     mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t('Loading') }));
     let info;
     try {
-      info = await api.post(`/files/${file.id}/playback`, { caps: capabilities(), audio: st.audio, quality: st.quality, start: at, force_transcode: st.force });
+      const asked = { caps: capabilities(), audio: st.audio, quality: st.quality, start: at, force_transcode: st.force };
+      info = portal ? await api.post('/portal/play', { id: detail.id, version: st.version, ...asked }) : await api.post(`/files/${file.id}/playback`, asked);
     } catch (e) {
       notice(t('This cannot be played'), e.message, { label: t('Try again'), run: () => load(at) });
       return;
     }
     if (st.closed) {
       if (info.session) api.del(`/hls/${info.session}`).catch(() => {});
+      if (info.relay) api.del(`/portal/relay/${info.relay}`).catch(() => {});
       return;
     }
     dropSource();
     st.info = info;
+    if (portal) st.version = info.version || null;
     st.duration = info.duration || 0;
     st.audio = info.audio_selected;
     seek.setAttribute('aria-valuemax', String(Math.round(st.duration)));
@@ -601,6 +632,11 @@ export async function playItem(item, opts = {}) {
       h('h3', { title: note ? `${name}: ${note}` : name }, icon(glyph), h('span', { class: 'sr-only' }, name), note ? h('small', {}, note) : null),
       h('div', { class: 'picks' }, items));
     const columns = [];
+    // The versions the provider gives a film of its library in: another one is asked for from where the film is.
+    if (info.versions && info.versions.length > 1) {
+      columns.push(column('version', 'film', t('Version'), null,
+        info.versions.map((v) => item(v, v === st.version, () => { st.version = v; load(video.currentTime); }))));
+    }
     if (info.audio.length > 1) {
       columns.push(column('audio', 'sound', t('Audio'), null,
         info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
@@ -701,10 +737,13 @@ export async function playItem(item, opts = {}) {
     if (isExtra || !st.started || st.tv) return;
     const body = { position: video.currentTime || 0, duration: st.duration || video.duration || 0, event };
     st.lastReport = Date.now();
+    // A film of the provider's library is kept track of by its own number, beside the library's.
+    const path = portal ? '/portal/progress' : `/items/${detail.id}/progress`;
+    const sent = portal ? { id: detail.id, position: body.position, duration: body.duration } : body;
     if (event === 'stop' && navigator.sendBeacon) {
-      navigator.sendBeacon(`/api/v1/items/${detail.id}/progress`, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+      navigator.sendBeacon(`/api/v1${path}`, new Blob([JSON.stringify(sent)], { type: 'application/json' }));
     } else {
-      api.post(`/items/${detail.id}/progress`, body).catch(() => {});
+      api.post(path, sent).catch(() => {});
     }
   }
   video.addEventListener('playing', () => {
@@ -763,6 +802,14 @@ export async function playItem(item, opts = {}) {
     if (!next) return;
     report('stop');
     st.started = false;
+    if (portal) {
+      detail = portalDetail(portal, next);
+      st.audio = null;
+      st.version = null;
+      describe();
+      load(0);
+      return;
+    }
     detail = await api.get(`/items/${next.id}`);
     file = tv ? detail.files[0] : autoVersion(detail.files);
     st.audio = null;

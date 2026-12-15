@@ -68,6 +68,11 @@ pub struct SourceBody {
 /// `POST /live/sources`: adds a playlist by its link or as a file. It is read before the answer, so that a link
 /// that does not hold channels is refused with the reason; its guide follows in the background.
 pub async fn source_add(State(app): State<AppState>, Json(body): Json<SourceBody>) -> Result<Json<Value>> {
+    // A provider's line for its library of films, pasted where playlists go: it is that library that is set.
+    if let Some(line) = body.url.as_deref().map(str::trim).filter(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("portal::"))) {
+        let set = blocking(|| crate::portal::set_link(&app, line))?;
+        return Ok(Json(json!({ "portal": true, "host": set["host"] })));
+    }
     let app2 = app.clone();
     let added = tokio::task::spawn_blocking(move || {
         let given = match (body.url.as_deref().map(str::trim).filter(|u| !u.is_empty()), body.text.as_deref()) {

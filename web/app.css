@@ -1032,3 +1032,31 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
   .ops-grid th:last-child, .ops-grid td:last-child { padding-right: 0; }
   .ops-grid .wide, .ops-grid td.wide.bad { display: none; }
 }
+
+/* ── The provider's library of films (Online) ─────────────────────────── */
+/* Its sections as chips, its filters as menus beside them; then what the chosen one holds, as posters. */
+.online > .note { margin-bottom: 1rem; }
+.online .row { margin: 0 calc(-1 * var(--pad)) 1.4rem; }
+.online-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: 1.2rem; }
+.online-bar .genre-row { margin: 0; flex: 1 1 20rem; min-width: 0; }
+.online-filters { display: flex; flex-wrap: wrap; gap: .5rem; flex: none; }
+.online-filters .filter { display: block; }
+.online-filters select { width: auto; min-width: 8.5rem; max-width: 16rem; min-height: 2.3rem; padding-top: .3rem; padding-bottom: .3rem; }
+/* A film's page: without a picture behind it, its poster does not wait half a screen down. */
+.hero.bare .hero-body { padding-top: 2.2rem; }
+.hero-text .version { display: inline-flex; align-items: center; gap: .5rem; color: var(--ink-2); font-size: .9375rem; }
+.hero-text .version select { width: auto; min-height: 2.6rem; }
+.online-filters .filter.on select { border-color: var(--brass); color: var(--ink); }
+.online .list-head { font-size: 1.3125rem; font-weight: 500; margin-bottom: .9rem; }
+.card.folder .blank { flex-direction: column; gap: .6rem; }
+.card.folder .blank svg { width: 1.6rem; height: 1.6rem; fill: none; stroke: var(--brass); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.art .age { position: absolute; left: .4rem; bottom: .4rem; padding: 0 .35rem; border-radius: 4px; font-size: .75rem; font-weight: 600;
+  background: rgb(8 20 16 / .78); color: var(--ink-2); }
+.art:has(.progress) .age { bottom: .9rem; }
+/* What the check found, a line each, with a mark that says how it went. */
+.list.check-lines { margin: .9rem 0; }
+.list.check-lines > li { flex-wrap: nowrap; align-items: baseline; padding: .55rem 1rem; }
+.list.check-lines .mark-line { flex: none; width: 1.1rem; color: var(--ink-3); font-weight: 600; }
+.list.check-lines li.good .mark-line { color: var(--glass); }
+.list.check-lines li.bad .mark-line, .list.check-lines li.bad .main span { color: var(--alarm); }
+.settings .switch + .live-add { margin-top: 1.1rem; }

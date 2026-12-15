@@ -7,7 +7,9 @@ bundles through the public API. A second server, pointed at local stand-ins
 for TMDB, the theme database and yt-dlp, checks pulling extras and music,
 names in Cyrillic, and fetching details in the language a title is named in;
 and, against a stand-in television provider (scripts/fake-tv-provider.py),
-live television: a playlist and its guide, watching, and recording.
+live television: a playlist and its guide, watching, and recording; and against
+a stand-in provider's library of films (scripts/fake-portal.py), browsing it and
+playing from it through the server.
 
     python3 scripts/smoke-test.py [--binary target/debug/kinoteka] [--media DIR] [--keep]
 
@@ -1536,7 +1538,7 @@ def main():
         # And one that writes down what live television does.
         tv_events = os.path.join(tmp, "tv-events.txt")
         with open(os.path.join(data2, "plugins", "television.py"), "w") as f:
-            f.write("# kinoteka: events=live.*, recording.*\nimport json, sys\ne = json.load(sys.stdin)\n"
+            f.write("# kinoteka: events=live.*, recording.*, portal.*\nimport json, sys\ne = json.load(sys.stdin)\n"
                     f"open({tv_events!r}, 'a').write(e['event'] + '\\n')\n")
         env2 = {**os.environ, "KINOTEKA_TMDB_API": far + "/3", "KINOTEKA_TMDB_IMG": far + "/t/p", "KINOTEKA_THEMES_API": far + "/themes",
                 "KINOTEKA_IP_LOOKUP": f"{far}/ip-gone,{far}/ip"}
@@ -2980,6 +2982,241 @@ def main():
                   gone_now.get("channels") == 0 and gone_now.get("sources") == 0 and cut.get("id") in recordings() and tv_stats()["channels"]["101"]["open"] == 0, str(gone_now)[:200])
         finally:
             provider.terminate()
+
+        print("The provider's library of films (second server, a stand-in portal)")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            vp_port = sock.getsockname()[1]
+        vp_key = "p0rtal-key-n0body-sees"
+        vp = f"http://127.0.0.1:{vp_port}"
+        vp_media = os.path.join(tmp, "portal-media")
+        portal_stand_in = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-portal.py"), "--port", str(vp_port), "--key", vp_key,
+                                            "--media", vp_media], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        fussy = None
+        try:
+            vp_line = portal_stand_in.stdout.readline().strip()
+
+            def vp_stats():
+                with urllib.request.urlopen(vp + "/stats", timeout=10) as r:
+                    return json.loads(r.read())
+
+            # Everything a client is told, to see at the end that neither the key nor a film's address is in any of it.
+            heard_by_clients = []
+
+            def portal(method, path="", body=None, headers=home, raw=False):
+                r = call(method, "/portal" + path, body, headers=headers, raw=raw)
+                heard_by_clients.append(r[2].decode(errors="replace") if raw and r[2][:1] in (b"{", b"#", b"[") else "" if raw else json.dumps(r, ensure_ascii=False))
+                return r
+
+            def fetch(url, headers=home):
+                st, hd, body = call("GET", url.replace("/api/v1", "", 1), headers=headers, raw=True)
+                heard_by_clients.append(body.decode(errors="replace") if body[:1] in (b"{", b"#") else "")
+                return st, hd, body
+
+            def uris(text):
+                return [l for l in text.decode(errors="replace").splitlines() if l and not l.startswith("#")]
+
+            check("the stand-in portal is up", vp_line.startswith("portal::[key:") and vp_stats()["posts"] == 0, vp_line)
+            r = portal("PUT", "/source", {"line": vp + "/api/v1/"})
+            check("a line that is not a portal's is refused, and what one looks like is said", r.get("http_error") == 400 and "portal::[key:" in r.get("body", ""), str(r)[:200])
+            none_yet = portal("GET")
+            set_ = portal("PUT", "/source", {"line": vp_line.replace("[", "%5B").replace("]", "%5d")})
+            told = portal("GET")
+            check("the portal's line is taken however it was pasted, and the server says only where the library is",
+                  none_yet.get("set") is False and set_.get("host") == "127.0.0.1" and told.get("set") is True and told.get("watchable") is True
+                  and told.get("host") == "127.0.0.1" and vp_key not in json.dumps(told), str(none_yet) + str(told))
+            root = portal("GET", "/root")
+            sections = {s["title"]: s for s in root.get("sections", [])}
+            check("the library's first page is its sections, its filters with their choices, and whether it searches",
+                  list(sections) == ["Фильмы", "Сериалы", "Мультфильмы", "Для взрослых"]
+                  and [(f["title"], f["by"], len(f["choices"])) for f in root.get("filters", [])] == [("Жанры", "genre", 2), ("Годы", "years", 2)]
+                  and root.get("search") is True and vp_stats()["ways"] == {"json": 1}, str(root)[:400])
+            films = portal("GET", f"/list?id={sections['Фильмы']['id']}")
+            more = portal("GET", f"/list?id={films.get('next')}") if films.get("next") else {}
+            check("a section is listed a page at a time, by the numbers the server gives",
+                  len(films.get("items", [])) == 100 and films.get("count") == 130 and len(more.get("items", [])) == 30 and more.get("next") is None
+                  and [i["title"] for i in films["items"][:3]] == ["Брат", "Москва слезам не верит", "Ирония судьбы"]
+                  and films["items"][0]["year"] == 2024 and films["items"][0]["duration"] == 96 and films["items"][0]["age"] == 6
+                  and films["items"][0]["description"] == "Фильм номер 1.\nСнят для проверки." and films["items"][1]["picture"] is None,
+                  str(films)[:300] + str(more)[:200])
+            cartoons = portal("GET", f"/list?id={sections['Мультфильмы']['id']}")
+            later = portal("GET", f"/list?id={cartoons.get('next')}") if cartoons.get("next") else {}
+            folder = portal("GET", f"/list?id={cartoons['items'][0]['id']}") if cartoons.get("items") else {}
+            check("a page that only says there is more is followed by the next one; a folder lists what it holds",
+                  [i["kind"] for i in cartoons.get("items", [])] == ["folder", "film", "film", "film", "film"] and len(later.get("items", [])) == 3
+                  and later.get("next") is None and [i["title"] for i in folder.get("items", [])] == ["Фильм 20", "Фильм 21"], str(cartoons)[:200] + str(later)[:200])
+            by = {i["title"]: i for i in films.get("items", [])}
+            st, hd, poster = fetch(by["Брат"]["picture"])
+            pictures_then = vp_stats()["pictures"]
+            st2, _, again = fetch(by["Брат"]["picture"])
+            check("a picture comes from the server, made anew as a JPEG and kept",
+                  st == 200 and hd.get("Content-Type") == "image/jpeg" and poster[:2] == b"\xff\xd8" and st2 == 200 and again == poster
+                  and vp_stats()["pictures"] == pictures_then and fetch(by["Фильм 11"]["picture"])[0] == 404, str([st, hd.get("Content-Type"), st2]))
+            card = portal("GET", f"/item/{by['Брат']['id']}")
+            check("a film's page says the versions it comes in", card.get("kind") == "film" and card.get("versions") == ["HD", "SD"] and card.get("playable") is True, str(card)[:300])
+            WEB_CAPS = {"caps": WEB}
+
+            # A file the browser plays as it is, behind a redirect: relayed, ranges and all.
+            plain = portal("POST", "/play", {"id": by["Ирония судьбы"]["id"], **WEB_CAPS})
+            st, hd, piece = fetch(plain.get("url", "/api/v1/portal/none"), headers={**home, "Range": "bytes=100-1099"})
+            with open(os.path.join(vp_media, "film.mp4"), "rb") as f:
+                f.seek(100)
+                same = f.read(1000)
+            check("a film the browser plays as it is comes through the server as it is, with the range asked for, redirects and all",
+                  plain.get("method") == "direct" and plain.get("how") == "relay-file" and plain.get("url", "").startswith("/api/v1/portal/relay/")
+                  and st == 206 and piece == same and hd.get("Content-Range") == f"bytes 100-1099/{os.path.getsize(os.path.join(vp_media, 'film.mp4'))}"
+                  and plain.get("duration", 0) > 39, str(plain)[:300] + str([st, hd.get("Content-Range")]))
+            flow = call("GET", f"/plays/{plain.get('play')}", headers=home)
+            check("…and what went out of it is counted", flow.get("flow", {}).get("bytes", 0) >= 1000, str(flow)[:200])
+            portal("DELETE", f"/relay/{plain.get('relay')}")
+            check("a film closed is no longer relayed", fetch(plain.get("url", "/api/v1/portal/none"))[0] == 404)
+
+            # The provider's own HLS, relayed: its playlists rewritten, its pieces passed on.
+            relayed = portal("POST", "/play", {"id": by["Джентльмены удачи"]["id"], **WEB_CAPS})
+            base_ = relayed.get("url", "/x/0").rsplit("/", 1)[0]
+            st, _, master = fetch(relayed.get("url", "/api/v1/portal/none"))
+            variants = uris(master)
+            st2, _, listing = fetch(f"{base_}/{variants[-1]}") if variants else (0, {}, b"")
+            pieces = uris(listing)
+            st3, hd3, first_piece = fetch(f"{base_}/{pieces[0]}") if pieces else (0, {}, b"")
+            check("the provider's HLS is relayed: its playlists name only the server's own addresses, its pieces come as they are",
+                  relayed.get("method") == "hls" and relayed.get("transcode", {}).get("relayed") is True and relayed.get("source", {}).get("height") == 360
+                  and st == 200 and variants == ["1", "2"] and b"http" not in master and st2 == 200 and len(pieces) == 10 and all(p.isdigit() for p in pieces)
+                  and st3 == 200 and first_piece[:1] == b"G" and hd3.get("Content-Type") == "video/mp2t", str(relayed)[:300] + str(master[:200]))
+            portal("DELETE", f"/relay/{relayed.get('relay')}")
+
+            # What the browser cannot play is converted, by ffmpeg reading the film from its address.
+            def first_converted(info):
+                url = info.get("url", "")
+                if not url.endswith("master.m3u8"):
+                    return 0, b""
+                _, _, m = fetch(url)
+                index = uris(m)
+                for _ in range(120):
+                    st, _, listing = fetch(url.rsplit("/", 1)[0] + "/" + index[0]) if index else (0, {}, b"")
+                    names = [l for l in uris(listing) if l.startswith("seg-")]
+                    if names:
+                        st, _, body = fetch(url.rsplit("/", 1)[0] + "/" + names[0])
+                        return st, body
+                    time.sleep(0.25)
+                return 0, b""
+            old_film = portal("POST", "/play", {"id": by["Служебный роман"]["id"], **WEB_CAPS})
+            st, body = first_converted(old_film)
+            check("a film the browser cannot play (MPEG-2 in Matroska) is converted as it plays",
+                  old_film.get("how") == "convert" and old_film.get("transcode", {}).get("copy") is False and st == 200 and body[:1] == b"G"
+                  and old_film.get("audio", [{}])[0].get("codec") == "mp2", str(old_film)[:300])
+            call("DELETE", f"/hls/{old_film.get('session')}", headers=home)
+            loud = portal("POST", "/play", {"id": by["Фильм 7"]["id"], **WEB_CAPS})
+            st, body = first_converted(loud)
+            files = vp_stats()["files"]
+            check("the provider's HLS with sound a browser does not play is converted from its best variant alone",
+                  loud.get("how") == "convert" and loud.get("version") == "HD" and loud.get("source", {}).get("height") == 360 and st == 200
+                  and any(k.startswith("ac3/360/seg-") for k in files) and "ac3/180/seg-3.ts" not in files, str(loud)[:300] + str(files))
+            call("DELETE", f"/hls/{loud.get('session')}", headers=home)
+            sd = portal("POST", "/play", {"id": by["Брат"]["id"], "version": "SD", **WEB_CAPS})
+            check("another version is played when asked for", sd.get("version") == "SD" and sd.get("versions") == ["HD", "SD"] and sd.get("how") == "relay-file"
+                  and sd.get("source", {}).get("height") == 180, str(sd)[:300])
+            portal("DELETE", f"/relay/{sd.get('relay')}")
+
+            # Series: seasons, episodes, and where the household got to.
+            shows = portal("GET", f"/list?id={sections['Сериалы']['id']}")
+            series = portal("GET", f"/item/{shows['items'][0]['id']}") if shows.get("items") else {}
+            seasons = [c for c in series.get("children", []) if c["kind"] == "folder"]
+            episodes = portal("GET", f"/list?id={seasons[1]['id']}&series={series.get('id')}&season={seasons[1]['id']}") if len(seasons) > 1 else {}
+            episode = (episodes.get("items") or [{}])[1]
+            ep_card = portal("GET", f"/item/{episode.get('id')}")
+            ep_play = portal("POST", "/play", {"id": episode.get("id"), **WEB_CAPS})
+            portal("DELETE", f"/relay/{ep_play.get('relay')}")
+            portal("POST", "/progress", {"id": episode.get("id"), "position": 600, "duration": 2400})
+            time.sleep(1.1)  # the newest first: a second apart
+            portal("POST", "/progress", {"id": by["Москва слезам не верит"]["id"], "position": 1800, "duration": 5800})
+            on = portal("GET", "/continue")
+            series_again = portal("GET", f"/item/{series.get('id')}")
+            mini = portal("GET", f"/item/{shows['items'][1]['id']}") if len(shows.get("items", [])) > 1 else {}
+            check("a series lists its seasons, a season its episodes; an episode knows its series and plays",
+                  series.get("kind") == "series" and [s["title"] for s in seasons] == ["Сезон 1", "Сезон 2"]
+                  and [e["title"] for e in episodes.get("items", [])] == ["Серия 1", "Серия 2", "Серия 3"]
+                  and ep_card.get("series_title") == "Тестовый сериал" and ep_card.get("season") == seasons[1]["id"] and ep_play.get("how") == "relay-hls"
+                  and [c["kind"] for c in mini.get("children", [])] == ["film"] * 3, str(series)[:300] + str(ep_card)[:200])
+            check("what was left off is listed to go on with, and a series says its episode watched last",
+                  [(i["title"], i.get("series_title"), i.get("position")) for i in on.get("items", [])]
+                  == [("Москва слезам не верит", None, 1800.0), ("Серия 2", "Тестовый сериал", 600.0)]
+                  and (series_again.get("last") or {}).get("id") == episode.get("id"), str(on)[:300])
+            found = portal("GET", "/search?q=" + urllib.parse.quote("судьб"))
+            genre = portal("GET", f"/list?id={root['filters'][0]['choices'][0]['id']}")
+            check("the library is searched by name, and a filter's choice lists what it holds",
+                  [i["title"] for i in found.get("items", [])] == ["Ирония судьбы"] and len(genre.get("items", [])) == 65, str(found)[:200])
+
+            # What the portal marks as for adults is left out until the owner lists it.
+            hidden = portal("GET", f"/list?id={sections['Для взрослых']['id']}")
+            portal("PUT", "/source", {"adult": True})
+            shown = portal("GET", f"/list?id={sections['Для взрослых']['id']}")
+            portal("PUT", "/source", {"adult": False})
+            refused = portal("GET", f"/item/{(shown.get('items') or [{}])[0].get('id')}")
+            refused_play = portal("POST", "/play", {"id": (shown.get("items") or [{}])[0].get("id"), **WEB_CAPS})
+            check("films for adults are left out unless the owner lists them",
+                  hidden.get("items") == [] and [i["title"] for i in shown.get("items", [])] == ["Взрослый фильм 1", "Взрослый фильм 2"]
+                  and refused.get("http_error") == 403 and refused_play.get("http_error") == 403, str(hidden)[:200] + str(shown)[:200])
+
+            # Who may do what, and from where.
+            call("PUT", "/access", {"home": "watch", "outside": "signin"}, headers=admin)
+            visitor = [portal(m, p, b).get("http_error") for m, p, b in (("PUT", "/source", {"line": vp_line}), ("DELETE", "/source", None), ("POST", "/check", None))]
+            visitor_sees = portal("GET")
+            from_away = portal("GET", "/root", headers=away)
+            away_play = portal("POST", "/play", {"id": by["Брат"]["id"], **WEB_CAPS}, headers=away)
+            call("PUT", "/access", {"home": "open", "outside": "off"}, headers=admin)
+            check("a visitor at home browses and plays; setting the library up and checking it are the admin's; away from home it is not opened",
+                  visitor == [403, 403, 403] and visitor_sees.get("set") is True and "host" not in visitor_sees and portal("GET", "/root", headers=home).get("sections")
+                  and from_away.get("http_error") == 403 and "home network" in from_away.get("body", "") and away_play.get("http_error") == 403,
+                  str(visitor) + str(from_away)[:200])
+
+            checked = portal("POST", "/check")
+            lines = [l["text"] for l in checked.get("lines", [])]
+            check("the check says what the portal answers, a step at a time",
+                  checked.get("ok") is True and "Asked as JSON: it answers." in lines and "Sections: Фильмы, Сериалы, Мультфильмы, Для взрослых." in lines
+                  and any(l.startswith("“Брат” is streamed as an HLS playlist from 127.0.0.1, in HD, SD") for l in lines)
+                  and any(l.startswith("It is HLS, the best of its variants: h264 640×360") for l in lines), str(lines)[:600])
+
+            # A portal that reads only forms, and writes its JSON untidily: found, and read.
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                fussy_port = sock.getsockname()[1]
+            fussy = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-portal.py"), "--port", str(fussy_port), "--key", vp_key,
+                                      "--media", vp_media, "--wants", "form", "--dirty"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            fussy_line = fussy.stdout.readline().strip()
+            portal("PUT", "/source", {"line": fussy_line})
+            fussy_root = portal("GET", "/root")
+            fussy_check = [l["text"] for l in portal("POST", "/check").get("lines", [])]
+            check("a portal that reads only forms and writes JSON untidily is found out and read",
+                  len(fussy_root.get("sections", [])) == 4 and "Asked as a form: it answers." in fussy_check
+                  and "Asked as JSON: the library says: Key required." in fussy_check, str(fussy_root)[:200] + str(fussy_check)[:300])
+            wrong = portal("PUT", "/source", {"line": fussy_line.replace(vp_key, "not-the-key")})
+            wrong_root = portal("GET", "/root")
+            check("another key for the same portal is asked for the way the portal answers, and a wrong one is said to be wrong",
+                  wrong.get("ok") is True and wrong_root.get("http_error") == 503 and "Invalid key" in wrong_root.get("body", "")
+                  and "not-the-key" not in wrong_root.get("body", ""), str(wrong_root)[:200])
+            fussy.terminate()
+
+            # Pasted where playlists go, a portal's line sets the library.
+            through_live = call("POST", "/live/sources", {"url": vp_line}, headers=home)
+            check("a portal's line pasted where playlists go sets the library of films", through_live.get("portal") is True and portal("GET").get("set") is True
+                  and len(portal("GET", "/root").get("sections", [])) == 4, str(through_live)[:200])
+            heard = set(open(tv_events).read().split()) if os.path.exists(tv_events) else set()
+            check("plugins hear of a film started from the library", "portal.started" in heard, str(sorted(heard)))
+            log.flush()
+            written = open(log.name, errors="replace").read()
+            check("neither the portal's key nor a film's address is in anything a client was told, or in the server's log",
+                  len(heard_by_clients) > 40 and not any(vp_key in text or "SECRET-TOKEN" in text or f":{vp_port}/" in text or f":{fussy_port}/" in text
+                                                         for text in heard_by_clients)
+                  and vp_key not in written and "SECRET-TOKEN" not in written,
+                  str([text[:200] for text in heard_by_clients if vp_key in text or "SECRET" in text or str(vp_port) in text][:2]))
+            portal("DELETE", "/source")
+            gone = portal("GET")
+            check("removing the library takes its tab away", gone.get("set") is False and portal("GET", "/root").get("http_error") == 404, str(gone))
+        finally:
+            portal_stand_in.terminate()
+            if fussy:
+                fussy.terminate()
 
         print("Setup: the data folder, the built-in key, the console wizard (third server)")
         server.terminate()

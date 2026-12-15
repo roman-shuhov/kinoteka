@@ -1,0 +1,301 @@
+// The provider's library of films and series (the "Online" tab): its sections, filters and search, a film's page, a
+// series with its seasons and episodes, and what was left off. A film plays in the same player as the library's
+// own, and everything of it comes through the server: the provider's addresses never reach this page.
+
+import { api } from './api.js';
+import { h, icon, fmt, toast, run, infinite } from './ui.js';
+import { t, tServer } from './i18n.js';
+import { playItem, playError } from './player.js';
+import { stopMusic } from './music.js';
+
+/** How the provider's library stands on this server (`GET /portal`), as it was last asked: what decides its tab. */
+export const online = { set: false, watchable: false, at_home: false, offline: false, can_manage: false };
+
+export async function loadOnline() {
+  let told = null;
+  try { told = await api.get('/portal'); } catch { /* a server without it, or one that refuses: no library here */ }
+  for (const key of Object.keys(online)) delete online[key];
+  Object.assign(online, { set: false, watchable: false, at_home: false, offline: false, can_manage: false }, told || {});
+  return online;
+}
+
+/** Why the library cannot be opened from here, if it cannot. */
+function unopenable() {
+  if (online.offline) return t('This server runs offline, and the online library is on the internet.');
+  if (!online.at_home) return t('The online library is opened on the home network.');
+  return '';
+}
+
+/** A picture of the library, or the title on an empty card where there is none or it does not come. */
+function picture(url, title) {
+  if (!url) return h('div', { class: 'blank' }, title);
+  const el = h('img', { src: url, alt: '', loading: 'lazy', decoding: 'async' });
+  el.addEventListener('error', () => el.replaceWith(h('div', { class: 'blank' }, title)));
+  return el;
+}
+
+/** How far into it someone got, as a bar: a portal gives lengths in minutes. */
+function bar(it) {
+  const whole = it.duration ? it.duration * 60 : 0;
+  if (it.watched || !whole || !it.position || it.position < 20) return null;
+  return h('span', { class: 'progress' }, h('i', { style: { width: `${Math.min(100, (it.position / whole) * 100)}%` } }));
+}
+
+const mark = (it) => (it.watched ? h('span', { class: 'mark done', title: t('Watched') }, icon('check')) : null);
+
+/** What a card says under its title. */
+function subOf(it) {
+  if (it.kind === 'series') return [it.year, t('series')].filter(Boolean).join(' · ');
+  if (it.kind === 'folder') return t('folder');
+  return [it.year, it.duration ? fmt.duration(it.duration * 60) : ''].filter(Boolean).join(' · ');
+}
+
+/** A film's, a series' or a folder's card: a folder opens its list, the others their page. */
+function card(it) {
+  const href = it.kind === 'folder' ? `#/online${api.query({ list: it.id })}` : `#/online/item/${it.id}`;
+  const sub = subOf(it);
+  return h('a', { class: `card${it.kind === 'series' ? ' series' : ''}${it.kind === 'folder' ? ' folder' : ''}`, href, title: it.title },
+    h('div', { class: 'art' }, it.kind === 'folder' && !it.poster ? h('div', { class: 'blank' }, icon('stack'), h('span', {}, it.title)) : picture(it.poster, it.title),
+      bar(it), mark(it), it.age ? h('span', { class: 'age' }, `${it.age}+`) : null),
+    h('div', { class: 'title' }, it.title), sub ? h('div', { class: 'sub' }, h('span', {}, sub)) : null);
+}
+
+/**
+ * Plays a film or an episode. `list` is the episodes it is among, in their order: the player goes on to the next.
+ */
+export function playOnline(it, { list = [], series, version, start, onClose } = {}) {
+  stopMusic();
+  return playItem({ id: it.id }, { start, onClose, portal: { ...it, list, version, series_title: it.series_title || series || '' } }).catch(playError);
+}
+
+/** What was left off: films, and of a series its episode watched last. A press plays it on from there. */
+function continueRow(items, ctx) {
+  if (!items.length) return null;
+  const tile = (it) => h('a', {
+    class: 'card wide', href: `#/online/item/${it.series || it.id}`, title: it.title,
+    onclick: (e) => { e.preventDefault(); playOnline(it, { onClose: ctx.refresh }); },
+  },
+  h('div', { class: 'art' }, picture(it.picture, it.title), h('span', { class: 'play-hint' }, icon('play')), bar(it), mark(it)),
+  h('div', { class: 'title' }, it.series_title || it.title), h('div', { class: 'sub' }, it.series_title ? it.title : it.position ? t`from ${fmt.clock(it.position)}` : ''));
+  return h('section', { class: 'row' }, h('div', { class: 'row-head' }, h('h2', {}, t('Continue watching'))), h('div', { class: 'scroller' }, items.map(tile)));
+}
+
+export async function onlineView(ctx) {
+  await loadOnline();
+  ctx.tab('online');
+  if (!online.set) {
+    return h('div', { class: 'empty' }, h('h1', {}, t('No online library here')),
+      h('p', {}, online.can_manage
+        ? t('A provider’s library of films and series comes as a line that starts with portal::. Paste it in Settings, and its films appear here.')
+        : t('Whoever looks after this server has not set up an online library.')),
+      online.can_manage ? h('a', { class: 'btn primary', href: '#/settings' }, t('Open Settings')) : null);
+  }
+  const page = h('div', { class: 'page online' });
+  const why = unopenable();
+  if (why) {
+    page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Online'))), h('p', { class: 'note' }, why));
+    return page;
+  }
+  const q = ctx.query;
+  const words = (q.get('q') || '').trim();
+  const listId = q.get('list');
+  const [root, resume] = await Promise.all([api.get('/portal/root'), words || listId ? null : api.get('/portal/continue').catch(() => ({ items: [] }))]);
+  const find = h('input', { type: 'search', class: 'ch-find', placeholder: t('Find a film or a series'), 'aria-label': t('Find a film or a series'), value: words, autocomplete: 'off' });
+  const form = h('form', { role: 'search', onsubmit: (e) => { e.preventDefault(); ctx.go(`#/online${api.query({ q: find.value.trim() })}`); } }, find);
+  page.append(h('div', { class: 'page-head' }, h('h1', {}, root.title || t('Online')), root.search ? form : null));
+  if (resume) page.append(continueRow(resume.items || [], ctx) || '');
+
+  // The sections, and the filters with their choices: a press lists what they hold.
+  const current = listId ? Number(listId) : words ? null : root.sections.length ? root.sections[0].id : null;
+  const chips = h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Sections') },
+    root.sections.map((s) => h('button', { class: 'chip-btn', type: 'button', 'aria-pressed': String(s.id === current),
+      onclick: () => ctx.go(`#/online${api.query({ list: s.id })}`) }, s.title)));
+  const filters = root.filters.length ? h('div', { class: 'online-filters' }, root.filters.map((f) => {
+    const chosen = f.choices.find((c) => c.id === current);
+    const select = h('select', { 'aria-label': f.title, onchange: (e) => { if (e.target.value) ctx.go(`#/online${api.query({ list: e.target.value })}`); } },
+      h('option', { value: '' }, f.title), f.choices.map((c) => h('option', { value: String(c.id), selected: chosen === c }, c.title)));
+    return h('label', { class: `filter${chosen ? ' on' : ''}` }, select);
+  })) : null;
+  page.append(h('div', { class: 'online-bar' }, chips, filters));
+
+  const head = h('h2', { class: 'list-head', hidden: true });
+  const grid = h('div', { class: 'grid' });
+  const nothing = h('p', { class: 'lede', hidden: true });
+  page.append(head, grid, nothing);
+  let next = current;
+  let first = true;
+  const show = (res) => {
+    if (first) {
+      first = false;
+      // A folder, a filter's choice or a search says what it is; a section's chip says it already.
+      const isSection = root.sections.some((s) => s.id === current);
+      const title = words ? t`Found for “${words}”` : !isSection && res.title ? res.title : '';
+      head.textContent = title;
+      head.hidden = !title;
+      if (!res.items.length) {
+        nothing.textContent = words ? t('Nothing matches “{0}”.', words) : t('There is nothing here.');
+        nothing.hidden = false;
+      }
+    }
+    grid.append(...res.items.map(card));
+  };
+  const load = async () => {
+    if (next === null) return false;
+    const res = await api.get(`/portal/list${api.query({ id: next })}`);
+    next = res.next;
+    show(res);
+    return next !== null;
+  };
+  if (words) {
+    show(await api.get(`/portal/search${api.query({ q: words })}`));
+  } else if (current !== null && await load()) {
+    ctx.cleanup(infinite(grid, load));
+  } else if (current === null) {
+    nothing.textContent = t('The library lists no sections.');
+    nothing.hidden = false;
+  }
+  return page;
+}
+
+/** The buttons that play a film or an episode: on from where it was left, or from the start. */
+function playButtons(it, opts, done) {
+  const on = !it.watched && it.position > 20;
+  // Read at the press: a version chosen meanwhile counts.
+  const go = (more) => () => playOnline(it, { ...opts, ...more, onClose: done });
+  if (on) {
+    return [h('button', { class: 'btn primary', type: 'button', onclick: go({}) }, icon('play'), t`Resume from ${fmt.clock(it.position)}`),
+      h('button', { class: 'btn', type: 'button', onclick: go({ start: 0 }) }, t('Start over'))];
+  }
+  return [h('button', { class: 'btn primary', type: 'button', onclick: go({ start: 0 }) }, icon('play'), opts.label || t('Play'))];
+}
+
+function facts(pairs) {
+  const shown = pairs.filter(([, v]) => v !== null && v !== undefined && v !== '');
+  return shown.length ? h('dl', { class: 'facts' }, shown.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))) : null;
+}
+
+function hero(it, body) {
+  // The portal's wide picture, where it has one besides the poster, stands behind the page.
+  const wide = it.picture && it.picture !== it.poster ? it.picture : null;
+  const backdrop = wide ? h('img', { src: wide, alt: '', decoding: 'async' }) : null;
+  const top = h('div', { class: `hero${wide ? '' : ' bare'}` },
+    backdrop ? h('div', { class: 'backdrop' }, backdrop) : null,
+    h('div', { class: 'hero-body' },
+      h('div', { class: 'poster' }, picture(it.poster, it.title)),
+      h('div', { class: 'hero-text' }, it.series_title ? h('p', { class: 'kicker' }, h('a', { href: `#/online/item/${it.series}` }, it.series_title)) : null,
+        h('h1', {}, it.title), body)));
+  if (backdrop) backdrop.addEventListener('error', () => { backdrop.parentElement.remove(); top.classList.add('bare'); });
+  return top;
+}
+
+export async function onlineItemView(ctx, id) {
+  await loadOnline();
+  ctx.tab('online');
+  const why = unopenable();
+  if (why) return h('div', { class: 'empty' }, h('h1', {}, t('Online')), h('p', {}, why));
+  const it = await api.get(`/portal/item/${id}`);
+  const done = () => ctx.refresh();
+  const about = [facts([[t('Year'), it.year], [t('Length'), it.duration ? fmt.duration(it.duration * 60) : null], [t('Age'), it.age ? `${it.age}+` : null]])];
+  if (it.kind !== 'series') {
+    // A film, or an episode opened by itself. Where the provider gives it in several versions, one is chosen here
+    // (and can be changed in the player).
+    const chosen = { version: it.versions && it.versions.length ? it.versions[0] : null };
+    const versions = it.versions && it.versions.length > 1 ? h('label', { class: 'version' }, t('Version'),
+      h('select', { onchange: (e) => { chosen.version = e.target.value; } }, it.versions.map((v) => h('option', { value: v }, v)))) : null;
+    const buttons = h('div', { class: 'btn-row' });
+    const paint = () => buttons.replaceChildren(...(it.playable === false ? [h('p', { class: 'note' }, t('The library gives no address to play this from.'))]
+      : [...playButtons(it, { get version() { return chosen.version; } }, done), versions].filter(Boolean)));
+    paint();
+    return h('div', {}, hero(it, [...about, buttons, it.description ? h('p', { class: 'overview' }, it.description) : null]));
+  }
+  // A series: its seasons, or its episodes where it has no seasons.
+  const seasons = it.children.filter((c) => c.kind === 'folder');
+  const own = it.children.filter((c) => c.kind === 'film');
+  const list = h('div', { class: 'episodes' });
+  const tabs = h('div', { class: 'seg', role: 'group', 'aria-label': t('Season') });
+  const last = it.last;
+  const buttons = h('div', { class: 'btn-row' });
+  const episodes = (items) => {
+    list.replaceChildren(...items.map((e, i) => h('a', { class: 'episode', href: `#/online/item/${e.id}`,
+      onclick: (ev) => { ev.preventDefault(); playOnline(e, { list: items, series: it.title, onClose: done }); } },
+    h('div', { class: 'art' }, picture(e.picture, e.title), bar(e), mark(e)),
+    h('div', {}, h('h3', {}, h('span', { class: 'n' }, String(i + 1)), e.title), e.description ? h('p', {}, e.description) : null),
+    h('div', { class: 'meta' }, e.position > 20 && !e.watched ? t`from ${fmt.clock(e.position)}` : e.duration ? fmt.duration(e.duration * 60) : ''))));
+    if (!items.length) list.replaceChildren(h('p', { class: 'lede' }, t('There is nothing here.')));
+    // Where the household got to, if it is in what is shown: one press goes on with it.
+    const at = last ? items.findIndex((e) => e.id === last.id) : -1;
+    const going = at >= 0 ? (items[at].watched ? items[at + 1] : items[at]) : null;
+    buttons.replaceChildren(...(going ? playButtons(going, { list: items, series: it.title, label: t`Play ${going.title}` }, done) : []));
+  };
+  const showSeason = async (season) => {
+    tabs.replaceChildren(...seasons.map((s) => h('button', { type: 'button', 'aria-pressed': String(s.id === season.id), onclick: () => showSeason(s) }, s.title)));
+    list.replaceChildren(h('p', { class: 'loading' }, t('Loading…')));
+    const all = [];
+    let page = await api.get(`/portal/list${api.query({ id: season.id, series: it.id, season: season.id })}`);
+    all.push(...page.items);
+    // A season is not long: all of it at once.
+    for (let n = 0; page.next !== null && n < 20; n++) {
+      page = await api.get(`/portal/list${api.query({ id: page.next, series: it.id, season: season.id })}`);
+      all.push(...page.items);
+    }
+    episodes(all);
+  };
+  const view = h('div', {}, hero(it, [...about, buttons, it.description ? h('p', { class: 'overview' }, it.description) : null]),
+    h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, t('Episodes')), list));
+  if (seasons.length) {
+    // The season of the episode watched last, else the first.
+    const lastSeason = last && seasons.find((s) => s.id === last.season);
+    showSeason(lastSeason || seasons[0]).catch((e) => toast(e.message, 'error'));
+  } else {
+    episodes(own);
+  }
+  return view;
+}
+
+/** The provider's library in Settings: its line (only ever sent, never shown again), a check, and what is listed. */
+export function onlineSection(ctx, data) {
+  if (!data) return null;
+  const head = [h('h2', {}, t('Online library')),
+    h('p', { class: 'lede' }, t('Some television providers have a library of films and series too, which their apps call a portal. It comes as a line that starts with portal:: and holds the key to your subscription: paste it here and the films appear under Online. The key stays on the server and is shown to nobody again; films play through the server, on the home network.'))];
+  if (data.offline) return h('section', {}, head, h('p', { class: 'note' }, t('This server runs offline, and the online library is on the internet.')));
+  const line = h('input', { type: 'text', placeholder: 'portal::[key:…]http://…/api/v1/', autocomplete: 'off', spellcheck: 'false' });
+  const results = h('ul', { class: 'list check-lines', hidden: true });
+  const save = (e) => {
+    e.preventDefault();
+    if (!line.value.trim()) { line.focus(); return; }
+    return run(e.submitter, async () => {
+      await api.put('/portal/source', { line: line.value.trim() });
+      line.value = '';
+      toast(t('The online library is set: checking it'));
+      await check();
+      ctx.reload();
+    });
+  };
+  const check = async (button) => run(button, async () => {
+    results.hidden = false;
+    results.replaceChildren(h('li', {}, h('div', { class: 'main' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), t('Asking the library…')))));
+    const r = await api.post('/portal/check');
+    results.replaceChildren(...r.lines.map((l) => h('li', { class: l.ok === false ? 'bad' : l.ok ? 'good' : '' },
+      h('span', { class: 'mark-line' }, l.ok === false ? '✕' : l.ok ? '✓' : '·'), h('div', { class: 'main' }, h('span', {}, tServer(l.text))))));
+  });
+  const adult = h('input', { type: 'checkbox', checked: !!data.adult, onchange: (e) => run(null, async () => {
+    await api.put('/portal/source', { adult: e.target.checked });
+    toast(e.target.checked ? t('Films for adults are listed') : t('Films for adults are left out'));
+  }) });
+  if (!data.set) {
+    return h('section', {}, head, h('form', { class: 'live-add', onsubmit: save }, h('label', { class: 'field' }, h('span', {}, t('The line from the provider')), line),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'submit' }, t('Save')))), results);
+  }
+  return h('section', {}, head,
+    h('ul', { class: 'list' }, h('li', {}, h('div', { class: 'main' }, h('b', {}, t`From ${data.host}`), h('span', {}, t('The key is kept on the server.'))),
+      h('button', { class: 'btn small', type: 'button', onclick: (e) => check(e.currentTarget) }, t('Check')),
+      h('button', { class: 'btn small danger', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
+        await api.del('/portal/source');
+        toast(t('The online library is removed'));
+        ctx.reload();
+      }) }, t('Remove')))),
+    results,
+    h('label', { class: 'switch' }, adult, h('span', {}, t('List films and series the library marks as for adults'))),
+    h('form', { class: 'live-add', onsubmit: save }, h('label', { class: 'field' }, h('span', {}, t('Another line, or a new key')), line),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'submit' }, t('Save')))));
+}

@@ -86,6 +86,10 @@ pub struct TranscodeSpec {
     pub no_bigger: bool,
     /// Set when the picture is passed on untouched.
     pub copy: Option<CopyPlan>,
+    /// Options for reading the input, which go before it: for a stream fetched from the web (a provider's film)
+    /// rather than a file. Such an input's address is kept out of logs and of what a player is told.
+    #[serde(skip)]
+    pub input: Vec<String>,
 }
 
 /// How a picture is passed on untouched: where the film is cut, which can only be at its own keyframes.
@@ -342,6 +346,7 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         no_bigger: probe.bitrate > 0
             && probe.bitrate <= (kbps_for(height) + if audio_ord.is_some() { AUDIO_KBPS } else { 0 }) as i64 * 1000,
         copy: None,
+        input: Vec::new(),
     };
     Decision { method: Method::Transcode(Box::new(spec)), reasons, audio_ord }
 }
@@ -597,14 +602,29 @@ impl TranscodeSpec {
         a
     }
 
+    /// Whether the input is a stream from the web, whose address is nobody's to see.
+    pub fn remote(&self) -> bool {
+        !self.input.is_empty()
+    }
+
+    /// What ffmpeg said, as it may be logged or told: without the input's address when that is a stream's.
+    pub fn told_safely(&self, said: &str) -> String {
+        if self.remote() {
+            crate::live::addresses_as(said, "the stream's address")
+        } else {
+            said.to_string()
+        }
+    }
+
     /// The input, the picture and the sound of a run from `start` seconds in: everything but where it goes.
     fn encode_args(&self, start: f64, use_hw: bool) -> Vec<String> {
         let hw = if use_hw { self.vaapi.as_deref() } else { None };
         let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"].iter().map(|s| s.to_string()).collect();
-        let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
         if let Some(dev) = hw {
-            push(&["-vaapi_device", dev]);
+            a.extend(["-vaapi_device".to_string(), dev.to_string()]);
         }
+        a.extend(self.input.iter().cloned());
+        let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
         if start > 0.0 {
             push(&["-ss", &format!("{start:.6}")]);
         }

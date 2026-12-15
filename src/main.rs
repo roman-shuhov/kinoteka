@@ -28,6 +28,7 @@ mod model;
 mod ops;
 mod outside;
 mod plugins;
+mod portal;
 mod pull;
 mod scan;
 mod search;
@@ -495,6 +496,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         ops: Arc::new(ops::Ops::default()),
         dlna: dlna::Dlna::default(),
         live: Arc::new(live::Live::new(&cfg)),
+        portal: Arc::new(portal::Portal::default()),
         auth: auth::Auth::new(db.clone(), plugin_token)?,
         devices: devices::Devices::new(db.clone()),
         tls: Arc::new(tls::Tls::load_or_create(&cfg.data_dir)?),
@@ -608,6 +610,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     tokio::spawn(live::keep_fresh(app.clone()));
     tokio::spawn(app.live.streams.clone().keep());
     tokio::spawn(live::dvr::keep(app.clone()));
+    tokio::spawn(portal::keep_tidy(app.clone()));
 
     scanner.request_all();
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;
