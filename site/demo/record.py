@@ -181,8 +181,11 @@ def record(lib, out, datadir):
     media = out / "media"
     (media / "i").mkdir(); (media / "s").mkdir(); (media / "v").mkdir()
     fetched = {}
-    IMAGE = re.compile(r"^/api/v1/(images/\d+|items/\d+/thumb|collections/\d+/art/[\w-]+|people/\d+/image)$")
+    # A picture's address may end in the server's `?v=…`, which changes when the picture does: the demo's own copy
+    # needs none, and is fetched and named by the address without it.
+    IMAGE = re.compile(r"^/api/v1/(images/\d+|items/\d+/thumb|collections/\d+/art/[\w-]+|people/\d+/image)(\?v=[\w.-]+)?$")
     def image(path, key):
+        path = path.split("?", 1)[0]
         if path in fetched:
             return fetched[path]
         wide = key in ("backdrop", "thumb") or "/thumb" in path or path.endswith("/backdrop")

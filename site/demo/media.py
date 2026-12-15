@@ -65,6 +65,9 @@ def fits(entry, source):
     titles = entry["title"] if isinstance(entry["title"], list) else [entry["title"]]
     return any(f" {plain(t)} " in name for t in titles) and all(f" {plain(w)} " in name for w in entry.get("also", []))
 
+# Les Vampires' episodes that Commons' search does not find by their titles, named by their files.
+VAMPIRES_FILES = {9: "File:Les Vampires - L'Homme des poisons (1916).webm"}
+
 MEDIA = [
     # ── Blender's open films (CC BY), in the order they came out ──
     dict(key="films/elephants-dream.mp4", commons="File:Elephants Dream (2006).webm", minutes=11, height=1080, crf=21,
@@ -100,16 +103,17 @@ MEDIA = [
          credit="F. W. Murnau, 1922. Public domain.", license="Public domain"),
     dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", title="Sunrise", minutes=94, height=720, crf=24,
          credit="F. W. Murnau, 1927. Public domain.", license="Public domain"),
-    dict(key="films/movie-camera.mp4", search="Man with a Movie Camera 1929 Vertov", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24,
+    dict(key="films/movie-camera.mp4", commons="File:Man with a Movie Camera (1929) by Dziga Vertov.webm", title=["Man with a Movie Camera", "Chelovek s kino-apparatom", "Chelovek s kinoapparatom"], minutes=68, height=720, crf=24,
          credit="Dziga Vertov, 1929. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-1.mp4", search="Fantômas 1913 Feuillade À l'ombre de la guillotine", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24,
+    dict(key="films/fantomas-1.mp4", commons="File:Fantômas - À l'ombre de la guillotine (1913).webm", title="Fantômas", also=["guillotine"], minutes=54, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
     dict(key="films/fantomas-2.mp4", search="Juve contre Fantômas 1913 Feuillade", title=["Juve contre Fantômas", "Juve Against Fantômas"], minutes=61, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
-    dict(key="films/fantomas-3.mp4", search="Le Mort qui tue 1913 Feuillade Fantômas", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24,
+    dict(key="films/fantomas-3.mp4", commons="File:Le Mort qui tue (1913).webm", title=["Le Mort qui tue", "The Murderous Corpse", "The Dead Man Who Killed"], minutes=90, height=720, crf=24,
          credit="Louis Feuillade, 1913. Public domain.", license="Public domain"),
 ] + [
-    dict(key=f"shows/les-vampires-{n}.mp4", search=f"Les Vampires {title}", title="Les Vampires", also=[title], minutes=minutes, height=720, crf=24,
+    dict(key=f"shows/les-vampires-{n}.mp4", **({"commons": VAMPIRES_FILES[n]} if n in VAMPIRES_FILES else {"search": f"Les Vampires {title}"}),
+         title="Les Vampires", also=[title], minutes=minutes, height=720, crf=24,
          credit="Louis Feuillade, 1915–1916. Public domain.", license="Public domain")
     for n, (title, minutes) in enumerate([
         ("La Tête coupée", 32), ("La Bague qui tue", 16), ("Le Cryptogramme rouge", 40), ("Le Spectre", 31),
