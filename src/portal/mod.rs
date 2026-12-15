@@ -857,9 +857,8 @@ pub fn card(app: &App, id: i64) -> Result<Value> {
                 |r| r.get::<_, i64>(0),
             )
             .optional()?
-            .map(|episode| known(&c, episode).ok().flatten())
-            .unwrap_or_default()
-            .map_or(Value::Null, |v| v);
+            .and_then(|episode| known(&c, episode).ok().flatten())
+            .unwrap_or(Value::Null);
         return Ok(told);
     }
     told = known(&c, id)?.unwrap_or(told);
