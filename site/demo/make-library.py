@@ -75,6 +75,12 @@ def nfo_show(s):
     x.append("</tvshow>")
     return "\n".join(x) + "\n"
 
+def credited(real):
+    """A hosted film's credit with its licence after it, once: a public-domain film's credit says so already."""
+    credit, licence = real["credit"].rstrip(), (real.get("license") or "").strip()
+    return credit if not licence or licence.lower() in credit.lower() else f"{credit} {licence}."
+
+
 def nfo_episode(show, n, ep, credit=None):
     title, original, minutes, aired, plot = ep
     plot = f"{plot}\n\n{credit}" if credit else plot
@@ -323,7 +329,7 @@ def main():
         base = folder_name(f["title"], f["year"])
         real = media.get(f.get("media"))
         # A film played for real says whose it is and under which licence, as its licence asks.
-        about = {**f, "credit": f"{real['credit']} {real['license']}."} if real and real.get("credit") else f
+        about = {**f, "credit": credited(real)} if real and real.get("credit") else f
         (folder / "movie.nfo").write_text(nfo_movie(about), encoding="utf-8")
         shutil.copy(art / f"{f['slug']}-poster.jpg", folder / "poster.jpg")
         shutil.copy(art / f"{f['slug']}-backdrop.jpg", folder / "fanart.jpg")
@@ -354,7 +360,7 @@ def main():
             key = (s.get("media") or [None] * n)[n - 1] if len(s.get("media") or []) >= n else None
             stand_in(build, art / f"{s['slug']}-{n}-card.png", key, ep[2] * 60, folder / "Season 01" / f"{name}.mp4", (W, H), media, kept)
             real = media.get(key) if key else None
-            credit = f"{real['credit']} {real['license']}." if real and real.get("credit") else None
+            credit = credited(real) if real and real.get("credit") else None
             (folder / "Season 01" / f"{name}.nfo").write_text(nfo_episode(s, n, ep, credit), encoding="utf-8")
         print("show", s["title"], flush=True)
     shutil.rmtree(build / "tmp", ignore_errors=True)
