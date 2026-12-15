@@ -690,7 +690,16 @@ export async function playItem(item, opts = {}) {
   }
   root.addEventListener('pointermove', wake);
   root.addEventListener('pointerdown', wake);
+  // A panel or list that is open closes at a press anywhere else in the player, as menus do: a press on the picture
+  // then only closes it, and one on a control closes it and does what that control does.
+  let closedAt = 0;
+  root.addEventListener('pointerdown', (e) => {
+    if (!st.menu || st.menu.contains(e.target) || optionsBtn.contains(e.target) || tvBtn.contains(e.target)) return;
+    closeMenu();
+    closedAt = Date.now();
+  }, true);
   video.addEventListener('click', () => {
+    if (Date.now() - closedAt < 600) return;
     if (st.menu) toggleMenu(false);
     else if (matchMedia('(pointer: coarse)').matches) root.classList.contains('idle') ? wake() : root.classList.add('idle');
     else toggle();
