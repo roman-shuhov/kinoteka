@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching Cargo.toml) to build static Linux binaries
-# and attach them to a GitHub release.
+# Push a tag like v0.2.0 (matching Cargo.toml), or make a release with that tag
+# on GitHub, to build static Linux binaries and attach them to the release.
 #
 # With a release key, the archives are signed update bundles that a server
 # installs from Settings: that needs the repository secret KINOTEKA_SIGNING_KEY
@@ -101,4 +101,15 @@ jobs:
 
           These archives are not signed: a server installed from them cannot update itself, and is updated by hand."
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --title "Kinoteka $VERSION" --notes "$notes" --generate-notes
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Made by hand (on GitHub, or through its API) before the tag came: its files are added to it, and its
+            # notes are kept under how to run it.
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            body="$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)"
+            case "$body" in *"$image:$VERSION"*) notes="$body" ;; *) notes="$notes${body:+
+
+          $body}" ;; esac
+            gh release edit "$GITHUB_REF_NAME" --title "Kinoteka $VERSION" --notes "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Kinoteka $VERSION" --notes "$notes" --generate-notes
+          fi
