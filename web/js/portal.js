@@ -22,7 +22,6 @@ export async function loadOnline() {
 /** Why the library cannot be opened from here, if it cannot. */
 function unopenable() {
   if (online.offline) return t('This server runs offline, and the online library is on the internet.');
-  if (!online.at_home) return t('The online library is opened on the home network.');
   return '';
 }
 
@@ -326,7 +325,7 @@ export async function onlineItemView(ctx, id) {
 export function onlineSection(ctx, data) {
   if (!data) return null;
   const head = [h('h2', {}, t('Online library')),
-    h('p', { class: 'lede' }, t('Some television providers have a library of films and series too, which their apps call a portal. It comes as a line that starts with portal:: and holds the key to your subscription: paste it here and the films appear under Online. The key stays on the server and is shown to nobody again; films play through the server, on the home network.'))];
+    h('p', { class: 'lede' }, t('Some television providers have a library of films and series too, which their apps call a portal. It comes as a line that starts with portal:: and holds the key to your subscription: paste it here and the films appear under Online. The key stays on the server and is shown to nobody again; films play through the server, at home and away, so the provider sees only your home.'))];
   if (data.offline) return h('section', {}, head, h('p', { class: 'note' }, t('This server runs offline, and the online library is on the internet.')));
   const line = h('input', { type: 'text', placeholder: 'portal::[key:…]http://…/api/v1/', autocomplete: 'off', spellcheck: 'false' });
   const results = h('ul', { class: 'list check-lines', hidden: true });

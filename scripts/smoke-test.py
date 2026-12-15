@@ -3417,12 +3417,17 @@ def main():
                                                                         ("POST", "/save", {"id": by["Брат"]["id"]}), ("GET", "/saves", None))]
             visitor_sees = portal("GET")
             from_away = portal("GET", "/root", headers=away)
-            away_play = portal("POST", "/play", {"id": by["Брат"]["id"], **WEB_CAPS}, headers=away)
+            away_play = portal("POST", "/play", {"id": by["Ирония судьбы"]["id"], **WEB_CAPS}, headers=away)
+            away_sees = portal("GET", headers=away)
+            away_st, _, away_piece = fetch(away_play.get("url", "/api/v1/portal/none"), headers={**away, "Range": "bytes=0-99"})
+            if away_play.get("relay"):
+                portal("DELETE", f"/relay/{away_play['relay']}", headers=away)
             call("PUT", "/access", {"home": "open", "outside": "off"}, headers=admin)
-            check("a visitor at home browses and plays; setting the library up and checking it are the admin's; away from home it is not opened",
+            check("a visitor at home browses and plays; setting the library up and checking it are the admin's; away from home it opens too, through the server",
                   visitor == [403] * 5 and visitor_sees.get("set") is True and "host" not in visitor_sees and portal("GET", "/root", headers=home).get("sections")
-                  and from_away.get("http_error") == 403 and "home network" in from_away.get("body", "") and away_play.get("http_error") == 403,
-                  str(visitor) + str(from_away)[:200])
+                  and from_away.get("sections") and away_sees.get("watchable") is True and away_sees.get("at_home") is False
+                  and away_play.get("how") == "relay-file" and away_st == 206 and len(away_piece) == 100 and "SECRET-TOKEN" not in json.dumps(away_play),
+                  str(visitor) + str(from_away)[:200] + str(away_play)[:300] + str(away_st))
 
             checked = portal("POST", "/check")
             lines = [l["text"] for l in checked.get("lines", [])]

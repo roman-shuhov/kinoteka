@@ -569,7 +569,7 @@ const onlineOf = new Map();
 
 /**
  * Asks which of these films the provider's library has, a few at a time as the server looks them up, and turns
- * the card of each one it has into a way there. Only on the home network, where the library is opened.
+ * the card of each one it has into a way there.
  */
 async function markOnline(films, root) {
   if (!online.set || !online.watchable) return;

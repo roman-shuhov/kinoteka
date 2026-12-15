@@ -892,13 +892,12 @@ export default {
     'Фильмы и сериалы провайдера подключаются строкой, которая начинается с portal::. Вставьте её в настройках, и фильмы появятся здесь.',
   'Whoever looks after this server has not set up an online library.': 'Тот, кто следит за этим сервером, не подключил онлайн-кинотеатр.',
   'This server runs offline, and the online library is on the internet.': 'Сервер работает без интернета, а онлайн-кинотеатр находится в интернете.',
-  'The online library is opened on the home network.': 'Онлайн-кинотеатр открывается в домашней сети.',
   'The library lists no sections.': 'В кинотеатре нет ни одного раздела.',
   'There is nothing here.': 'Здесь ничего нет.',
   'The library gives no address to play this from.': 'Кинотеатр не даёт адреса, по которому это можно посмотреть.',
   'It comes in {0}: the player’s options choose.': 'Есть в вариантах {0}: выбрать можно в настройках плеера.',
-  'Some television providers have a library of films and series too, which their apps call a portal. It comes as a line that starts with portal:: and holds the key to your subscription: paste it here and the films appear under Online. The key stays on the server and is shown to nobody again; films play through the server, on the home network.':
-    'У некоторых провайдеров телевидения есть и фильмы с сериалами — в их приложениях это называется порталом. Он подключается строкой, которая начинается с portal:: и содержит ключ вашей подписки: вставьте её сюда, и фильмы появятся во вкладке «Онлайн». Ключ остаётся на сервере и больше никому не показывается; фильмы идут через сервер, в домашней сети.',
+  'Some television providers have a library of films and series too, which their apps call a portal. It comes as a line that starts with portal:: and holds the key to your subscription: paste it here and the films appear under Online. The key stays on the server and is shown to nobody again; films play through the server, at home and away, so the provider sees only your home.':
+    'У некоторых провайдеров телевидения есть и фильмы с сериалами — в их приложениях это называется порталом. Он подключается строкой, которая начинается с portal:: и содержит ключ вашей подписки: вставьте её сюда, и фильмы появятся во вкладке «Онлайн». Ключ остаётся на сервере и больше никому не показывается; фильмы идут через сервер — и дома, и в дороге, так что провайдер видит только ваш дом.',
   'The line from the provider': 'Строка от провайдера',
   'Another line, or a new key': 'Другая строка или новый ключ',
   'The key is kept on the server.': 'Ключ хранится на сервере.',

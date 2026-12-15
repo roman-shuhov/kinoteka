@@ -15,13 +15,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The library is the house's subscription: it is opened on the home network.
-fn at_home(who: &Who) -> Result<()> {
-    if !who.seen.home {
-        return Err(AppError::Forbidden("the provider's library is opened on the home network".into()));
-    }
-    Ok(())
-}
-
 /// Leaves out of a list what the portal marks as for adults, unless the owner has them listed.
 fn without_adult(app: &AppState, mut v: Value, key: &str) -> Value {
     if !blocking(|| portal::adult_shown(&app.db)) {
@@ -66,7 +59,8 @@ pub async fn summary(State(app): State<AppState>, Extension(who): Extension<Who>
     let (link, adult) = blocking(|| (portal::link(&app.db), portal::adult_shown(&app.db)));
     let mut out = json!({
         "set": link.is_some(),
-        "watchable": link.is_some() && who.seen.home && !app.cfg.offline,
+        // Away from home too: the server fetches and relays it, so the provider sees only the house.
+        "watchable": link.is_some() && !app.cfg.offline,
         "at_home": who.seen.home,
         "offline": app.cfg.offline,
         "can_manage": who.is_admin(),
@@ -121,8 +115,7 @@ pub async fn check(State(app): State<AppState>) -> Result<Json<Value>> {
 }
 
 /// `GET /portal/root`: the library's sections, its filters, and whether it searches.
-pub async fn root(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn root(State(app): State<AppState>) -> Result<Json<Value>> {
     Ok(Json(asking(&app, portal::root).await?))
 }
 
@@ -138,8 +131,7 @@ pub struct ListQuery {
 }
 
 /// `GET /portal/list?id=`: a page of a section, a filter's choice, a folder or a season.
-pub async fn list(State(app): State<AppState>, Extension(who): Extension<Who>, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn list(State(app): State<AppState>, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
     if let Some(series) = q.series {
         not_hidden(&app, series)?;
     }
@@ -155,15 +147,13 @@ pub struct SearchQuery {
 }
 
 /// `GET /portal/search?q=`: films and series found by their names.
-pub async fn search(State(app): State<AppState>, Extension(who): Extension<Who>, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn search(State(app): State<AppState>, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
     let out = asking(&app, move |app| portal::search(app, &q.q)).await?;
     Ok(Json(without_adult(&app, out, "items")))
 }
 
 /// `GET /portal/item/{id}`: a film's or a series' own page.
 pub async fn item(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<i64>) -> Result<Json<Value>> {
-    at_home(&who)?;
     not_hidden(&app, id)?;
     let mut out = asking(&app, move |app| portal::card(app, id)).await?;
     // A card can say more than its list did, adult included.
@@ -187,8 +177,7 @@ pub struct SaveBody {
 
 /// `POST /portal/save`: saves a film of the provider's library into a library of films, after those already
 /// waiting. Its details, trailer and extras follow once it is there.
-pub async fn save(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<SaveBody>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn save(State(app): State<AppState>, Json(body): Json<SaveBody>) -> Result<Json<Value>> {
     not_hidden(&app, body.id)?;
     let out = blocking(|| portal::save::ask(&app, body.id, body.version.as_deref(), body.library))?;
     Ok(Json(out))
@@ -211,21 +200,18 @@ pub struct MatchBody {
 }
 
 /// `POST /portal/match`: which of these films TMDB knows the provider's library has.
-pub async fn find_films(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<MatchBody>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn find_films(State(app): State<AppState>, Json(body): Json<MatchBody>) -> Result<Json<Value>> {
     Ok(Json(asking(&app, move |app| portal::matches::find(app, &body.films)).await?))
 }
 
 /// `GET /portal/continue`: what was left off, newest first.
-pub async fn to_continue(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
-    at_home(&who)?;
+pub async fn to_continue(State(app): State<AppState>) -> Result<Json<Value>> {
     let out = blocking(|| portal::to_continue(&app))?;
     Ok(Json(without_adult(&app, out, "items")))
 }
 
 /// `GET /portal/picture/{id}`: a picture of the library, kept on the server.
-pub async fn picture(State(app): State<AppState>, Extension(who): Extension<Who>, Path(id): Path<i64>, req: Request) -> Result<Response> {
-    at_home(&who)?;
+pub async fn picture(State(app): State<AppState>, Path(id): Path<i64>, req: Request) -> Result<Response> {
     match portal::picture_file(&app, id).await? {
         Some(path) => Ok(serve_path(&path, Some("image/jpeg"), req, "private, max-age=604800").await),
         None => {
@@ -239,7 +225,6 @@ pub async fn picture(State(app): State<AppState>, Extension(who): Extension<Who>
 
 /// `POST /portal/play`: plays a film or an episode, the cheapest way this device can.
 pub async fn play(State(app): State<AppState>, Extension(who): Extension<Who>, Json(body): Json<relay::PlayBody>) -> Result<Json<Value>> {
-    at_home(&who)?;
     not_hidden(&app, body.id)?;
     let id = body.id;
     let out = relay::play(&app, body).await?;
@@ -279,13 +264,7 @@ pub async fn progress(State(app): State<AppState>, Json(body): Json<ProgressBody
 }
 
 /// `GET /portal/relay/{id}/{n}`: a part of a film being relayed: its playlists, its pieces, or the file.
-pub async fn relay_part(
-    State(app): State<AppState>,
-    Extension(who): Extension<Who>,
-    Path((id, n)): Path<(String, usize)>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    at_home(&who)?;
+pub async fn relay_part(State(app): State<AppState>, Path((id, n)): Path<(String, usize)>, headers: HeaderMap) -> Result<Response> {
     let relay = app.portal.relays.get(&id).ok_or_else(|| AppError::not_found("this film is no longer being played: start it again"))?;
     // Counted as the film being watched, for the page of what the server is doing.
     let _ = app.plays.get(&id);
