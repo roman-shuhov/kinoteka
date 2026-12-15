@@ -251,6 +251,19 @@ It is answered as for playback (`method`, `url`, `variant`, `transcode`, `subtit
 
 `DELETE /api/v1/hls/{session}` when all of it is fetched. `403` for a browser, and for a device the owner has not let watch away from home: keeping a film is taking it out of the house.
 
+### The adult PIN
+
+While the owner has set a PIN, a title rated for anyone older than its age (`PG-13` is 13, `R` and `TV-MA` 17, `16+` and `FSK 16` 16; a rating not understood, or none, counts for nothing), and a title marked by hand, asks for it. An episode or a season counts by its show. Such a title says `"locked": true` wherever it is listed, and the server refuses to play it, send it to a television or keep it (`POST /files/{id}/playback`, `/keep`, `POST /cast/play`, `/cast/away`, and `GET /files/{id}/stream` without the `play` a playback handed out) with `403` and `{"error": "this title asks for the PIN", "pin": true, "item": 42}`, where `item` is the title it is locked as. Music (a theme, a soundtrack) is never locked. A DLNA television does not see a locked title at all.
+
+```http
+GET  /api/v1/pin?file=12        → {"on": true, "age": 12, "titles": 14, "unlocked_for": 14400, "open": false, "item": 42}
+POST /api/v1/pin/unlock         {"pin": "2468", "file": 12}   (or "item")  → {"ok": true, "item": 42, "until": 1797340000}
+```
+
+`open` says whether that title plays for whoever asks without the PIN now: one that needs none, or one they opened. `POST /pin/unlock` opens the title (a show, for an episode) for whoever entered the PIN, for `unlocked_for` seconds: a paired app by its pairing, a signed-in browser by its session, anyone else by their address. A wrong PIN is `403`; five in a row make every next try wait (`429`), half a minute at first, twice as long after each further one, up to an hour, whoever makes it. A client asks for the PIN when the answer says `pin`, or beforehand when a `locked` title is not `open`, and asks again.
+
+For an admin: `PUT /api/v1/pin` `{"pin": "2468", "age": 12}` sets it; while it is set, any change takes the PIN as `current` (`{"age": 16, "current": "2468"}`), and `DELETE /api/v1/pin` `{"pin": "2468"}` takes it off. Every change closes the titles opened. `PUT /items/{id}` takes `"pin": true` to mark a title; an edit that would let a locked title play without the PIN (unmarking it, rating it down) needs `"pin_code"` too, and is otherwise refused as above. A forgotten PIN is taken off on the server's machine: `kinoteka pin --off`.
+
 ### On a television
 
 The server plays on Chromecasts and televisions with Google Cast by itself; an app is only the remote. Anyone who may watch may do this, and adding or removing a television by hand is for admins.

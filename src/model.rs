@@ -35,6 +35,7 @@ pub fn item_cols_in(scope: SeriesScope) -> String {
         "i.id, i.library_id, i.parent_id, i.root_id, i.kind, i.title, i.original_title, i.year, i.overview, i.tagline,
          i.rating, i.content_rating, i.edition, i.index_number, i.index_end, i.season_number, i.taken_at, i.width,
          i.height, i.duration, i.added_at, (i.meta_lang IS NOT NULL) AS fetched,
+         pin_locked(i.content_rating, i.pin, r.content_rating, r.pin) AS locked,
          {}, {}, {}, {}, {}, {},
          p.position, p.duration AS pdur, p.played, p.updated_at AS played_at,
          (SELECT COUNT(*) FROM items c WHERE c.parent_id=i.id) AS children,
@@ -233,6 +234,9 @@ pub struct ItemSummary {
     pub languages: Vec<String>,
     /// Its details were fetched from TMDB. A film or show without this is one a fetch has yet to do.
     pub fetched: bool,
+    /// It asks for the adult PIN before it plays (see `pin`). Left out while it does not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// "rus,eng,rus" as the file names its tracks, to `["ru", "en"]`.
@@ -315,6 +319,7 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
         },
         languages: language_codes(r.get("audio_langs")?),
         fetched: r.get("fetched")?,
+        locked: r.get::<_, Option<i64>>("locked")?.unwrap_or(0) != 0,
     })
 }
 
@@ -431,6 +436,10 @@ fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
     let grouped = q.group.as_deref() == Some("series") && !narrowed;
     if grouped {
         wh.push(one_per_series_in(series_scope(q)));
+    }
+    if q.sort.as_deref() == Some("random") {
+        // A pick at random starts at once ("I'm lucky"): never a title that would ask for the adult PIN first.
+        wh.push("pin_locked(i.content_rating, i.pin, r.content_rating, r.pin)=0".into());
     }
     let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
     (where_sql, args, grouped)

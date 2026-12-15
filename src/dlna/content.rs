@@ -16,8 +16,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 const PLAYABLE: [&str; 3] = ["movie", "episode", "video"];
 /// What a television is shown at all: nothing hidden, no photos, and something that plays only when its
 /// file is there.
+/// A title that asks for the adult PIN is left out too: a television without the app has nowhere to enter it.
 const VISIBLE: &str = "i.hidden=0 AND i.kind<>'photo'
-    AND (i.kind NOT IN ('movie','episode','video') OR EXISTS(SELECT 1 FROM files f WHERE f.item_id=i.id AND f.role='main'))";
+    AND (i.kind NOT IN ('movie','episode','video') OR EXISTS(SELECT 1 FROM files f WHERE f.item_id=i.id AND f.role='main'))
+    AND pin_locked(i.content_rating, i.pin, (SELECT o.content_rating FROM items o WHERE o.id=i.root_id),
+                   (SELECT o.pin FROM items o WHERE o.id=i.root_id))=0";
 /// How many of the newest titles the newest folder holds.
 const NEWEST: i64 = 60;
 

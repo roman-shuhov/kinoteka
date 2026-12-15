@@ -1126,6 +1126,69 @@ def main():
         st_photo = browse(f"L{libs['photos']}")[0]
         st_away = dl("GET", "/dlna/description.xml", headers=outside)[0]
         check("nothing for the photos, and nothing for outside", st_photo == 500 and st_away == 403, str([st_photo, st_away]))
+
+        print("The adult PIN")
+        # The Matrix is rated R by its NFO. The browser here watches without signing in; the phone is a paired app.
+        play_matrix = lambda headers=None: call("POST", f"/files/{mfile['id']}/playback", {"caps": WEB}, headers=headers)
+        pin = get("/pin")
+        check("there is no PIN at first: everything plays", pin.get("on") is False and "http_error" not in play_matrix(), str(pin))
+        check("setting it is for an admin", call("PUT", "/pin", {"pin": "2468"}).get("http_error") == 403)
+        check("a PIN is digits", call("PUT", "/pin", {"pin": "24a8"}, headers=owner).get("http_error") == 400)
+        pin = call("PUT", "/pin", {"pin": "2468", "age": 12}, headers=owner)
+        check("it is set with an age, and says how many films and shows ask for it", pin.get("on") is True and pin.get("age") == 12 and pin.get("titles", 0) >= 1, str(pin))
+        listed = {i["title"]: i for i in get("/items?kind=movie&limit=100")["items"]}
+        check("a film rated above the age says it is locked, one without a rating says nothing",
+              listed["The Matrix"].get("locked") is True and "locked" not in listed["Big Buck Bunny"], str({k: v.get("locked") for k, v in listed.items()}))
+        refused = play_matrix()
+        check("it asks for the PIN before it plays, naming the title", refused.get("http_error") == 403 and json.loads(refused["body"]).get("pin") is True
+              and json.loads(refused["body"]).get("item") == movies["The Matrix"]["id"], str(refused)[:200])
+        st, _, _ = call("GET", f"/files/{mfile['id']}/stream", headers={"Range": "bytes=0-99"}, raw=True)
+        check("its file is not sent without it either", st == 403)
+        check("a wrong PIN opens nothing", call("POST", "/pin/unlock", {"pin": "1111", "item": movies["The Matrix"]["id"]}).get("http_error") == 403
+              and get(f"/pin?file={mfile['id']}").get("open") is False)
+        opened = call("POST", "/pin/unlock", {"pin": "2468", "file": mfile["id"]})
+        check("the PIN opens it, for a few hours, for whoever entered it", opened.get("ok") is True and opened.get("until", 0) > time.time() + 3600
+              and get(f"/pin?file={mfile['id']}").get("open") is True and "http_error" not in play_matrix(), str(opened))
+        check("…not for the phone", play_matrix(phone).get("http_error") == 403)
+        episode = s1["children_items"][0]
+        efile = get(f"/items/{episode['id']}")["files"][0]
+        check("any title can be marked to ask for it: a show, for each of its episodes", call("PUT", f"/items/{bb['id']}", {"pin": True}, headers=owner).get("ok") is True
+              and get(f"/items/{bb['id']}").get("pin") is True and get(f"/items/{episode['id']}").get("locked") is True
+              and call("POST", f"/files/{efile['id']}/playback", {"caps": WEB}, headers=phone).get("http_error") == 403)
+        opened = call("POST", "/pin/unlock", {"pin": "2468", "item": episode["id"]}, headers=phone)
+        other = get(f"/items/{s1['children_items'][1]['id']}")["files"][0]
+        check("an episode's PIN opens its whole show", opened.get("item") == bb["id"]
+              and "http_error" not in call("POST", f"/files/{other['id']}/playback", {"caps": WEB}, headers=phone), str(opened))
+        unmark = call("PUT", f"/items/{bb['id']}", {"pin": False}, headers=owner)
+        check("letting a title go without it takes the PIN", unmark.get("http_error") == 403 and get(f"/items/{bb['id']}").get("pin") is True
+              and call("PUT", f"/items/{movies['The Matrix']['id']}", {"content_rating": "PG"}, headers=owner).get("http_error") == 403, str(unmark)[:200])
+        check("…with it, it goes", call("PUT", f"/items/{bb['id']}", {"pin": False, "pin_code": "2468"}, headers=owner).get("ok") is True
+              and get(f"/items/{bb['id']}").get("pin") is False)
+        picks = {get("/items?kind=movie&sort=random&limit=1")["items"][0]["title"] for _ in range(20)}
+        check("a pick at random never takes a locked title", picks and "The Matrix" not in picks, str(picks))
+        st, films, total = browse(f"L{libs['movies']}")
+        locked_films = sum(1 for f in listed.values() if f.get("locked"))
+        check("a television without the app does not see it, nor gets its file", st == 200 and "<dc:title>The Matrix</dc:title>" not in films
+              and total == 5 - locked_films and dl("GET", url[len(base):], headers={"Range": "bytes=0-99"})[0] == 404, f"{total} {locked_films} {films[:300]}")
+        check("the PIN is in no setting a client reads or writes", not any(k.startswith("pin") for k in call("GET", "/settings", headers=owner))
+              and call("PUT", "/settings", {"pin.hash": "x"}, headers=owner).get("http_error") == 400)
+        check("the age is changed only with the PIN", call("PUT", "/pin", {"age": 17}, headers=owner).get("http_error") == 400
+              and call("PUT", "/pin", {"age": 17, "current": "2468"}, headers=owner).get("age") == 17
+              and "locked" not in get(f"/items/{movies['The Matrix']['id']}"))
+        call("PUT", "/pin", {"age": 12, "current": "2468"}, headers=owner)
+        check("a change closes what was opened", play_matrix().get("http_error") == 403)
+        tries = [call("POST", "/pin/unlock", {"pin": "0000", "item": movies["The Matrix"]["id"]}).get("http_error") for _ in range(6)]
+        check("wrong PINs in a row make the next try wait, the right one too", tries == [403] * 5 + [429]
+              and call("POST", "/pin/unlock", {"pin": "2468", "item": movies["The Matrix"]["id"]}).get("http_error") == 429, str(tries))
+        status = subprocess.run([binary, "--data", data, "pin"], capture_output=True, text=True)
+        off = subprocess.run([binary, "--data", data, "pin", "--off"], capture_output=True, text=True)
+        time.sleep(6)  # a running server reads the PIN again every few seconds
+        check("a forgotten PIN is taken off from the command line", "is on" in status.stdout and off.returncode == 0 and get("/pin").get("on") is False
+              and "http_error" not in play_matrix(phone), status.stdout + off.stdout + off.stderr)
+        check("taking it off from the web needs it", call("PUT", "/pin", {"pin": "1357"}, headers=owner).get("on") is True
+              and call("DELETE", "/pin", {"pin": "2468"}, headers=owner).get("http_error") == 403
+              and call("DELETE", "/pin", {"pin": "1357"}, headers=owner).get("on") is False)
+
         call("PUT", "/settings", {"dlna.enabled": False}, headers=owner)
         check("switched off, it is gone", dl("GET", "/dlna/description.xml")[0] == 404 and call("GET", "/dlna", headers=owner).get("running") is False)
 

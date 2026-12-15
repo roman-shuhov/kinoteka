@@ -113,7 +113,21 @@
         // Within the last moments, it starts again.
         start = length && d.state.position > length - 15 ? 0 : d.state.position;
       }
-      KT.nav.open(playerPage(d, file, start, options));
+      var open = function () { KT.nav.open(playerPage(d, file, start, options)); };
+      if (!d.locked) {
+        open();
+        return;
+      }
+      // A title that asks for the adult PIN, and has not been opened on this television lately, asks for it first.
+      KT.api('GET', 'pin?file=' + file.id).then(function (state) {
+        if (state.open !== false) {
+          open();
+          return;
+        }
+        KT.askPin(t('This title asks for the PIN'), function (pin) {
+          return KT.api('POST', 'pin/unlock', { file: file.id, pin: pin });
+        }).then(function (ok) { if (ok) open(); });
+      }, function (err) { KT.say(err.message); });
     }, function (err) {
       KT.busy(false);
       KT.say(err.message);

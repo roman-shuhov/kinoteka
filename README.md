@@ -466,6 +466,14 @@ Kinoteka's apps **pair by themselves** the first time they open on the home netw
 
 So for apps away from home: set **From outside the home network** to **Paired devices**, forward the server's port on the router (or, with UPnP, let the server ask the router to), and give the home's address.
 
+### The adult PIN
+
+Under **Settings → Adult PIN**, a PIN of four to eight digits and an age. Every film or show rated for anyone older than that age (PG-13 is 13, R and TV-MA 17, 16+ and FSK 16 are 16; a rating it does not understand, or none, counts for nothing) then asks for the PIN before it plays, goes to a television or is kept on a phone: on the web, on the television pages and in every app, as the server refuses it without. Any title can be marked to ask for it whatever its rating, in its **Edit details**; an episode asks by its show. Entering the PIN opens that title, on that device, for four hours. A locked title shows a lock on its card, is never picked by **I'm lucky**, and is not seen by a television without the app (DLNA).
+
+Changing the age, unmarking a title, rating one down or taking the PIN off all take the PIN. Five wrong ones in a row make every device wait before the next try, longer each time. A forgotten PIN is taken off on the server's machine: `kinoteka pin --off` (in Docker, `docker compose exec kinoteka kinoteka pin --off`).
+
+A film already kept on a phone plays there without asking: the PIN was asked for when it was kept.
+
 ### Reaching it from a browser outside
 
 For a browser, Kinoteka's own certificate is a stranger, so either

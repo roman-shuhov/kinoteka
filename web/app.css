@@ -1060,3 +1060,18 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .list.check-lines li.good .mark-line { color: var(--glass); }
 .list.check-lines li.bad .mark-line, .list.check-lines li.bad .main span { color: var(--alarm); }
 .settings .switch + .live-add { margin-top: 1.1rem; }
+/* The adult PIN: its field, what was said of a wrong one, the lock on a card and beside a title's rating. */
+.pin-input { font-size: 1.35rem; letter-spacing: .35em; max-width: 12rem; text-align: center; font-variant-numeric: tabular-nums; }
+.pin-form .pin-input { font-size: 1.05rem; max-width: 10rem; }
+.pin-said { min-height: 1.3em; margin: .5rem 0 0; color: var(--alarm); }
+.pin-said:empty { min-height: 0; margin: 0; }
+.pin-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .8rem 1rem; }
+.pin-form .field { margin: 0; }
+.pin-state { display: flex; align-items: center; gap: .5rem; color: var(--ink); }
+.pin-state svg, .pin-fact svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: var(--brass); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.pin-fact { display: inline-flex; align-items: center; gap: .3rem; }
+.art .lock { position: absolute; left: .4rem; bottom: .55rem; width: 1.6rem; height: 1.6rem; border-radius: .8rem; display: grid; place-items: center;
+  background: rgb(7 17 13 / .82); color: var(--brass); }
+.art .lock svg { width: .95rem; height: .95rem; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+label.check { display: flex; align-items: flex-start; gap: .6rem; margin: .4rem 0 0; color: var(--ink-2); cursor: pointer; }
+label.check input { margin-top: .2rem; accent-color: var(--brass); }

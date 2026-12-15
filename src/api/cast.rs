@@ -32,6 +32,7 @@ pub async fn list(State(app): State<AppState>) -> Json<Value> {
 pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<PlayOn>) -> Result<Json<Value>> {
     let by = who.user.as_ref().map(|u| u.name.clone()).or_else(|| who.device.as_ref().map(|d| d.name.clone()));
     let file = req.file;
+    blocking(|| crate::pin::guard_file(&app, &who, file))?;
     if who.device.is_some() && !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {
         return Err(AppError::Forbidden("apps show films and videos; photos stay on the web client at home".into()));
     }
@@ -79,6 +80,7 @@ pub async fn away_start(
         return Err(AppError::Conflict("the server plays on this television itself".into(), json!({ "tv": tv.id, "name": tv.name })));
     }
     let file = req.file;
+    blocking(|| crate::pin::guard_file(&app, &who, file))?;
     if !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {
         return Err(AppError::Forbidden("apps show films and videos; photos stay on the web client at home".into()));
     }

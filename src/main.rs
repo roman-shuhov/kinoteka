@@ -28,6 +28,7 @@ mod media;
 mod model;
 mod ops;
 mod outside;
+mod pin;
 mod plugins;
 mod portal;
 mod pull;
@@ -176,6 +177,12 @@ enum Command {
         #[arg(long)]
         home: Option<String>,
     },
+    /// Show whether the adult PIN is set, or take it off when it is forgotten (works while the server is running)
+    Pin {
+        /// Take the PIN off: every title plays without it until a new one is set in Settings
+        #[arg(long)]
+        off: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -261,7 +268,8 @@ fn plain<T>(r: error::Result<T>) -> Result<T> {
         | error::AppError::Unauthorized(m)
         | error::AppError::TooMany(m)
         | error::AppError::Unavailable(m)
-        | error::AppError::Conflict(m, _) => anyhow::anyhow!(m),
+        | error::AppError::Conflict(m, _)
+        | error::AppError::Pin(m, _) => anyhow::anyhow!(m),
     })
 }
 
@@ -413,7 +421,26 @@ fn real_main() -> Result<()> {
         Some(Command::Setup) => setup::run(cli.serve.bind),
         Some(Command::User { action }) => user_command(&cli.serve, action),
         Some(Command::Access { outside, home }) => access_command(&cli.serve, outside, home),
+        Some(Command::Pin { off }) => pin_command(&cli.serve, off),
     }
+}
+
+/// `kinoteka pin`: whether the adult PIN is set; with `--off`, takes it off, for a PIN nobody remembers.
+fn pin_command(args: &ServeArgs, off: bool) -> Result<()> {
+    let db = open_db(args)?;
+    let set = db.setting("pin.hash").is_some_and(|h| !h.is_empty());
+    if off && set {
+        db.set_setting("pin.hash", "")?;
+        println!("The adult PIN is off: every title plays without it. A running server picks this up within a few seconds.");
+        println!("A new PIN is set in Settings → Adult PIN.");
+    } else if set {
+        let age = db.setting("pin.age").unwrap_or_else(|| pin::DEFAULT_AGE.to_string());
+        println!("The adult PIN is on: titles rated for anyone older than {age}, and those marked, ask for it.");
+        println!("To take it off without it: kinoteka pin --off");
+    } else {
+        println!("There is no adult PIN. It is set in Settings → Adult PIN.");
+    }
+    Ok(())
 }
 
 fn serve(args: ServeArgs) -> Result<()> {
@@ -511,6 +538,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         cast: Arc::new(cast::Cast::default()),
         plays: flow::Plays::default(),
         ops: Arc::new(ops::Ops::default()),
+        pins: pin::Pins::default(),
         dlna: dlna::Dlna::default(),
         live: Arc::new(live::Live::new(&cfg)),
         portal: Arc::new(portal::Portal::default()),
@@ -621,6 +649,19 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
 
     // Phones that drive a television away from home and then fall silent have their films taken back.
     tokio::spawn(cast::sweep_away_forever(app.clone()));
+
+    // The adult PIN: read now, and every few seconds after, so that one taken off on the command line goes at once.
+    pin::reload(&app.db);
+    {
+        let db = app.db.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let db = db.clone();
+                let _ = tokio::task::spawn_blocking(move || pin::reload(&db)).await;
+            }
+        });
+    }
 
     // Live television: playlists and guides are kept up to date, channels nobody watches are let go, and what is
     // to be recorded is recorded. With no playlist added, none of the three does anything.

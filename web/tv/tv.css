@@ -231,3 +231,12 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
 .trouble.show { display: block; }
 .trouble p { margin-top: .6rem; color: #a9b8ab; }
 .player.osd-on .subs { bottom: 12.4rem; }
+
+/* The adult PIN: dots for the digits typed, a pad of them under, what was said of a wrong one. */
+.sheet.pin { width: 30rem; text-align: center; }
+.pin-dots { margin: .4rem 0 1.2rem; }
+.pin-dots i { display: inline-block; width: 1.1rem; height: 1.1rem; margin: 0 .5rem; border-radius: .55rem; border: .16rem solid #a9b8ab; }
+.pin-dots i.on { background: #d9b76c; border-color: #d9b76c; }
+.pin-pad { width: 23.4rem; margin: 0 auto; font-size: 0; }
+.pin-pad .btn { display: inline-block; width: 6.6rem; margin: .4rem; font-size: 1.5rem; text-align: center; }
+.sheet .pin-said { min-height: 1.8rem; margin-top: .8rem; color: #ef7a66; }

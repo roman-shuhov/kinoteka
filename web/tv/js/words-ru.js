@@ -3,6 +3,12 @@
   'use strict';
   window.KT.words.ru = {
     'The server does not answer.': 'Сервер не отвечает.',
+    'This title asks for the PIN': 'Для этого нужен PIN',
+    'That is not the PIN.': 'Это не тот PIN.',
+    'OK': 'OK',
+    'Delete': 'Стереть',
+    'this title asks for the PIN': 'Для этого нужен PIN',
+    'that is not the PIN': 'Это не тот PIN',
     'The server answered {0}.': 'Сервер ответил: {0}.',
     'Resume {0}': 'Продолжить с {0}',
     '{0} min': '{0} мин',

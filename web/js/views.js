@@ -397,6 +397,12 @@ function notFound(text) {
   return h('div', { class: 'empty' }, h('h1', {}, t('Not here')), h('p', {}, text), h('a', { class: 'btn', href: '#/' }, t('Go to the start page')));
 }
 
+/** How a title is rated, with a lock where it asks for the adult PIN before it plays. */
+function rated(item) {
+  if (!item.locked) return item.content_rating;
+  return h('span', { class: 'pin-fact', title: t('Asks for the PIN') }, icon('lock'), item.content_rating || t('PIN'));
+}
+
 function facts(pairs) {
   const shown = pairs.filter(([, v]) => v !== null && v !== undefined && v !== '');
   return shown.length ? h('dl', { class: 'facts' }, shown.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))) : null;
@@ -675,7 +681,7 @@ function titlePage(ctx, item) {
       kicker,
       body: [
         item.tagline ? h('p', { class: 'tagline' }, item.tagline) : null,
-        facts([[t('Year'), item.kind === 'video' ? null : item.year], [t('Length'), fmt.duration(item.duration)], [t('Rated'), item.content_rating],
+        facts([[t('Year'), item.kind === 'video' ? null : item.year], [t('Length'), fmt.duration(item.duration)], [t('Rated'), rated(item)],
           [t('Score'), item.rating ? item.rating.toFixed(1) : null], [t('Edition'), item.edition], [t('Audio'), languageBoxes(item, 6)]]),
         h('div', { class: 'btn-row' }, playButtons(item, ctx),
           trailer ? h('button', { class: 'btn', type: 'button', onclick: () => play(item, { fileId: trailer.id }) }, t('Trailer')) : null,
@@ -718,7 +724,7 @@ function showPage(ctx, show, wantedSeason) {
     hero(show, {
       body: [
         show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
-        facts([[t('Year'), show.year], [t('Seasons'), seasons.filter((s) => s.index > 0).length || null], [t('Rated'), show.content_rating],
+        facts([[t('Year'), show.year], [t('Seasons'), seasons.filter((s) => s.index > 0).length || null], [t('Rated'), rated(show)],
           [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
         h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, fetchNowButton(show, ctx), watchedButton(show, ctx), moreButton(show, ctx), hideButton(show, ctx)),
         show.overview ? h('p', { class: 'overview' }, show.overview) : null,

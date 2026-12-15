@@ -51,6 +51,9 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
             })?;
         o.insert("hidden".into(), json!(hidden));
+        // Marked by hand to ask for the adult PIN, whatever its rating: what the editor's switch shows.
+        let marked: bool = c.query_row("SELECT pin FROM items WHERE id=?1", [id], |r| r.get(0))?;
+        o.insert("pin".into(), json!(marked));
         o.insert("studio".into(), json!(studio));
         o.insert("release_date".into(), json!(release_date));
         o.insert("tmdb_id".into(), json!(tmdb_id));
@@ -133,6 +136,8 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
             .optional()?
             .ok_or_else(|| AppError::not_found("item not found"))?;
         let mut locks: HashMap<String, String> = serde_json::from_str(&locks).unwrap_or_default();
+        // What asks for the adult PIN now: an edit that would let it play without one needs the PIN too.
+        let pinned = crate::pin::locked_title(&tx, id)?;
         let mut sets: Vec<(String, Sql)> = Vec::new();
         for (k, v) in &body {
             match k.as_str() {
@@ -153,6 +158,8 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
                     locks.insert("rating".into(), "manual".into());
                 }
                 "tmdb_id" => sets.push(("tmdb_id".into(), v.as_i64().into())),
+                // Asks for the adult PIN whatever its rating (an episode or season: its whole show).
+                "pin" => sets.push(("pin".into(), (v.as_bool().unwrap_or(false) as i64).into())),
                 "imdb_id" => sets.push(("imdb_id".into(), v.as_str().map(str::to_string).into())),
                 "genres" => {
                     let genres: Vec<String> =
@@ -187,6 +194,13 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
         let mut values: Vec<Sql> = sets.into_iter().map(|(_, v)| v).collect();
         values.push(id.into());
         tx.execute(&sql, params_from_iter(values))?;
+        if pinned.is_some() && crate::pin::locked_title(&tx, id)?.is_none() {
+            let code = body
+                .get("pin_code")
+                .and_then(Value::as_str)
+                .ok_or_else(|| AppError::Pin("this title asks for the PIN; it is needed to change that".into(), id))?;
+            app.pins.check(&app.db, code, now())?;
+        }
         tx.commit()?;
         Ok(())
     })?;

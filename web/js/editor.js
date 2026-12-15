@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { h, fmt, toast, run, dialog, confirmDialog } from './ui.js';
 import { who } from './auth.js';
 import { t, tn, tServer } from './i18n.js';
+import { withPinCode } from './pin.js';
 
 // The words for one kind of artwork, translated where they are used.
 const UPLOAD = { poster: 'Upload poster', backdrop: 'Upload background', logo: 'Upload logo' };
@@ -112,6 +113,8 @@ export function editDetails(item) {
       studio: h('input', { type: 'text', value: v(item.studio) }),
       release_date: h('input', { type: 'text', value: v(item.release_date), placeholder: t('YYYY-MM-DD') }),
     };
+    // Asks for the adult PIN whatever it is rated: an episode or a season by its show, which is where it is set.
+    const marked = h('input', { type: 'checkbox', checked: Boolean(item.pin) });
     const locked = Object.keys(item.locks || {});
     const save = h('button', { class: 'btn primary', type: 'submit' }, t('Save changes'));
     const form = h('form', {
@@ -129,8 +132,11 @@ export function editDetails(item) {
             else if (k === 'rating') body.rating = now ? Number(now) : null;
             else body[k] = now;
           }
+          if (marked.checked !== Boolean(item.pin)) body.pin = marked.checked;
           if (Object.keys(body).length) {
-            await api.put(`/items/${item.id}`, body);
+            // Letting a title play without the PIN (unmarked, or rated down) takes the PIN.
+            const saved = await withPinCode((code) => api.put(`/items/${item.id}`, code ? { ...body, pin_code: code } : body));
+            if (saved === undefined) return;
             toast(t('Saved changes'));
           }
           close(true);
@@ -144,6 +150,8 @@ export function editDetails(item) {
       field(t('Genres'), f.genres, t('Separate with commas')),
       h('div', { class: 'cols' }, field(t('Score (0–10)'), f.rating), field(t('Rated'), f.content_rating)),
       h('div', { class: 'cols' }, field(t('Studio'), f.studio), field(t('Release date'), f.release_date)),
+      ['movie', 'show', 'video'].includes(item.kind)
+        ? h('label', { class: 'check' }, marked, h('span', {}, t('Ask for the PIN before it plays, whatever it is rated'))) : null,
       locked.length ? h('p', { class: 'note' }, t`Edited or fetched fields (${locked.join(', ')}) are kept as they are when the library is scanned. `,
         h('button', {
           class: 'btn small quiet', type: 'button',

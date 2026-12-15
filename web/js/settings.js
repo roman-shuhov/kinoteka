@@ -7,6 +7,7 @@ import { who, loadWho, signOut } from './auth.js';
 import { themePref } from './music.js';
 import { fetchDetails, mediaCost } from './editor.js';
 import { LIVE } from './castbar.js';
+import { pinInput } from './pin.js';
 import { t, tn, tServer, followSetting, language, LANGUAGES } from './i18n.js';
 import { onlineSection } from './portal.js';
 
@@ -289,6 +290,61 @@ let upnpOpen = null;
  * port; then, for a router with UPnP, asking the router for the address, and to forward the port too. Whether the
  * router seems to have UPnP is looked at for the page: where it seems not to, that part stays folded.
  */
+/** Ratings people know, by the youngest age each is meant for: what an age leaves behind the PIN. */
+const RATED = [['PG', 10], ['PG-13', 13], ['R', 17], ['NC-17', 18], ['6+', 6], ['12+', 12], ['16+', 16], ['18+', 18]];
+const PIN_AGES = [6, 9, 12, 13, 15, 16, 17];
+
+function pinAge(age) {
+  const behind = RATED.filter(([, a]) => a > age).map(([r]) => r);
+  return t`Older than ${age}: ${behind.join(', ')}`;
+}
+
+/** The adult PIN: on with a PIN and an age; the age changed, or the PIN taken off, with the PIN. */
+function pinSection(ctx, pin) {
+  const ages = PIN_AGES.includes(pin.age) ? PIN_AGES : [...PIN_AGES, pin.age].sort((a, b) => a - b);
+  const age = h('select', { 'aria-label': t('Age') }, ages.map((a) => h('option', { value: String(a), selected: a === pin.age }, pinAge(a))));
+  const code = pinInput({ required: true });
+  const said = h('p', { class: 'pin-said', role: 'alert' });
+  const fail = (e) => {
+    said.textContent = e.status === 403 ? t('That is not the PIN.') : e.message;
+    code.value = '';
+    code.focus();
+  };
+  const lede = h('p', { class: 'lede' }, t('Titles rated for anyone older than the age chosen here, and any title marked in its details, ask for this PIN before they play, go to a television or are kept on a phone: on the web, on the television pages and in every app. Once entered, a title stays open on that device for four hours.'));
+  if (!pin.on) {
+    const on = h('button', { class: 'btn primary', type: 'submit' }, t('Turn on'));
+    return h('section', {}, h('h2', {}, t('Adult PIN')), lede,
+      h('form', { class: 'pin-form', onsubmit: (e) => {
+        e.preventDefault();
+        run(on, async () => {
+          try {
+            await api.put('/pin', { pin: code.value.trim(), age: Number(age.value) });
+          } catch (err) { fail(err); return; }
+          toast(t('The adult PIN is on'));
+          ctx.refresh();
+        });
+      } }, field(t('PIN, 4 to 8 digits'), code), field(t('Ask for it for titles rated'), age), on), said);
+  }
+  const save = h('button', { class: 'btn', type: 'button' }, t('Save the age'));
+  const off = h('button', { class: 'btn danger', type: 'button' }, t('Turn off'));
+  const withCode = (button, work, done) => () => {
+    if (!code.reportValidity()) return;
+    run(button, async () => {
+      try { await work(code.value.trim()); } catch (err) { fail(err); return; }
+      toast(done);
+      ctx.refresh();
+    });
+  };
+  save.addEventListener('click', withCode(save, (current) => api.put('/pin', { age: Number(age.value), current }), t('Saved changes')));
+  off.addEventListener('click', withCode(off, (given) => api.del('/pin', { pin: given }), t('The adult PIN is off')));
+  return h('section', {}, h('h2', {}, t('Adult PIN')), lede,
+    h('p', { class: 'pin-state' }, icon('lock'), h('span', {}, tn(pin.titles, 'On: {0} film or show asks for it now.', 'On: {0} films and shows ask for it now.'))),
+    h('form', { class: 'pin-form', onsubmit: (e) => e.preventDefault() },
+      field(t('Ask for it for titles rated'), age), field(t('The PIN, to change anything'), code), save, off), said,
+    h('p', { class: 'hint' }, t('Forgotten? It is taken off on the server’s machine:'), ' ', h('code', {}, 'kinoteka pin --off'), ' ',
+      t('(in Docker:'), ' ', h('code', {}, 'docker compose exec kinoteka kinoteka pin --off'), ')'));
+}
+
 function reachSection(ctx, r, listening) {
   // Saved, then shown again at once: while the router is asked, the page looks again by itself.
   const save = (body, said = t('Saved changes')) => run(null, async () => { await api.put('/settings', body); toast(said); ctx.refresh(); });
@@ -980,10 +1036,10 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, accountSection(ctx, mine, 10), deviceSection(),
         h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
     api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null),
-    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null)]);
+    api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null), api.get('/pin').catch(() => null)]);
   // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
   const apps = paired.devices.filter((d) => d.platform !== 'dlna');
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
@@ -995,6 +1051,7 @@ export async function settingsView(ctx) {
     h('div', { class: 'settings' },
       librariesSection(ctx, libs.libraries, settings),
       accessSection(ctx, access, users.users, devices.sessions),
+      pin ? pinSection(ctx, pin) : null,
       accountSection(ctx, devices.sessions.filter((d) => who.user && d.user === who.user.name), access.min_password),
       languageSection(settings),
       fetchSection(ctx, settings, info),

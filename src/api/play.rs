@@ -46,6 +46,13 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
     let asked = std::time::Instant::now();
     let play = req.uri().query().and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("play=")));
     let play = play.and_then(|p| app.plays.get(p)).filter(|p| p.file == id && p.session.is_none());
+    // A playback handed out the address after the PIN was asked for, where the title needs one; asked for without
+    // one, the file itself asks.
+    if play.is_none() {
+        if let Some(who) = req.extensions().get::<crate::auth::Who>() {
+            blocking(|| crate::pin::guard_file(&app, who, id))?;
+        }
+    }
     let file = load_file(&app, id)?;
     // A demo's film kept on its media host is fetched from there.
     if let Some(url) = app.cfg.demo.as_ref().and_then(|d| d.media_url(&file.path)) {
@@ -86,6 +93,7 @@ pub async fn playback(
     Json(req): Json<PlayRequest>,
 ) -> Result<Json<Value>> {
     let file = load_file(&app, id)?;
+    blocking(|| crate::pin::guard_file(&app, &who, id))?;
     // The owner sees which device watched what. Asking again to change sound or quality is no new film.
     note(&app, &who, &file, "play");
     Ok(Json(plan(&app, &file, &req, Some(who.seen.home)).await?))
@@ -111,6 +119,8 @@ pub async fn keep(
         ));
     }
     let file = load_file(&app, id)?;
+    // A film kept on a phone plays there without the server: its PIN is asked for once, now.
+    blocking(|| crate::pin::guard_file(&app, &who, id))?;
     // A film to keep is the file as it is or a conversion, never the film's own picture repackaged: keeping was
     // built on a conversion's pieces, each as long as the next, and no app has kept a copy's pieces yet.
     let mut out = plan(&app, &file, &req, None).await?;

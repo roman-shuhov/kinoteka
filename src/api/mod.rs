@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod items;
 pub mod library;
 pub mod live;
+pub mod pin;
 pub mod play;
 pub mod portal;
 pub mod system;
@@ -61,6 +62,8 @@ pub struct App {
     pub plays: crate::flow::Plays,
     /// Every answer counted, for the owner's page of what the server is doing.
     pub ops: Arc<crate::ops::Ops>,
+    /// The titles opened with the adult PIN, and the wrong PINs in a row.
+    pub pins: crate::pin::Pins,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
     /// Live television: playlists and their guides, the channels being watched, and recordings.
@@ -253,6 +256,9 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
             Need::Viewer
         }
         "/cast" | "/connect" | "/connect/qr.svg" | "/devices/self" if read => Need::Viewer,
+        // Whoever may watch learns whether there is an adult PIN, and opens a title with it; setting it needs an admin.
+        "/pin" if read => Need::Viewer,
+        "/pin/unlock" if *method == Method::POST => Need::Viewer,
         // Live television: whoever may watch sees the channels and their guide, tunes in, and keeps favourites.
         // Playlists, hiding channels and recording change what the server holds and fetches, and need an admin.
         "/live"
@@ -647,6 +653,8 @@ pub fn router(state: AppState) -> Router {
         .route("/collections/{id}/fetch", post(items::collection_fetch))
         .route("/items/{id}/hide", post(items::hide).delete(items::unhide))
         .route("/search/suggest", get(items::suggest))
+        .route("/pin", get(pin::get).put(pin::put).delete(pin::delete))
+        .route("/pin/unlock", post(pin::unlock))
         .route("/files/{id}/stream", get(play::stream))
         .route("/files/{id}/frame", get(play::file_frame))
         .route("/files/{id}/playback", post(play::playback))

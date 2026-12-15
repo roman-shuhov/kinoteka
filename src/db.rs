@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -281,6 +281,11 @@ CREATE TABLE IF NOT EXISTS guide.programmes(
 ) WITHOUT ROWID;
 "#;
 
+/// Version 16: a title can be marked to ask for the adult PIN, whatever its rating (see `pin`).
+const SCHEMA_V16: &str = r#"
+ALTER TABLE items ADD COLUMN pin INTEGER NOT NULL DEFAULT 0;   -- 1: asks for the PIN before it plays, whatever its rating
+"#;
+
 /// Version 14: live television. The playlists the owner added, their channels, and the programmes that are to be
 /// recorded or were. What each channel shows when is kept apart: see `GUIDE_SCHEMA`.
 const SCHEMA_V14: &str = r#"
@@ -489,7 +494,8 @@ pub fn add_functions(c: &Connection) -> rusqlite::Result<()> {
     c.create_scalar_function("kt_fold", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
         let text: Option<String> = ctx.get(0)?;
         Ok(text.map(|t| crate::util::search_key(&[Some(&t)])))
-    })
+    })?;
+    crate::pin::add_function(c)
 }
 
 pub struct Db {
@@ -597,6 +603,9 @@ impl Db {
                 }
                 if version < 15 {
                     tx.execute_batch(SCHEMA_V15)?;
+                }
+                if version < 16 {
+                    tx.execute_batch(SCHEMA_V16)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

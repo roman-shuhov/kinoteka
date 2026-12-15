@@ -221,6 +221,76 @@
     });
   };
 
+  /** The adult PIN, asked for with the remote: a pad of digits, or the remote's own number keys. Back takes away the
+   *  last digit, and leaves once there is none. `unlock(pin)` answers a promise that fails where it is not the PIN.
+   *  Answers whether it took it. */
+  KT.askPin = function (text, unlock) {
+    return new Promise(function (resolve) {
+      var code = '';
+      var busy = false;
+      var dots = h('div', { 'class': 'pin-dots' });
+      var said = h('p', { 'class': 'pin-said' });
+      var pad = h('div', { 'class': 'pin-pad fg' });
+      var veil, layer;
+      function paint() {
+        KT.put(dots);
+        for (var i = 0; i < Math.max(4, code.length); i++) dots.appendChild(h('i', { 'class': i < code.length ? 'on' : '' }));
+      }
+      function done(ok) {
+        document.removeEventListener('keydown', digits, true);
+        F.pop(layer);
+        document.body.removeChild(veil);
+        resolve(ok);
+      }
+      function type(d) {
+        if (busy || code.length >= 8) return;
+        code += d;
+        said.textContent = '';
+        paint();
+      }
+      function erase() {
+        code = code.slice(0, -1);
+        paint();
+      }
+      function send() {
+        if (busy || code.length < 4) return;
+        busy = true;
+        unlock(code).then(function () {
+          busy = false;
+          done(true);
+        }, function (err) {
+          busy = false;
+          code = '';
+          paint();
+          said.textContent = err && err.status === 403 ? t('That is not the PIN.') : (err && err.message) || '';
+        });
+      }
+      // A remote's number keys, and a keyboard's: they type, whatever is picked out on the pad.
+      function digits(e) {
+        var k = e.keyCode;
+        var d = k >= 48 && k <= 57 ? k - 48 : k >= 96 && k <= 105 ? k - 96 : -1;
+        if (d < 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        type(String(d));
+      }
+      KT.each(['1', '2', '3', '4', '5', '6', '7', '8', '9'], function (d) {
+        pad.appendChild(KT.button(d, function () { type(d); }));
+      });
+      var back = KT.button('\u232b', erase);
+      back.setAttribute('aria-label', t('Delete'));
+      pad.appendChild(back);
+      pad.appendChild(KT.button('0', function () { type('0'); }));
+      pad.appendChild(KT.button(t('OK'), send, 'primary'));
+      veil = h('div', { 'class': 'veil' }, h('div', { 'class': 'sheet pin' }, h('h2', {}, text), dots, pad, said));
+      paint();
+      document.body.appendChild(veil);
+      document.addEventListener('keydown', digits, true);
+      layer = F.push(veil, { onBack: function () { if (code) erase(); else done(false); } });
+      F.first(veil);
+    });
+  };
+
   /** A whole page of one message, with what to do about it. */
   KT.messagePage = function (title, text, buttons) {
     var p = KT.page('message');

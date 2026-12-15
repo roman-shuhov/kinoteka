@@ -49,6 +49,7 @@ const SVG = {
   hide: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>',
   at: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M15.6 8.4v4.8a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.5 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5"/></svg>',
   rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.7" style="fill:currentColor;stroke:none"/></svg>',
   stop: '<svg viewBox="0 0 24 24" class="solid"><rect x="6" y="6" width="12" height="12" rx="2.2"/></svg>',
@@ -226,7 +227,7 @@ export function posterCard(it, opts = {}) {
   const title = series ? series.name : it.title;
   const art = h('div', { class: 'art' },
     it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
-    series ? null : progressBar(it), series ? null : playedMark(it), opts.score ? scoreBadge(opts.score) : null);
+    series ? null : progressBar(it), series ? null : playedMark(it), opts.score ? scoreBadge(opts.score) : null, series ? null : lockMark(it));
   const sub = opts.sub !== undefined ? opts.sub
     : series ? tn(series.count, '{0} film', '{0} films')
       : it.kind === 'season' ? tn(it.children, '{0} episode', '{0} episodes') : it.year || '';
@@ -238,6 +239,11 @@ export function posterCard(it, opts = {}) {
   return h('div', { class: 'card-wrap' }, card,
     h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
+}
+
+/** A title that asks for the adult PIN before it plays: a lock in a corner of its picture. */
+export function lockMark(it) {
+  return it.locked ? h('span', { class: 'lock', title: t('Asks for the PIN'), 'aria-label': t('Asks for the PIN') }, icon('lock')) : null;
 }
 
 /** How a film is rated, on its poster: TMDB's score out of ten. */
@@ -257,7 +263,7 @@ export function wideCard(it, opts = {}) {
     wideArt(opts.image !== undefined ? opts.image : it.images.thumb, title, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
     opts.play ? h('span', { class: 'play-hint' }, icon('play')) : null,
     it.duration && it.kind !== 'album' ? h('span', { class: 'dur' }, fmt.clock(it.duration)) : null,
-    progressBar(it), playedMark(it));
+    progressBar(it), playedMark(it), lockMark(it));
   const attrs = { class: 'card wide', title };
   if (opts.onclick) {
     attrs.href = opts.href || `#/item/${it.id}`;

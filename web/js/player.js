@@ -7,6 +7,7 @@ import { openOverlay } from './overlay.js';
 import { refreshTelevisions, findTelevisions } from './castbar.js';
 import { t, tn, tServer } from './i18n.js';
 import { picture, gone, whole, upTo, wait, distance, SLOW_MS } from './flow.js';
+import { openForPlay } from './pin.js';
 
 /** Whether the numbers are shown in the corner while watching: kept by this browser, off until asked for. */
 const STATS = 'player.stats';
@@ -100,6 +101,9 @@ export async function playItem(item, opts = {}) {
     || (opts.tv || portal ? detail.files[0] : autoVersion(detail.files));
   if (!file) throw new Error(t('There is no playable file for this item.'));
   const isExtra = file.role !== 'main';
+  // A title that asks for the adult PIN, and has not been opened in this browser lately, asks for it first: here, and
+  // before it goes to a television.
+  if (detail.locked && !(await openForPlay(file.id))) return;
   let start = opts.start;
   if (start === undefined) {
     const s = detail.state;
