@@ -256,6 +256,76 @@ export const MOTIFS = {
     ${poly('478,500 490,460 500,490 510,460 522,500', p.ink)}
     ${circle(486, 520, 5, p.acc)}${circle(514, 520, 5, p.acc)}`,
 
+  // A machine as big as a world: one great wheel, its teeth, and the cable that runs through everything.
+  'elephants-dream': (p) => {
+    const teeth = Array.from({ length: 16 }, (_, i) => rect(468, 90, 64, 90, p.soft, `rx="8" transform="rotate(${i * 22.5} 500 470)"`)).join('');
+    return S`${teeth}${circle(500, 470, 330, p.soft)}${circle(500, 470, 250, p.bg)}
+      ${circle(500, 470, 250, 'none', `stroke="${p.ink}" stroke-width="10" stroke-dasharray="40 26"`)}
+      ${circle(500, 470, 130, p.acc)}${circle(500, 470, 56, p.ink)}
+      <path d="M-20 900 C180 780 300 960 500 850 C700 740 820 900 1020 800" stroke="${p.ink}" stroke-width="70" fill="none" stroke-linecap="round"/>
+      <path d="M-20 900 C180 780 300 960 500 850 C700 740 820 900 1020 800" stroke="${p.acc}" stroke-width="14" fill="none" stroke-dasharray="2 46" stroke-linecap="round"/>`;
+  },
+
+  // A dragon's wing over the snowfields, and a moon.
+  sintel: (p) => S`
+    ${circle(730, 230, 110, p.soft)}${stars(46, 17, p.soft, [0, 0, 1000, 520], 2.6)}
+    ${poly('0,1000 0,760 160,640 300,740 480,560 660,730 820,600 1000,700 1000,1000', p.ink)}
+    ${poly('0,1000 0,860 220,780 420,860 640,780 860,860 1000,820 1000,1000', p.soft, 'opacity=".9"')}
+    <path d="M300 640 C330 520 420 420 520 380 L560 300 L590 390 C680 360 780 380 840 440 C760 440 720 470 690 520 C640 500 600 520 580 570 C540 540 500 560 480 610 C440 590 380 600 300 640 Z" fill="${p.acc}"/>
+    <path d="M520 380 C470 480 430 560 380 620 M590 390 C570 480 560 520 560 560 M690 520 C670 470 650 450 610 430" stroke="${p.ink}" stroke-width="8" fill="none" opacity=".5"/>`,
+
+  // The eye of the machines over a bridge in the city.
+  'tears-of-steel': (p) => S`
+    ${rect(0, 780, 1000, 220, p.ink)}${rect(0, 640, 1000, 34, p.ink)}
+    ${Array.from({ length: 7 }, (_, i) => rect(70 + i * 140, 674, 26, 106, p.ink)).join('')}
+    ${Array.from({ length: 6 }, (_, i) => `<path d="M${96 + i * 140} 780 A44 44 0 0 1 ${184 + i * 140} 780" fill="${p.bg}"/>`).join('')}
+    ${circle(500, 360, 230, p.ink)}${circle(500, 360, 170, p.soft)}${circle(500, 360, 120, p.ink)}
+    ${circle(500, 360, 70, p.acc)}${circle(500, 360, 24, p.ink)}${circle(470, 330, 12, p.bg, 'opacity=".8"')}
+    ${rect(260, 350, 480, 18, p.ink)}`,
+
+  // Antlers of the old spirit rising behind the mountains, and the sun of a new season.
+  spring: (p) => S`
+    ${circle(500, 330, 190, p.acc, 'opacity=".9"')}
+    <g stroke="${p.ink}" stroke-width="22" stroke-linecap="round" fill="none">
+      <path d="M500 700 C500 560 470 470 400 380 M460 520 C410 500 360 470 330 420 M430 430 C420 380 430 330 450 290"/>
+      <path d="M500 700 C500 560 530 470 600 380 M540 520 C590 500 640 470 670 420 M570 430 C580 380 570 330 550 290"/>
+    </g>
+    ${poly('0,1000 0,720 200,560 360,700 520,600 680,720 840,580 1000,680 1000,1000', p.soft)}
+    ${poly('0,1000 0,860 260,780 500,860 760,790 1000,860 1000,1000', p.ink)}
+    <g fill="${p.ink}"><ellipse cx="420" cy="810" rx="16" ry="22"/>${rect(410, 826, 20, 40, p.ink)}<ellipse cx="462" cy="846" rx="22" ry="12"/></g>`,
+
+  // Mushroom folk in the grove: sweet, until somebody treads on one.
+  'sprite-fright': (p) => {
+    const shroom = (x, y, k, cap) => S`
+      ${rect(x - 34 * k, y - 10 * k, 68 * k, 150 * k, p.soft, `rx="${26 * k}"`)}
+      <path d="M${x - 130 * k} ${y} C${x - 120 * k} ${y - 140 * k} ${x + 120 * k} ${y - 140 * k} ${x + 130 * k} ${y} Z" fill="${cap}"/>
+      ${circle(x - 50 * k, y - 50 * k, 14 * k, p.soft)}${circle(x + 30 * k, y - 76 * k, 10 * k, p.soft)}${circle(x + 66 * k, y - 34 * k, 12 * k, p.soft)}
+      ${circle(x - 14 * k, y + 44 * k, 8 * k, p.ink)}${circle(x + 14 * k, y + 44 * k, 8 * k, p.ink)}`;
+    return S`${Array.from({ length: 7 }, (_, i) => rect(40 + i * 140, 0, 46, 760, p.ink, 'opacity=".55"')).join('')}
+      ${rect(0, 820, 1000, 180, p.ink)}
+      ${shroom(260, 700, 0.9, p.acc)}${shroom(520, 660, 1.4, p.acc)}${shroom(780, 720, 0.8, p.acc)}
+      ${circle(150, 180, 6, p.soft)}${circle(860, 240, 5, p.soft)}${circle(700, 120, 4, p.soft)}`;
+  },
+
+  // A battery nearly empty, and the spark that is worth breaking in for.
+  charge: (p) => S`
+    ${Array.from({ length: 9 }, (_, i) => rect(i * 120 - 20, 0, 60, 1000, p.ink, 'opacity=".5"')).join('')}
+    ${rect(320, 210, 360, 640, p.soft, 'rx="44"')}${rect(440, 160, 120, 64, p.soft, 'rx="18"')}
+    ${rect(350, 240, 300, 580, p.bg, 'rx="28"')}${rect(372, 690, 256, 108, p.acc, 'rx="16"')}
+    ${poly('560,300 400,560 500,560 440,800 640,480 530,480 600,300', p.acc)}`,
+
+  // A shuttle with one wing more than it should have, climbing anyway.
+  'wing-it': (p) => S`
+    ${circle(180, 170, 70, p.soft)}${circle(240, 190, 50, p.soft)}${circle(130, 200, 46, p.soft)}
+    ${circle(800, 760, 90, p.soft, 'opacity=".9"')}${circle(700, 830, 70, p.soft, 'opacity=".8"')}${circle(880, 860, 60, p.soft, 'opacity=".7"')}
+    <g transform="translate(470 470) rotate(-35)">
+      <ellipse cx="0" cy="0" rx="110" ry="260" fill="${p.soft}"/>
+      <path d="M-110 -40 C-60 -330 60 -330 110 -40 Z" fill="${p.acc}"/>
+      ${circle(0, -40, 48, p.ink)}${circle(0, -40, 32, p.bg)}
+      ${poly('-110,90 -250,250 -100,200', p.acc)}${poly('110,90 230,150 100,200', p.acc)}${poly('100,0 300,-40 110,80', p.ink)}
+      <path d="M-60 260 C-40 380 40 380 60 260 Z" fill="${p.acc}"/><path d="M-30 270 C-20 330 20 330 30 270 Z" fill="${p.soft}"/>
+    </g>`,
+
   caminandes: (p) => S`
     ${circle(780, 200, 90, p.acc)}
     ${poly('0,1000 0,640 260,520 520,660 760,560 1000,640 1000,1000', p.soft)}

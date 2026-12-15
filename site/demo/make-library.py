@@ -38,10 +38,15 @@ def nfo_movie(f):
     tag("title", f["title"])
     if f.get("original"):
         tag("originaltitle", f["original"])
-    tag("year", f["year"]); tag("premiered", f["premiered"]); tag("plot", f["plot"])
+    tag("year", f["year"])
+    if f.get("premiered"):
+        tag("premiered", f["premiered"])
+    tag("plot", f["plot"] + (f"\n\n{f['credit']}" if f.get("credit") else ""))
     if f.get("tagline"):
         tag("tagline", f["tagline"])
-    tag("rating", f["rating"]); tag("studio", f["studio"])
+    if f.get("rating"):
+        tag("rating", f["rating"])
+    tag("studio", f["studio"])
     for g in f["genres"]:
         tag("genre", g)
     for d in f["directors"]:
@@ -69,8 +74,9 @@ def nfo_show(s):
     x.append("</tvshow>")
     return "\n".join(x) + "\n"
 
-def nfo_episode(show, n, ep):
+def nfo_episode(show, n, ep, credit=None):
     title, original, minutes, aired, plot = ep
+    plot = f"{plot}\n\n{credit}" if credit else plot
     x = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>", "<episodedetails>"]
     tag = lambda k, v: x.append(f"  <{k}>{escape(str(v))}</{k}>")
     tag("title", title)
@@ -305,7 +311,10 @@ def main():
         folder = lib / "Movies" / folder_name(f["title"], f["year"])
         folder.mkdir()
         base = folder_name(f["title"], f["year"])
-        (folder / "movie.nfo").write_text(nfo_movie(f), encoding="utf-8")
+        real = media.get(f.get("media"))
+        # A film played for real says whose it is and under which licence, as its licence asks.
+        about = {**f, "credit": f"{real['credit']} {real['license']}."} if real and real.get("credit") else f
+        (folder / "movie.nfo").write_text(nfo_movie(about), encoding="utf-8")
         shutil.copy(art / f"{f['slug']}-poster.jpg", folder / "poster.jpg")
         shutil.copy(art / f"{f['slug']}-backdrop.jpg", folder / "fanart.jpg")
         seconds = f["minutes"] * 60
@@ -334,7 +343,9 @@ def main():
             name = f"{s['title']} - S01E{n:02d} - {ep[0]}"
             key = (s.get("media") or [None] * n)[n - 1] if len(s.get("media") or []) >= n else None
             stand_in(build, art / f"{s['slug']}-{n}-card.png", key, ep[2] * 60, folder / "Season 01" / f"{name}.mp4", (W, H), media, kept)
-            (folder / "Season 01" / f"{name}.nfo").write_text(nfo_episode(s, n, ep), encoding="utf-8")
+            real = media.get(key) if key else None
+            credit = f"{real['credit']} {real['license']}." if real and real.get("credit") else None
+            (folder / "Season 01" / f"{name}.nfo").write_text(nfo_episode(s, n, ep, credit), encoding="utf-8")
         print("show", s["title"], flush=True)
     shutil.rmtree(build / "tmp", ignore_errors=True)
     (lib / "demo.json").write_text(json.dumps(plan(kept), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

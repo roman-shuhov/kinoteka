@@ -10,7 +10,7 @@ Keaton's, Lloyd's, Lang's, Dreyer's, Eisenstein's, Protazanov's) play their stan
 Each entry: `key`, the film's name on the host and in the catalog (catalog.py's `media`); `search`, words its file on
 Commons is found by, unless `commons` names the file; `minutes`, how long it is, which a file found by search must be
 within a sixth of; `height`, the picture's height on the host at most; `crf` and `preset`, x264's quality and speed for it;
-`credit`, the line its licence asks for, shown with the film.
+`audio`, False to leave the sound out; `credit`, the line its licence asks for, shown with the film.
 """
 
 BLENDER = "Blender Foundation | studio.blender.org"
@@ -31,8 +31,6 @@ MEDIA = [
          credit=f"(CC) {BLENDER}", license="CC BY 3.0"),
     dict(key="shows/caminandes-3.mp4", search="Caminandes Llamigos", minutes=2.5, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 3.0"),
-    dict(key="films/cosmos-laundromat.mp4", search="Cosmos Laundromat First Cycle", minutes=12, height=1080, crf=21,
-         credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
     dict(key="films/spring.mp4", search="Spring Blender open movie", minutes=7.7, height=1080, crf=20,
          credit=f"(CC) {BLENDER}", license="CC BY 4.0"),
     dict(key="films/sprite-fright.mp4", commons="File:Sprite Fright - Open Movie by Blender Studio.webm", minutes=10.5, height=1080, crf=21,
@@ -45,8 +43,9 @@ MEDIA = [
     # ── Films whose makers died more than seventy years ago ──
     dict(key="films/trip-to-the-moon.mp4", search="Le Voyage dans la Lune 1902 Méliès", minutes=13, height=720, crf=23, preset="faster",
          credit="Georges Méliès, 1902. Public domain.", license="Public domain"),
-    dict(key="films/caligari.mp4", search="Das Cabinet des Dr. Caligari 1920", minutes=72, height=720, crf=24, preset="faster",
-         credit="Robert Wiene, 1920. Public domain.", license="Public domain"),
+    # From a recent restoration: its new score is left out, and the film plays silent, as it was made.
+    dict(key="films/caligari.mp4", commons="File:Das Cabinet des Dr. Caligari.webm", minutes=75, height=720, crf=24, preset="faster",
+         audio=False, credit="Robert Wiene, 1920. Public domain.", license="Public domain"),
     dict(key="films/nosferatu.mp4", search="Nosferatu 1922 Murnau", minutes=90, height=720, crf=24, preset="faster",
          credit="F. W. Murnau, 1922. Public domain.", license="Public domain"),
     dict(key="films/sunrise.mp4", search="Sunrise A Song of Two Humans 1927", minutes=94, height=720, crf=24, preset="faster",

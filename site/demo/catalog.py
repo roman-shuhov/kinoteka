@@ -1,5 +1,8 @@
-"""The demo's library: films in the public domain in the United States (published before 1931), and Big Buck Bunny
-(CC BY 3.0, Blender Foundation). The descriptions are written for the demo; the facts are the films' own.
+"""The demo's library: films in the public domain in the United States (published before 1931), and the Blender
+Foundation's open films (CC BY). The descriptions are written for the demo; the facts are the films' own.
+
+A film with `media` is played for real from kinotk.com's media host (media.py says where it comes from); the others
+play a stand-in reel.
 
 Each entry becomes a folder of the demo library, laid out as a real one is: the film, a `movie.nfo`, `poster.jpg`,
 `fanart.jpg`, subtitles and extras. `make-library.py` builds it; the server reads it like any other library.
@@ -7,7 +10,7 @@ Each entry becomes a folder of the demo library, laid out as a real one is: the 
 
 FILMS = [
     dict(
-        slug="trip-to-the-moon", title="A Trip to the Moon", original="Le Voyage dans la Lune", year=1902,
+        slug="trip-to-the-moon", media="films/trip-to-the-moon.mp4", title="A Trip to the Moon", original="Le Voyage dans la Lune", year=1902,
         premiered="1902-09-01", minutes=13, rating=8.1, studio="Star Film",
         genres=["Science Fiction", "Adventure", "Fantasy"],
         directors=["Georges Méliès"], writers=["Georges Méliès"],
@@ -18,7 +21,7 @@ FILMS = [
              "painted sets and stage magic that started science fiction on film.",
     ),
     dict(
-        slug="caligari", title="The Cabinet of Dr. Caligari", original="Das Cabinet des Dr. Caligari", year=1920,
+        slug="caligari", media="films/caligari.mp4", title="The Cabinet of Dr. Caligari", original="Das Cabinet des Dr. Caligari", year=1920,
         premiered="1920-02-26", minutes=76, rating=8.0, studio="Decla-Bioscop",
         genres=["Horror", "Mystery"],
         directors=["Robert Wiene"], writers=["Carl Mayer", "Hans Janowitz"],
@@ -39,7 +42,7 @@ FILMS = [
              "on the two run a small trade in broken windows, until the authorities come for the boy.",
     ),
     dict(
-        slug="nosferatu", title="Nosferatu", original="Nosferatu, eine Symphonie des Grauens", year=1922,
+        slug="nosferatu", media="films/nosferatu.mp4", title="Nosferatu", original="Nosferatu, eine Symphonie des Grauens", year=1922,
         premiered="1922-03-04", minutes=94, rating=7.9, studio="Prana Film", genres=["Horror", "Fantasy"],
         directors=["F. W. Murnau"], writers=["Henrik Galeen"],
         actors=[("Max Schreck", "Count Orlok"), ("Gustav von Wangenheim", "Thomas Hutter"),
@@ -168,7 +171,7 @@ FILMS = [
         progress=0.31,
     ),
     dict(
-        slug="sunrise", title="Sunrise: A Song of Two Humans", year=1927, premiered="1927-09-23", minutes=94,
+        slug="sunrise", media="films/sunrise.mp4", title="Sunrise: A Song of Two Humans", year=1927, premiered="1927-09-23", minutes=94,
         rating=8.1, studio="Fox Film Corporation", genres=["Drama", "Romance"],
         directors=["F. W. Murnau"], writers=["Carl Mayer"],
         actors=[("George O'Brien", "The Man"), ("Janet Gaynor", "The Wife"),
@@ -199,7 +202,7 @@ FILMS = [
              "question her, trick her and threaten her, and she holds to what she has seen.",
     ),
     dict(
-        slug="movie-camera", title="Man with a Movie Camera", original="Человек с киноаппаратом", year=1929,
+        slug="movie-camera", media="films/movie-camera.mp4", title="Man with a Movie Camera", original="Человек с киноаппаратом", year=1929,
         premiered="1929-01-08", minutes=68, rating=8.3, studio="VUFKU", genres=["Documentary"],
         directors=["Dziga Vertov"], writers=["Dziga Vertov"],
         actors=[("Mikhail Kaufman", "The Cameraman")],
@@ -221,7 +224,7 @@ FILMS = [
              "invented for it.",
     ),
     dict(
-        slug="fantomas-1", title="Fantômas: In the Shadow of the Guillotine",
+        slug="fantomas-1", media="films/fantomas-1.mp4", title="Fantômas: In the Shadow of the Guillotine",
         original="Fantômas – À l'ombre de la guillotine", year=1913, premiered="1913-05-09", minutes=54, rating=6.9,
         studio="Gaumont", genres=["Crime", "Thriller"], set="Fantômas",
         directors=["Louis Feuillade"], writers=["Louis Feuillade"],
@@ -232,7 +235,7 @@ FILMS = [
              "guillotine. Lady Beltham, who loves him, has other plans for the morning of the execution.",
     ),
     dict(
-        slug="fantomas-2", title="Juve Against Fantômas", original="Juve contre Fantômas", year=1913,
+        slug="fantomas-2", media="films/fantomas-2.mp4", title="Juve Against Fantômas", original="Juve contre Fantômas", year=1913,
         premiered="1913-09-12", minutes=61, rating=7.0, studio="Gaumont", genres=["Crime", "Thriller"],
         set="Fantômas", directors=["Louis Feuillade"], writers=["Louis Feuillade"],
         actors=[("René Navarre", "Fantômas"), ("Edmund Bréon", "Inspector Juve"), ("Georges Melchior", "Fandor"),
@@ -242,7 +245,7 @@ FILMS = [
              "black hoods, and a night spent waiting for a snake.",
     ),
     dict(
-        slug="fantomas-3", title="The Murderous Corpse", original="Le Mort qui tue", year=1913,
+        slug="fantomas-3", media="films/fantomas-3.mp4", title="The Murderous Corpse", original="Le Mort qui tue", year=1913,
         premiered="1913-11-14", minutes=90, rating=7.0, studio="Gaumont", genres=["Crime", "Thriller"],
         set="Fantômas", directors=["Louis Feuillade"], writers=["Louis Feuillade"],
         actors=[("René Navarre", "Fantômas"), ("Georges Melchior", "Fandor"), ("Renée Carl", "Lady Beltham")],
@@ -258,13 +261,75 @@ FILMS = [
         plot="A large and gentle rabbit wakes to a fine spring day, until three forest rodents spoil it. He decides "
              "to teach them a lesson. One of the Blender Foundation's open films, made with free software and "
              "released for anyone to share.",
-        clip="bbb", progress=0.05,
+        clip="bbb", progress=0.05, media="films/big-buck-bunny.mp4",
+    ),
+    dict(
+        slug="elephants-dream", title="Elephants Dream", year=2006, premiered="2006-03-24", minutes=11,
+        studio="Blender Foundation", genres=["Animation", "Science Fiction", "Fantasy"], media="films/elephants-dream.mp4",
+        directors=["Bassam Kurdali"], writers=["Pepijn Zwanenberg"],
+        actors=[("Tygo Gernandt", "Proog"), ("Cas Jansen", "Emo")],
+        tagline="A machine as big as a world, and two who see it differently.",
+        plot="Old Proog leads young Emo through an endless machine of cables, doors and switches that he believes he "
+             "understands, and Emo begins to doubt him. The very first of Blender's open films, made with free "
+             "software and shared with everything it was made from.",
+    ),
+    dict(
+        slug="sintel", title="Sintel", year=2010, premiered="2010-09-30", minutes=15,
+        studio="Blender Foundation", genres=["Animation", "Fantasy", "Adventure"], media="films/sintel.mp4",
+        directors=["Colin Levy"], writers=["Esther Wouda"],
+        actors=[("Halina Reijn", "Sintel"), ("Thom Hoffman", "Shaman")],
+        tagline="She raised a dragon. Now she has to find it.",
+        plot="A lone young woman crosses snow, deserts and cities in search of the baby dragon she once nursed and "
+             "then lost, and the search costs more than she knows.",
+    ),
+    dict(
+        slug="tears-of-steel", title="Tears of Steel", year=2012, premiered="2012-09-26", minutes=12,
+        studio="Blender Foundation", genres=["Science Fiction", "Action"], media="films/tears-of-steel.mp4",
+        directors=["Ian Hubert"], writers=["Ian Hubert"],
+        actors=[("Derek de Lint", "Old Thom"), ("Sergio Hasselbaink", "Barley"), ("Rogier Schippers", "Captain"),
+                ("Vanja Rukavina", "Celia"), ("Denise Rebergen", "Young Celia"), ("Jody Bhe", "Young Thom")],
+        tagline="One last try to put a broken heart, and the world, right.",
+        plot="In an Amsterdam overrun by robots, a band of scientists makes a last attempt to save the world by "
+             "replaying the day a young man's love story went wrong. Live actors and computer graphics, filmed in "
+             "the city itself.",
+    ),
+    dict(
+        slug="spring", title="Spring", year=2019, premiered="2019-04-04", minutes=8,
+        studio="Blender Foundation", genres=["Animation", "Fantasy"], media="films/spring.mp4",
+        directors=["Andy Goralczyk"], writers=["Andy Goralczyk"], actors=[],
+        tagline="Winter will not let go of the mountain.",
+        plot="High in the mountains, a shepherd girl and her dog meet the ancient spirits of the place, and help "
+             "the long winter give way to spring. No words, only pictures and music.",
+    ),
+    dict(
+        slug="sprite-fright", title="Sprite Fright", year=2021, premiered="2021-10-29", minutes=11,
+        studio="Blender Foundation", genres=["Animation", "Comedy", "Horror"], media="films/sprite-fright.mp4",
+        directors=["Matthew Luhn", "Hjalti Hjálmarsson"], writers=["Matthew Luhn"], actors=[],
+        tagline="Mind your manners in the woods.",
+        plot="Five rowdy teenagers spend a day in a quiet British forest, where tiny mushroom folk live, who are "
+             "sweet and kind until someone treads on them. A horror comedy in the manner of the eighties.",
+    ),
+    dict(
+        slug="charge", title="Charge", year=2022, premiered="2022-12-15", minutes=4,
+        studio="Blender Foundation", genres=["Animation", "Science Fiction", "Action"], media="films/charge.mp4",
+        directors=["Hjalti Hjálmarsson"], writers=["Hjalti Hjálmarsson"], actors=[],
+        tagline="Every last drop of power.",
+        plot="Power has grown scarce, and an old man with nothing left breaks into a factory full of batteries. "
+             "The droid that guards it lets nobody out.",
+    ),
+    dict(
+        slug="wing-it", title="Wing It!", year=2023, minutes=4,
+        studio="Blender Foundation", genres=["Animation", "Comedy", "Family"], media="films/wing-it.mp4",
+        directors=["Rik Schutte"], writers=["Rik Schutte"], actors=[],
+        tagline="Measure twice, launch once.",
+        plot="A careful engineer and an eager would-be pilot, a cat and a dog, end up side by side in a shuttle "
+             "that has left the ground far sooner than planned.",
     ),
 ]
 
 SHOWS = [
     dict(
-        slug="les-vampires", title="Les Vampires", year=1915, premiered="1915-11-13", rating=7.4, studio="Gaumont",
+        slug="les-vampires", media=[f"shows/les-vampires-{n}.mp4" for n in range(1, 11)], title="Les Vampires", year=1915, premiered="1915-11-13", rating=7.4, studio="Gaumont",
         genres=["Crime", "Thriller", "Mystery"], directors=["Louis Feuillade"],
         actors=[("Musidora", "Irma Vep"), ("Édouard Mathé", "Philippe Guérande"),
                 ("Marcel Lévesque", "Mazamette"), ("Jean Aymé", "The Grand Vampire")],
@@ -297,7 +362,7 @@ SHOWS = [
         ],
     ),
     dict(
-        slug="caminandes", title="Caminandes", year=2013, premiered="2013-01-01", rating=7.6,
+        slug="caminandes", media=["shows/caminandes-1.mp4", "shows/caminandes-2.mp4", "shows/caminandes-3.mp4"], title="Caminandes", year=2013, premiered="2013-01-01", rating=7.6,
         studio="Blender Animation Studio", genres=["Animation", "Comedy", "Family"],
         directors=["Pablo Vazquez"], actors=[],
         plot="Koro the llama lives in Patagonia, and something is always in his way: a fence, a road, a penguin. "
@@ -327,4 +392,7 @@ CUSTOM = [
          overview="Rockets, robots and the Moon, before films could talk."),
     dict(name="Start here", items=["metropolis", "the-general", "nosferatu", "big-buck-bunny", "sunrise"],
          overview="Five films for anyone new to the library."),
+    dict(name="Open films from Blender", items=["elephants-dream", "big-buck-bunny", "sintel", "tears-of-steel",
+                                                "spring", "sprite-fright", "charge", "wing-it"],
+         overview="Made with free software and free to share, from the first in 2006 to the latest."),
 ]

@@ -83,12 +83,15 @@ def find(entry):
     if entry.get("commons"):
         got = files([entry["commons"]])
         return got.get(entry["commons"]), []
-    hits = ask(action="query", list="search", srsearch=f'{entry["search"]} filetype:video', srnamespace=6, srlimit=25)
-    titles = [h["title"] for h in hits.get("query", {}).get("search", [])]
-    found = list(files(titles).values()) if titles else []
     want = plain(entry["search"]).split()
     # Words that only help the search along (the maker, the year) need not be in the file's name.
     must = [w for w in want if len(w) > 2 and not w.isdigit() and w not in {"blender", "open", "movie", "feuillade", "murnau", "melies", "vertov", "wiene"}]
+    # All the words first; then the title's own words, for a file whose page names neither the maker nor the year.
+    titles = []
+    for query in dict.fromkeys([entry["search"], " ".join(must), f'intitle:{" ".join(must)}']):
+        hits = ask(action="query", list="search", srsearch=f"{query} filetype:video", srnamespace=6, srlimit=25)
+        titles += [h["title"] for h in hits.get("query", {}).get("search", []) if h["title"] not in titles]
+    found = list(files(titles).values()) if titles else []
     seconds = entry["minutes"] * 60
     fits = [f for f in found if f["mediatype"] == "VIDEO" and f.get("duration")
             and abs(f["duration"] - seconds) <= seconds / 6 + 20 and all(w in plain(f["title"]) for w in must)]
@@ -131,7 +134,8 @@ def convert(src, out, entry):
     """H.264 (High, 4.1) and stereo AAC in MP4 with its index in front: what every browser, phone and television plays
     as it is. Never made taller than the source."""
     scale = f"scale=-2:min({entry['height']}\\,ih):flags=lanczos,setsar=1,format=yuv420p"
-    run("ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-vf", scale,
+    sound = ["-map", "0:a:0?"] if entry.get("audio", True) else ["-an"]
+    run("ffmpeg", "-nostdin", "-hide_banner", "-y", "-i", src, "-map", "0:v:0", *sound, "-vf", scale,
         "-c:v", "libx264", "-preset", entry.get("preset", "medium"), "-crf", entry["crf"], "-profile:v", "high", "-level:v", "4.1",
         "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-movflags", "+faststart", "-map_metadata", "-1", out)
 
@@ -231,7 +235,9 @@ def main():
                 s3.upload_file(str(out), bucket, path, ExtraArgs={
                     "ContentType": "video/mp4", "CacheControl": "public, max-age=31536000, immutable",
                     "Metadata": {"source": urllib.parse.quote(f["title"]), "sha1": f["sha1"], "profile": str(PROFILE)}})
-                about = {"path": path, **shape, "sha1": f["sha1"], "source": f["title"], "credit": entry["credit"], "license": entry["license"]}
+                # The licence is the one Commons gives the file: that is what the film is shared under.
+                about = {"path": path, **shape, "sha1": f["sha1"], "source": f["title"], "credit": entry["credit"],
+                         "license": f["license"] or entry["license"]}
                 s3.put_object(Bucket=bucket, Key=f"meta/{name}.json", Body=json.dumps(about, ensure_ascii=False).encode(),
                               ContentType="application/json; charset=utf-8", CacheControl="no-cache")
                 made += 1

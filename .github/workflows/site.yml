@@ -10,6 +10,10 @@ on:
     branches: [main, container-image]
     paths: ["site/**", "web/**", ".github/workflows/site.yml"]
   workflow_dispatch:
+  # When the media workflow has put new films on the media host, the demo is made again to play them.
+  workflow_run:
+    workflows: ["Demo films"]
+    types: [completed]
 
 concurrency:
   group: kinotk-site
