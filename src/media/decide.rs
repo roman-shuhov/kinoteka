@@ -126,7 +126,7 @@ pub const QUALITIES: &[(u32, u32)] = &[(2160, 25000), (1440, 16000), (1080, 8000
 /// The word for a file that goes as it is, where a conversion has one of its own (`TranscodeSpec::variant`).
 pub const ORIGINAL: &str = "original";
 /// The sound of every conversion: stereo AAC.
-const AUDIO_KBPS: u32 = 160;
+pub(crate) const AUDIO_KBPS: u32 = 160;
 
 /// What a conversion sends in a second at most, in kilobits, for a picture and sound at these rates together: their
 /// own, and what packing them into a transport stream adds. That is about a fiftieth of them and some sixty
@@ -136,7 +136,7 @@ fn packed(kbps: u32) -> u32 {
     (kbps as f64 * 1.02).round() as u32 + 60
 }
 
-fn kbps_for(height: u32) -> u32 {
+pub(crate) fn kbps_for(height: u32) -> u32 {
     QUALITIES.iter().rev().find(|(h, _)| *h >= height).map(|(_, k)| *k).unwrap_or(25000)
 }
 
@@ -174,7 +174,7 @@ fn passes_on(v: &VideoInfo) -> bool {
 
 /// Whether a sound track can: AAC of the plain kind with one or two channels, which is what converting would
 /// make of it anyway.
-fn sound_passes_on(a: &AudioTrack) -> bool {
+pub(crate) fn sound_passes_on(a: &AudioTrack) -> bool {
     a.codec == "aac" && a.channels <= 2 && a.profile.as_deref() == Some("LC")
 }
 
@@ -217,7 +217,7 @@ pub fn pick_fps(fps: f64) -> (u32, u32) {
     }
 }
 
-fn even(v: f64) -> u32 {
+pub(crate) fn even(v: f64) -> u32 {
     (((v / 2.0).round() as u32) * 2).max(2)
 }
 
@@ -614,6 +614,16 @@ impl TranscodeSpec {
             push(&["-map", &format!("0:a:{ord}")]);
         }
         push(&["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
+        a.extend(self.convert_args(use_hw));
+        a
+    }
+
+    /// How the picture and the sound are made anew: the filters, the encoder and its rate, and stereo AAC. Where
+    /// they come from and where they go is the caller's to say: a film's file, or a television channel.
+    pub fn convert_args(&self, use_hw: bool) -> Vec<String> {
+        let hw = if use_hw { self.vaapi.as_deref() } else { None };
+        let mut a: Vec<String> = Vec::new();
+        let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
 
         let mut vf: Vec<String> = Vec::new();
         if self.deinterlace {

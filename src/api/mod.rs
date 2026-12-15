@@ -9,6 +9,7 @@ pub mod disk;
 pub mod fetch;
 pub mod items;
 pub mod library;
+pub mod live;
 pub mod play;
 pub mod system;
 
@@ -59,6 +60,8 @@ pub struct App {
     pub plays: crate::flow::Plays,
     /// Televisions and players that find the library by DLNA.
     pub dlna: crate::dlna::Dlna,
+    /// Live television: playlists and their guides, the channels being watched, and recordings.
+    pub live: Arc<crate::live::Live>,
     /// Accounts, sessions and the access switches.
     pub auth: Auth,
     /// Phones and televisions paired at home.
@@ -245,6 +248,22 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
             Need::Viewer
         }
         "/cast" | "/connect" | "/connect/qr.svg" | "/devices/self" if read => Need::Viewer,
+        // Live television: whoever may watch sees the channels and their guide, tunes in, and keeps favourites.
+        // Playlists, hiding channels and recording change what the server holds and fetches, and need an admin.
+        "/live"
+        | "/live/channels"
+        | "/live/channels/{id}/logo"
+        | "/live/channels/{id}/guide"
+        | "/live/play/{id}"
+        | "/live/play/{id}/{file}"
+        | "/live/recordings"
+            if read =>
+        {
+            Need::Viewer
+        }
+        "/live/channels/{id}/play" if *method == Method::POST => Need::Viewer,
+        "/live/channels/{id}/favorite" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
+        "/live/play/{id}" if *method == Method::DELETE => Need::Viewer,
         // Pairing is for whoever may watch at home; the handler refuses it from outside.
         "/devices" if *method == Method::POST => Need::Viewer,
         "/items/{id}/progress" | "/files/{id}/playback" | "/files/{id}/keep" | "/auth/password" | "/cast/play" | "/cast/control"
@@ -587,6 +606,22 @@ pub fn router(state: AppState) -> Router {
         .route("/cast/media/{key}/{file}", get(cast::media).options(cast::media))
         .route("/cast/away", post(cast::away_start))
         .route("/cast/away/{key}", post(cast::away_beat).delete(cast::away_end))
+        .route("/live", get(live::summary))
+        .route("/live/sources", get(live::sources).post(live::source_add).layer(DefaultBodyLimit::max(32 * MB)))
+        .route("/live/sources/{id}", put(live::source_update).delete(live::source_remove))
+        .route("/live/sources/{id}/refresh", post(live::source_refresh))
+        .route("/live/groups", get(live::groups))
+        .route("/live/channels", get(live::channels))
+        .route("/live/channels/hide", post(live::hide))
+        .route("/live/channels/{id}/logo", get(live::logo))
+        .route("/live/channels/{id}/guide", get(live::guide))
+        .route("/live/channels/{id}/favorite", post(live::favorite).delete(live::unfavorite))
+        .route("/live/channels/{id}/play", post(live::play))
+        .route("/live/play/{id}", get(live::play_status).delete(live::play_leave))
+        .route("/live/play/{id}/{file}", get(live::play_file))
+        .route("/live/recordings", get(live::recordings).post(live::record))
+        .route("/live/recordings/{id}", delete(live::recording_remove))
+        .route("/live/recordings/{id}/stop", post(live::recording_stop))
         .route("/dlna", get(crate::dlna::status))
         .route("/plugins", get(system::plugins))
         .route("/plugins/{id}/enabled", put(system::plugin_enable))
@@ -626,6 +661,43 @@ mod tests {
         // Asking is all there is: nothing may be sent there, and the API stays as closed as it was.
         assert_eq!(need(&Method::POST, Some("/tv/hello"), "/tv/hello"), Need::Admin);
         assert_eq!(need(&Method::GET, None, "/api/tv"), Need::Admin);
+    }
+
+    #[test]
+    fn whoever_watches_may_tune_in_and_only_an_admin_changes_what_is_fetched() {
+        let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/live");
+        for (method, pattern) in [
+            (Method::GET, "/live"),
+            (Method::GET, "/live/channels"),
+            (Method::GET, "/live/channels/{id}/logo"),
+            (Method::GET, "/live/channels/{id}/guide"),
+            (Method::POST, "/live/channels/{id}/play"),
+            (Method::POST, "/live/channels/{id}/favorite"),
+            (Method::DELETE, "/live/channels/{id}/favorite"),
+            (Method::GET, "/live/play/{id}"),
+            (Method::GET, "/live/play/{id}/{file}"),
+            (Method::DELETE, "/live/play/{id}"),
+            (Method::GET, "/live/recordings"),
+        ] {
+            assert_eq!(need_of(method.clone(), pattern), Need::Viewer, "{method} {pattern}");
+        }
+        // A playlist's link holds the subscription's key; recording fills the disk; hiding changes what everyone sees.
+        for (method, pattern) in [
+            (Method::GET, "/live/sources"),
+            (Method::POST, "/live/sources"),
+            (Method::PUT, "/live/sources/{id}"),
+            (Method::DELETE, "/live/sources/{id}"),
+            (Method::POST, "/live/sources/{id}/refresh"),
+            (Method::GET, "/live/groups"),
+            (Method::POST, "/live/channels/hide"),
+            (Method::POST, "/live/recordings"),
+            (Method::DELETE, "/live/recordings/{id}"),
+            (Method::POST, "/live/recordings/{id}/stop"),
+            (Method::POST, "/live/channels"),
+            (Method::PUT, "/live/play/{id}"),
+        ] {
+            assert_eq!(need_of(method.clone(), pattern), Need::Admin, "{method} {pattern}");
+        }
     }
 
     #[test]
