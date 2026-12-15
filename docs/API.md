@@ -322,6 +322,10 @@ The pages take two things from the address they are opened with. `?shell=webos` 
 
 They pair with `POST /devices` (`platform` `webos`, `tizen`, or `tv` for any other browser), keep the token in the browser's own storage, and ask `POST /files/{id}/playback` like every client, saying what the television decodes. Televisions' browsers under-report what they play, so on webOS and Tizen the usual formats (H.264, AAC, MP3, AC-3, E-AC-3, in MP4 or MKV) are taken for granted, and a file that then fails is asked for again as H.264 and AAC in MP4, at 1080p or less. Where the answer to that is the film's own picture repackaged (`transcode.copy`) and it fails as well, the film is asked for once more with `"force_transcode": true`.
 
+### The web client inside an app
+
+An app can show the web client itself rather than pages of its own (Kinoteka's app for Meta Quest does): it opens the server's address in a web view, and the server sees a browser like any other, at home on the same terms. Such an app may hand the page an object, `window.KinotekaApp`, with `platform()` (`quest`), `name()`, `version()` and `chooseServer()`. Where `chooseServer` is there, *Settings → This device* offers **Choose another server**, which calls it: the app forgets the server and goes back to its own first page.
+
 ## Live television
 
 A playlist of channels (extended M3U, as subscriptions and tuners give them) is added by an admin; its channels, their guide and what is recorded of them are then everyone's to see. Watching is for the home network. Nothing of this answers on an offline server but `GET /live`, which says so.

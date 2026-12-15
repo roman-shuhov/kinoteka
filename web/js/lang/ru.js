@@ -348,6 +348,9 @@ export default {
   'Play theme music on title pages': 'Музыкальные темы на страницах фильмов',
   'Theme music on': 'Музыкальные темы включены',
   'Theme music off': 'Музыкальные темы выключены',
+  'Server': 'Сервер',
+  'This app remembers this server and opens it by itself.': 'Приложение помнит этот сервер и открывает его само.',
+  'Choose another server': 'Выбрать другой сервер',
 
   // ── settings: fetching ──
   'Automatic gives each title the language its file is named in: Russian for a name in Cyrillic, English for one in Latin letters. Whatever TMDB lacks in a language is filled in from English.': '«Автоматически» даёт каждому фильму язык, на котором назван его файл: русский для названия кириллицей, английский для латиницы. Чего в TMDB нет на этом языке, берётся с английского.',

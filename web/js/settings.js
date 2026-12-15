@@ -436,11 +436,16 @@ function accountSection(ctx, devices, minPassword) {
 
 /** Choices that belong to this browser, not to the server. */
 function deviceSection() {
+  // Shown inside one of Kinoteka's own apps (the Meta Quest app shows this web client): the app keeps the server's
+  // address and opens it by itself, so it is the app that can go back to choosing one.
+  const app = window.KinotekaApp && typeof window.KinotekaApp.chooseServer === 'function' ? window.KinotekaApp : null;
   return h('section', {}, h('h2', {}, t('This device')),
     h('ul', { class: 'list' },
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Theme music')), h('span', {}, t('Play a title’s theme quietly when its page opens.'))),
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: themePref.on, 'aria-label': t('Play theme music on title pages'),
-          onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? t('Theme music on') : t('Theme music off')); } })))));
+          onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? t('Theme music on') : t('Theme music off')); } }))),
+      app ? h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Server')), h('span', {}, t('This app remembers this server and opens it by itself.'))),
+        h('button', { class: 'btn small', type: 'button', onclick: () => app.chooseServer() }, t('Choose another server'))) : null));
 }
 
 export const LANGUAGE_HINT = t('Automatic gives each title the language its file is named in: Russian for a name in Cyrillic, English for one in Latin letters. Whatever TMDB lacks in a language is filled in from English.');
