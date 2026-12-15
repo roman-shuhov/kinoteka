@@ -52,7 +52,7 @@ The server sorts every connection into **home** or **outside** by its address (t
  "setup_needed": false}
 ```
 
-`role` is `admin`, `viewer` or `null`; `device` names the paired app asking (`{id, name, outside}`), `null` for anyone else; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
+`role` is `admin`, `viewer` or `null`; `device` names the paired app asking (`{id, name, outside, share, guest, ends_at}`: whether it hands out guest passes, and for a guest when its pass ends), `null` for anyone else; `can_manage` says whether to show editing and settings; `can_delete` whether to offer deleting a title's files from disk (the owner has switched that on, and this visitor may manage); `ui_language` is the `ui.language` setting, which a client needs before it draws anything; `home_mode` (`open`, `watch`, `signin`) is only told to those who are already in. `setup_needed` is true for someone who may manage a server that has no library yet and whose setup was never finished or skipped: a client should offer its setup flow then (see [First-run setup](#first-run-setup)).
 
 | Request | Effect |
 |---|---|

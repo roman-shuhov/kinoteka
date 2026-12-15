@@ -34,7 +34,9 @@ pub async fn me(State(app): State<AppState>, Extension(who): Extension<Who>) -> 
         "user": who.user,
         "role": who.role,
         // A paired app: which device the server takes it for.
-        "device": who.device.as_ref().map(|d| json!({ "id": d.id, "name": d.name, "outside": d.outside })),
+        "device": who.device.as_ref().map(|d| json!({
+            "id": d.id, "name": d.name, "outside": d.outside, "share": d.share, "guest": d.guest, "ends_at": d.ends_at,
+        })),
         "sign_in_required": who.role.is_none(),
         "can_sign_in": users > 0,
         // At home in "watch" mode an admin can still sign in to manage.
