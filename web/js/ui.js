@@ -26,6 +26,9 @@ const SVG = {
   tv: '<svg viewBox="0 0 24 24"><path d="M6.5 17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-1.5"/><path d="M12 14.5l4.5 5.5h-9z"/></svg>',
   film: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/></svg>',
   show: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12.5" rx="2"/><path d="M8.5 21h7M12 17.5V21"/></svg>',
+  // An arrow going into a film strip, and into a screen: moving something into a library of films or of shows.
+  tofilms: '<svg viewBox="0 0 24 24"><path d="M1.5 12h7.5M6 9l3 3-3 3"/><rect x="10.5" y="4" width="11.5" height="16" rx="1.8"/><path d="M13.5 4v16M19 4v16M10.5 9.3h3M10.5 14.7h3M19 9.3h3M19 14.7h3"/></svg>',
+  toshows: '<svg viewBox="0 0 24 24"><path d="M1.5 11h7.5M6 8l3 3-3 3"/><rect x="10.5" y="5" width="12" height="11" rx="1.6"/><path d="M14 20h5.5M16.75 16v4"/></svg>',
   az: '<svg viewBox="0 0 24 24"><path d="M3 17.5l3.8-10.5 3.8 10.5M4.4 14h4.8M13.5 7.5h6.5l-6.5 10h6.5"/></svg>',
   calendar: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.2 5.6.8-4.1 3.9 1 5.6-5-2.7-5 2.7 1-5.6-4.1-3.9 5.6-.8z"/></svg>',

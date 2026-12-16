@@ -964,6 +964,12 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .rec > .sub { color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rec > .sub.warn { color: var(--brass); }
 .rec-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+/* A finished recording's moves into a library: small pills, an arrow into a film strip or a screen, and the library's name. */
+.btn.move { min-height: 1.8rem; padding: .1rem .7rem .1rem .5rem; gap: .35rem; border-radius: 999px; background: none; color: var(--ink-2);
+  font-size: .8125rem; font-weight: 500; }
+.btn.move svg { width: 1.15rem; height: 1.15rem; stroke-width: 1.8; }
+.btn.move:hover, .btn.move:focus-visible { color: var(--ink); background: var(--raise); border-color: var(--brass); }
+.btn.move:hover svg, .btn.move:focus-visible svg { color: var(--brass); }
 .rec-del { position: absolute; top: .4rem; left: .4rem; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: rgb(8 20 16 / .85);
   border: 1px solid var(--line); color: var(--ink-2); opacity: 0; transition: opacity .15s; }
 .rec-del svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }

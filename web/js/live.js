@@ -538,14 +538,15 @@ function removeButton(r, ctx) {
  */
 function moveButtons(r, places, ctx) {
   if (!live.can_manage || !places || r.missing) return [];
-  const go = (kind, lib) => h('button', { class: 'btn small quiet', type: 'button',
+  // Small, side by side: the arrow into a film strip or a screen says what a press does, the library's name where to.
+  const go = (kind, lib) => h('button', { class: 'btn move', type: 'button', 'aria-label': t('Move to {0}', lib.name),
     title: kind === 'movies' ? t('Moves it into this library of films, named as the guide named it, and fetches its details')
       : t('Moves it into this library of shows, under its show, and fetches its details'),
     onclick: (e) => run(e.currentTarget, async () => {
       await api.post(`/live/recordings/${r.id}/move`, { to: kind, library: lib.id });
       toast(t('“{0}” is being moved to {1}', r.title, lib.name));
       ctx.refresh();
-    }) }, icon(kind === 'movies' ? 'film' : 'show'), t('Move to {0}', lib.name));
+    }) }, icon(kind === 'movies' ? 'tofilms' : 'toshows'), lib.name);
   return [...(places.movies || []).map((l) => go('movies', l)), ...(places.shows || []).map((l) => go('shows', l))];
 }
 
