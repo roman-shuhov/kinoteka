@@ -4,8 +4,10 @@
 use crate::config::Config;
 use crate::error::{AppError, Result};
 use crate::util::sha256_hex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// Decodes subtitle bytes: BOM first, then UTF-8, then a statistical guess
@@ -151,10 +153,16 @@ pub async fn sidecar_vtt(cfg: &Config, path: &Path) -> Result<Vec<u8>> {
 }
 
 /// A text subtitle stream inside the video container, converted to WebVTT.
-pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32) -> Result<Vec<u8>> {
+/// Films whose subtitles are being read out of the whole file now: one pass a film at a time.
+static PASSES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+
+/// A text subtitle track inside a film, as WebVTT. `text_streams` are all the film's text subtitle tracks: when the
+/// whole film has to be read for one of them, the others are read out in the same pass.
+pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32, text_streams: &[u32]) -> Result<Vec<u8>> {
     let meta = tokio::fs::metadata(video).await.map_err(|_| AppError::not_found("video file is gone"))?;
     let mtime = crate::util::mtime_of(&meta);
-    let out = cache_path(cfg, &format!("emb|{}|{mtime}|{}|{stream_index}", video.display(), meta.len()), "vtt");
+    let kept = |index: u32| cache_path(cfg, &format!("emb|{}|{mtime}|{}|{index}", video.display(), meta.len()), "vtt");
+    let out = kept(stream_index);
     if let Some(bytes) = cached(&out).await {
         return Ok(bytes);
     }
@@ -162,16 +170,70 @@ pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32) -> Resu
     // small reads a line, seconds in all, where reading them out of the whole file takes minutes for a large film
     // on a network drive.
     let path = video.to_path_buf();
-    if let Ok(Ok(vtt)) = tokio::task::spawn_blocking(move || crate::media::keyframes::subtitles(&path, stream_index)).await {
-        let bytes = vtt.into_bytes();
-        store(&out, &bytes).await;
+    match tokio::task::spawn_blocking(move || crate::media::keyframes::subtitles(&path, stream_index)).await {
+        Ok(Ok(vtt)) => {
+            let bytes = vtt.into_bytes();
+            store(&out, &bytes).await;
+            return Ok(bytes);
+        }
+        Ok(Err(why)) => tracing::info!("{}: subtitles {stream_index} are read out of the whole film ({why})", video.display()),
+        Err(_) => {}
+    }
+    // Reading them out means reading the whole film, which takes minutes for a large one on a network drive: it is
+    // done once for every text track the film has, and one pass at a time, so that a second track asked for meanwhile
+    // waits for the same pass rather than reading the film again.
+    let gate = PASSES.lock().unwrap().entry(video.to_path_buf()).or_default().clone();
+    let _pass = gate.lock().await;
+    if let Some(bytes) = cached(&out).await {
         return Ok(bytes);
     }
-    let map = format!("0:{stream_index}");
-    // Reading a subtitle track means demuxing the whole file; allow for slow disks.
-    let vtt = ffmpeg_to_vtt(cfg, &["-i", &video.to_string_lossy(), "-map", &map], Duration::from_secs(600)).await?;
-    store(&out, &vtt).await;
-    Ok(vtt)
+    let mut wanted: Vec<u32> = text_streams.iter().copied().chain([stream_index]).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut todo = Vec::new();
+    for index in wanted {
+        if cached(&kept(index)).await.is_none() {
+            todo.push(index);
+        }
+    }
+    // Ten minutes, or longer for a film so large that it cannot be read in ten at 20 MB/s.
+    let timeout = Duration::from_secs(600.max(meta.len() / (20 * 1024 * 1024)));
+    let made = match tracks_to_vtt(cfg, video, &todo, timeout).await {
+        Ok(made) => made,
+        // A track ffmpeg cannot turn into WebVTT spoils a pass for all of them: the one asked for is read alone.
+        Err(_) if todo.len() > 1 => tracks_to_vtt(cfg, video, &[stream_index], timeout).await?,
+        Err(e) => return Err(e),
+    };
+    for (index, bytes) in made {
+        store(&kept(index), &bytes).await;
+    }
+    cached(&out).await.ok_or_else(|| AppError::unavailable("subtitle conversion failed: the track gave no lines"))
+}
+
+/// Text subtitle tracks of a film, read out of it in one pass, each as WebVTT.
+async fn tracks_to_vtt(cfg: &Config, video: &Path, tracks: &[u32], timeout: Duration) -> Result<Vec<(u32, Vec<u8>)>> {
+    let dir = cfg.cache_dir().join("subs").join(format!("pass-{}", crate::util::random_hex(6)));
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut cmd = tokio::process::Command::new(&cfg.ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"]).arg(video);
+    for index in tracks {
+        cmd.args(["-map", &format!("0:{index}"), "-f", "webvtt"]).arg(dir.join(format!("{index}.vtt")));
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    let ran = tokio::time::timeout(timeout, cmd.output()).await;
+    let mut made = Vec::new();
+    for index in tracks {
+        if let Some(bytes) = cached(&dir.join(format!("{index}.vtt"))).await {
+            made.push((*index, bytes));
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    let out = ran.map_err(|_| AppError::unavailable("subtitle conversion timed out"))??;
+    if !out.status.success() || made.is_empty() {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::unavailable(format!("subtitle conversion failed: {}", msg.lines().last().unwrap_or("no output"))));
+    }
+    Ok(made)
 }
 
 #[cfg(test)]

@@ -315,7 +315,9 @@ pub(crate) async fn subtitle_vtt(app: &AppState, file: &FileRow, track: &str) ->
         if !ok {
             return Err(AppError::not_found("subtitle track not found or not text-based"));
         }
-        subs::embedded_vtt(&app.cfg, std::path::Path::new(&file.path), index).await?
+        // Every text track of the film: read out together when the whole film must be read for one of them.
+        let text: Vec<u32> = file.probe.as_ref().map(|p| p.subs.iter().filter(|s| s.text).map(|s| s.index).collect()).unwrap_or_default();
+        subs::embedded_vtt(&app.cfg, std::path::Path::new(&file.path), index, &text).await?
     } else {
         return Err(AppError::not_found("subtitle not found"));
     };

@@ -48,6 +48,12 @@ const BLOCK: u32 = 0xA1;
 const CODEC_ID: u32 = 0x86;
 const CODEC_PRIVATE: u32 = 0x63A2;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
+const CONTENT_ENCODING: u32 = 0x6240;
+const CONTENT_ENCODING_SCOPE: u32 = 0x5032;
+const CONTENT_ENCODING_TYPE: u32 = 0x5033;
+const CONTENT_COMPRESSION: u32 = 0x5034;
+const CONTENT_COMP_ALGO: u32 = 0x4254;
+const CONTENT_COMP_SETTINGS: u32 = 0x4255;
 const BLOCK_DURATION: u32 = 0x9B;
 const CUE_DURATION: u32 = 0xB2;
 
@@ -494,6 +500,56 @@ impl Text {
     }
 }
 
+/// How a track's frames are kept in the file. For years mkvmerge compressed every text subtitle track with zlib
+/// unless told not to, so most films muxed then keep their lines that way; a few take off the bytes every frame
+/// begins with. Encrypted lines, or lines kept another way, are not read here.
+enum Kept {
+    AsIs,
+    Zlib,
+    Stripped(Vec<u8>),
+}
+
+impl Kept {
+    fn of(encodings: Option<&[u8]>) -> Result<Kept, &'static str> {
+        let Some(encodings) = encodings else { return Ok(Kept::AsIs) };
+        let mut all = children(encodings).filter(|(id, _)| *id == CONTENT_ENCODING).map(|(_, encoding)| encoding);
+        let Some(encoding) = all.next() else { return Ok(Kept::AsIs) };
+        if all.next().is_some() {
+            return Err("the subtitles are kept in more than one way");
+        }
+        let field = |id: u32| children(encoding).find(|(i, _)| *i == id).map(|(_, b)| b);
+        // What is encoded: 1 the frames (as when the scope is not said), 2 the codec's private data alone.
+        if field(CONTENT_ENCODING_SCOPE).and_then(unsigned).unwrap_or(1) & 1 == 0 {
+            return Ok(Kept::AsIs);
+        }
+        if field(CONTENT_ENCODING_TYPE).and_then(unsigned).unwrap_or(0) != 0 {
+            return Err("the subtitles are encrypted");
+        }
+        let compression = field(CONTENT_COMPRESSION).ok_or("the subtitles are kept in a way the file does not say")?;
+        let setting = |id: u32| children(compression).find(|(i, _)| *i == id).map(|(_, b)| b);
+        match setting(CONTENT_COMP_ALGO).and_then(unsigned).unwrap_or(0) {
+            0 => Ok(Kept::Zlib),
+            3 => Ok(Kept::Stripped(setting(CONTENT_COMP_SETTINGS).unwrap_or_default().to_vec())),
+            _ => Err("the subtitles are compressed in a way not read here"),
+        }
+    }
+
+    /// A line's bytes as they were before they were kept.
+    fn open<'a>(&self, frame: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>, &'static str> {
+        use std::io::Read;
+        Ok(match self {
+            Kept::AsIs => std::borrow::Cow::Borrowed(frame),
+            Kept::Zlib => {
+                let mut out = Vec::new();
+                // A line of subtitles is a few hundred bytes: anything past a megabyte is no line.
+                flate2::read::ZlibDecoder::new(frame).take(1 << 20).read_to_end(&mut out).map_err(|_| "a damaged line")?;
+                std::borrow::Cow::Owned(out)
+            }
+            Kept::Stripped(head) => std::borrow::Cow::Owned([head.as_slice(), frame].concat()),
+        })
+    }
+}
+
 /// A time as WebVTT writes it.
 fn clock(ms: u64) -> String {
     format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
@@ -515,9 +571,7 @@ pub fn subtitles(path: &Path, stream: u32) -> Result<String, &'static str> {
     if field(TRACK_TYPE).and_then(unsigned) != Some(SUBTITLE) {
         return Err("the stream is not one of the file's subtitle tracks");
     }
-    if field(CONTENT_ENCODINGS).is_some() {
-        return Err("the subtitles are kept compressed");
-    }
+    let kept = Kept::of(field(CONTENT_ENCODINGS))?;
     let text = field(CODEC_ID).and_then(Text::of).ok_or("the subtitles are not text")?;
     let number = field(TRACK_NUMBER).and_then(unsigned).ok_or("the subtitles' track has no number")?;
     if field(TRACK_TIMESTAMP_SCALE).map_or(Some(1.0), float) != Some(1.0) {
@@ -599,7 +653,7 @@ pub fn subtitles(path: &Path, stream: u32) -> Result<String, &'static str> {
         if block.get(len + 2).ok_or("a damaged line")? & 0x06 != 0 {
             return Err("the lines are laced together");
         }
-        let words = text.words(block.get(len + 3..).ok_or("a damaged line")?);
+        let words = text.words(&kept.open(block.get(len + 3..).ok_or("a damaged line")?)?);
         if !words.is_empty() {
             said.push((from(time), lasts.or(indexed).map(ms), words));
         }
@@ -741,6 +795,18 @@ pub(crate) mod tests {
     /// A film with a picture (track 1) and the given lines of subtitles (track 2), one cluster each, behind a first
     /// cluster at `begins` ms, where the picture starts.
     fn subtitled(begins: u64, lines: &[(u64, u64, &str, bool)], codec: &[u8], placed: bool, extra: &[u8]) -> Vec<u8> {
+        subtitled_kept(begins, lines, codec, placed, extra, &|words| words.to_vec())
+    }
+
+    /// The same, each line's bytes kept as `keep` makes them.
+    fn subtitled_kept(
+        begins: u64,
+        lines: &[(u64, u64, &str, bool)],
+        codec: &[u8],
+        placed: bool,
+        extra: &[u8],
+        keep: &dyn Fn(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
         let info = el(INFO, &number(TIMESTAMP_SCALE, 1_000_000));
         let words = el(TRACK_ENTRY, &[number(TRACK_NUMBER, 2), number(TRACK_TYPE, SUBTITLE), el(CODEC_ID, codec), extra.to_vec()].concat());
         let tracks = el(TRACKS, &[track(1, 1), words].concat());
@@ -752,7 +818,7 @@ pub(crate) mod tests {
         let picture = element(SIMPLE_BLOCK, &[&[0x81, 0, 0, 0x80][..], &[0xAB; 3000]].concat(), 2);
         let (mut clusters, mut cues) = (element(CLUSTER, &[number(0xE7, begins), picture.clone()].concat(), 4), Vec::new());
         for (ms, lasts, text, group) in lines {
-            let block = [&[0x82, 0, 0, 0][..], text.as_bytes()].concat();
+            let block = [&[0x82, 0, 0, 0][..], &keep(text.as_bytes())].concat();
             let line = if *group {
                 el(BLOCK_GROUP, &[element(BLOCK, &block, 2), number(BLOCK_DURATION, *lasts)].concat())
             } else {
@@ -791,6 +857,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn subtitles_kept_compressed_are_read_the_quick_way_too() {
+        use std::io::Write;
+        let lines = [(1_500, 2_000, "Привет, <i>Нео</i>.", true), (5_000, 1_000, "Wake up", false)];
+        let expected = "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nПривет, <i>Нео</i>.\n\n00:00:05.000 --> 00:00:06.000\nWake up\n\n";
+        // zlib, as mkvmerge kept text subtitles for years: the compression's algorithm 0, said or not.
+        let zlib = |words: &[u8]| {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(words).unwrap();
+            z.finish().unwrap()
+        };
+        for how in [el(CONTENT_COMPRESSION, &[]), el(CONTENT_COMPRESSION, &number(CONTENT_COMP_ALGO, 0))] {
+            let extra = el(CONTENT_ENCODINGS, &el(CONTENT_ENCODING, &how));
+            let f = file_of(&subtitled_kept(0, &lines, b"S_TEXT/UTF8", true, &extra, &zlib));
+            assert_eq!(subtitles(f.path(), 1).unwrap(), expected);
+        }
+        // The bytes every line begins with taken off, and told once for the track.
+        let stripped = [number(CONTENT_COMP_ALGO, 3), el(CONTENT_COMP_SETTINGS, "Пр".as_bytes())].concat();
+        let extra = el(CONTENT_ENCODINGS, &el(CONTENT_ENCODING, &el(CONTENT_COMPRESSION, &stripped)));
+        let strip = |words: &[u8]| words.strip_prefix("Пр".as_bytes()).unwrap_or(words).to_vec();
+        let lines = [(1_500, 2_000, "Привет, <i>Нео</i>.", true), (5_000, 1_000, "Проснись", false)];
+        let f = file_of(&subtitled_kept(0, &lines, b"S_TEXT/UTF8", true, &extra, &strip));
+        assert_eq!(
+            subtitles(f.path(), 1).unwrap(),
+            "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nПривет, <i>Нео</i>.\n\n00:00:05.000 --> 00:00:06.000\nПроснись\n\n"
+        );
+        // Only the codec's private data encoded (scope 2): the lines are as they are.
+        let private =
+            el(CONTENT_ENCODINGS, &el(CONTENT_ENCODING, &[number(CONTENT_ENCODING_SCOPE, 2), el(CONTENT_COMPRESSION, &[])].concat()));
+        let f = file_of(&subtitled(0, &[(1_500, 2_000, "As is", true)], b"S_TEXT/UTF8", true, &private));
+        assert_eq!(subtitles(f.path(), 1).unwrap(), "WEBVTT\n\n00:00:01.500 --> 00:00:03.500\nAs is\n\n");
+    }
+
+    #[test]
     fn subtitles_count_from_where_the_film_begins() {
         // Recorded from a broadcast, the film begins ten hours in, as its clock goes; so do its lines.
         let lines = [(36_001_500, 2_000, "Hello", true), (36_005_000, 1_000, "Again", true)];
@@ -818,8 +917,12 @@ pub(crate) mod tests {
         assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", false, &[])).path(), 1).is_err());
         // Pictures of words, not words.
         assert!(subtitles(file_of(&subtitled(0, &lines, b"S_HDMV/PGS", true, &[])).path(), 1).is_err());
-        // Words kept compressed.
-        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", true, &el(CONTENT_ENCODINGS, &[]))).path(), 1).is_err());
+        // Words kept encrypted, or compressed in a way not read here.
+        let kept = |how: &[u8]| el(CONTENT_ENCODINGS, &el(CONTENT_ENCODING, how));
+        let encrypted = kept(&[number(CONTENT_ENCODING_TYPE, 1), el(0x5035, &[])].concat());
+        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", true, &encrypted)).path(), 1).is_err());
+        let lzo = kept(&el(CONTENT_COMPRESSION, &number(CONTENT_COMP_ALGO, 2)));
+        assert!(subtitles(file_of(&subtitled(0, &lines, b"S_TEXT/UTF8", true, &lzo)).path(), 1).is_err());
         // Not a Matroska file at all.
         assert!(subtitles(file_of(b"just some bytes, nothing like a film").path(), 1).is_err());
     }
