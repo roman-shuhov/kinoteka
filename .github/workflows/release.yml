@@ -56,7 +56,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install the cross toolchain
         # The runner's Python is the system's, which pip leaves alone unless told.
-        run: python3 -m pip install --break-system-packages ziglang cargo-zigbuild
+        run: |
+          python3 -m pip install --break-system-packages ziglang cargo-zigbuild
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Build
         env:
           # Compiled in; never written to the repository or the logs.

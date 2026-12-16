@@ -37,10 +37,15 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl, arm-unknown-linux-musleabihf
       - uses: Swatinem/rust-cache@v2
-      - name: Install the cross toolchain and the emulators
+      - name: Install the cross toolchain
         run: |
           python3 -m pip install --break-system-packages ziglang cargo-zigbuild
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user-static ffmpeg
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The emulators, registered with the kernel: an ARM program then runs as any other, and QEMU_CPU says which
+      # processor it runs on.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64,arm
       - name: Build
         run: |
           cargo zigbuild --locked --target aarch64-unknown-linux-musl
@@ -48,11 +53,13 @@ jobs:
       - name: Start them on a Pi's processors
         run: |
           set -euo pipefail
-          for run in "qemu-aarch64-static -cpu cortex-a53 target/aarch64-unknown-linux-musl/debug/kinoteka" \
-                     "qemu-arm-static -cpu arm1176 target/arm-unknown-linux-musleabihf/debug/kinoteka"; do
-            $run --version
+          # Without ffmpeg here the server says it cannot convert or analyse anything, and answers all the same.
+          for run in "cortex-a53 target/aarch64-unknown-linux-musl/debug/kinoteka" \
+                     "arm1176 target/arm-unknown-linux-musleabihf/debug/kinoteka"; do
+            read -r cpu program <<< "$run"
+            QEMU_CPU=$cpu "$program" --version
             data=$(mktemp -d)
-            $run --data "$data" --bind 127.0.0.1:18500 --offline > "$data.log" 2>&1 &
+            QEMU_CPU=$cpu "$program" --data "$data" --bind 127.0.0.1:18500 --offline > "$data.log" 2>&1 &
             pid=$!
             for _ in $(seq 180); do curl -fsS http://127.0.0.1:18500/api/v1/ping > /dev/null 2>&1 && break; sleep 1; done
             curl -fsS http://127.0.0.1:18500/api/v1/ping || { cat "$data.log"; exit 1; }
