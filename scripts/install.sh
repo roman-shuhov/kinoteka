@@ -4,6 +4,15 @@
 #   scripts/install.sh container    in a container (Docker Compose)
 #   scripts/install.sh systemd      as a systemd service, from a kinoteka binary
 #
+# In one line, on a machine with git:
+#
+#   git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh
+#
+# The systemd way takes the program for this machine (x86-64, 64-bit or 32-bit
+# ARM) from the project's latest release on GitHub when there is none here, and
+# checks it against the release's SHA256SUMS. Set KINOTEKA_REPO=owner/name to
+# take it from a fork.
+#
 # Without an argument it asks which. Options:
 #
 #   --media DIR    a media folder on this machine; repeat for more (container)
@@ -18,6 +27,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+REPO=${KINOTEKA_REPO:-roman-shuhov/kinoteka}
 MODE=""
 PORT=8321
 NAME=kinoteka
@@ -223,18 +233,65 @@ install_container() {
 
 # ──────────────────────────────── systemd ────────────────────────────────
 
+# The release's name for this machine's processor, as `kinoteka-linux-<name>.tar.gz` has it. A 64-bit kernel
+# under a 32-bit system (Raspberry Pi OS 32-bit on a Pi 4) runs the 64-bit program: it needs nothing of the system.
+release_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo x86_64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    armv6l|armv7l|armv8l|armhf|arm) echo arm ;;
+    *) return 1 ;;
+  esac
+}
+
+download() {
+  if have curl; then curl -fsSL --retry 2 -o "$2" "$1"
+  elif have wget; then wget -q -O "$2" "$1"
+  else return 1
+  fi
+}
+
+# Puts the program for this machine from the latest release on GitHub into $ROOT, checked against the release's
+# SHA256SUMS. Fails quietly (to build it instead) where there is no release for this machine or no way to fetch it.
+fetch_release() {
+  local arch name tmp want got
+  arch=$(release_arch) || { say "There is no release of Kinoteka for this processor ($(uname -m))."; return 1; }
+  have tar && have sha256sum || return 1
+  name="kinoteka-linux-$arch.tar.gz"
+  tmp=$(mktemp -d)
+  say "Fetching $name from the latest release of $REPO on GitHub."
+  if ! download "https://github.com/$REPO/releases/latest/download/$name" "$tmp/$name" \
+     || ! download "https://github.com/$REPO/releases/latest/download/SHA256SUMS" "$tmp/SHA256SUMS"; then
+    say "The latest release has no $name (or GitHub could not be reached)."
+    rm -rf "$tmp"
+    return 1
+  fi
+  want=$(awk -v f="$name" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+  got=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
+    rm -rf "$tmp"
+    die "$name does not match the release's SHA256SUMS: it was not installed"
+  fi
+  tar -xzf "$tmp/$name" -C "$tmp" kinoteka || { rm -rf "$tmp"; die "$name holds no kinoteka program"; }
+  install -m 755 "$tmp/kinoteka" "$ROOT/kinoteka"
+  rm -rf "$tmp"
+}
+
 install_systemd() {
   [ -d /run/systemd/system ] || die "this machine is not run by systemd. Use: $0 container"
   local bin=${KINOTEKA:-} candidate
   for candidate in "$ROOT/kinoteka" "$ROOT/target/release/kinoteka" "$(command -v kinoteka || true)"; do
     if [ -z "$bin" ] && [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then bin=$candidate; fi
   done
+  if [ -z "$bin" ] && fetch_release; then
+    bin="$ROOT/kinoteka"
+  fi
   if [ -z "$bin" ]; then
     if have cargo && confirm "No kinoteka binary found. Build it from this source now? It takes a few minutes."; then
       (cd "$ROOT" && cargo build --release --locked)
       bin="$ROOT/target/release/kinoteka"
     else
-      die "no kinoteka binary found. Download the archive for this machine from the project's Releases page and unpack it into $ROOT, build one (cargo build --release), or set KINOTEKA=/path/to/kinoteka"
+      die "no kinoteka binary found. Download the archive for this machine from https://github.com/$REPO/releases and unpack it into $ROOT, build one (cargo build --release), or set KINOTEKA=/path/to/kinoteka"
     fi
   fi
   [ -x "$bin" ] || die "$bin is not a program that can be run"

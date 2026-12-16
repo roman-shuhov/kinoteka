@@ -5,21 +5,20 @@ Kinoteka runs on a Linux computer at home: a mini PC, a NAS that runs containers
 
 ## What you need
 
-- A computer with an x86-64 processor running Linux. The container image is built for x86-64 for now.
+- A computer with an x86-64 processor running Linux. The container image is built for x86-64 for now; on a Raspberry Pi or another ARM board, [install Kinoteka as a service](/guides/service/), which needs no Docker.
 - Docker Engine with the Compose plugin. Docker's own [install guide](https://docs.docker.com/engine/install/) covers every common Linux.
 - Your films and shows in folders this computer can read. On a NAS? Mount it first: see [Keep your films on a NAS](/guides/nas/).
 
 ## Install
 
 ```sh
-git clone https://github.com/roman-shuhov/kinoteka && cd kinoteka
-scripts/install.sh container
+git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh container
 ```
 
 The script asks for your media folders, writes them into `docker-compose.override.yml` (mounted read-only under `/media` in the container), fetches the image, starts it and hands over to the setup wizard. You can answer its questions ahead of time:
 
 ```sh
-scripts/install.sh container --media /srv/films --media /srv/shows --yes
+kinoteka/scripts/install.sh container --media /srv/films --media /srv/shows --yes
 ```
 
 Then open `http://<this computer's address>:8321` on a phone or laptop at home, and go on with [the setup wizard](/guides/first-start/).

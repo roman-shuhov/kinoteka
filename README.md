@@ -52,9 +52,38 @@ The web client loads nothing from other origins (fonts and the player library ar
 
 Kinoteka runs in one of two ways: **in a container**, or **as a systemd service** from the single binary. Either way the server makes its own data folder, and a setup wizard takes over at the first start. Nothing has to be created or edited by hand first.
 
+In one line, on any Linux computer with git:
+
 ```sh
-scripts/install.sh            # asks which of the two, then does it
+# As a service: the program for this processor (x86-64, 64-bit or 32-bit ARM) comes from the latest release on GitHub.
+git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh systemd
+# In Docker, on x86-64: asks for your media folders.
+git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh container
 ```
+
+In a checkout, `scripts/install.sh` alone asks which of the two.
+
+### What it needs
+
+- **A computer** with Linux on x86-64 or ARM, 64- or 32-bit: a mini PC, a NAS, the PC under the TV, or a Raspberry Pi down to the Zero 2 W. The container image is for x86-64; an ARM board takes the service.
+- **Memory**: about 45 MB at rest with 2,000 films, and under 80 MB while it is browsed. 512 MB in the whole computer is enough.
+- **A processor**: one small core browses the library and plays films as they are. Converting the films a device cannot play takes a hardware encoder (Intel Quick Sync, VAAPI) or a fast processor. Without one, the server times its processor once (Settings, Playback, shows it): one that converts 720p in real time converts at most that, and a smaller one converts nothing, so that films play as they are or with their picture repackaged and a film a device cannot play that way is refused with the reason (*Settings → Playback → Converting video* overrides it).
+- **ffmpeg**, 25 MB for the program, and room for posters and pictures: about a megabyte per film.
+
+Measured with [`scripts/small-cpu.py`](scripts/small-cpu.py) on one core of a 2.3 GHz Xeon, with 2,000 films and 1,200 episodes, fetched as from TMDB (cast, studios, genres, a series for every four films):
+
+| One core of a 2.3 GHz Xeon | |
+|---|---|
+| Start | 0.06 s |
+| Memory: started, at rest, after browsing | 38 MB, 47 MB, 75 MB |
+| Processor at rest | 0.02% of the core, under one wake-up a second |
+| First scan of the 2,000 films and 1,200 episodes | 2 min 13 s, nearly all of it ffprobe reading each file |
+| Home page | 64 ms |
+| A page of 60 films, a search, a search by actor | 32 ms, 30 ms, 41 ms |
+| A film's, a show's or a person's page | 2 ms |
+| A poster for a card: made, then kept | 16 ms, 0.3 ms |
+
+A Raspberry Pi's core is slower than this one: expect a few times these numbers there.
 
 ### As a container
 
@@ -244,6 +273,8 @@ For every play request the client says what it can decode, and the server does t
 1. **The file as it is**, with range requests, when the device plays it.
 2. **The picture as it is, repackaged**, when the device decodes the picture but not the file around it or its sound: an H.264 film in Matroska on a phone or in a browser, say, or one whose only fault is DTS sound. The picture is copied bit for bit into HLS, which takes next to no processor time and loses nothing; stereo AAC sound is copied too, any other sound is converted to it.
 3. **Everything converted** to H.264 and AAC, when the device cannot decode the picture, or a quality was asked for by name: each quality has its rate, which only a conversion keeps to, so the film's own picture is what *Automatic* means.
+
+**On a small computer** there is no 3. A server without a hardware encoder that works times its processor once, at its first start (60 frames of 720p, encoded as conversions encode them; it is kept in the cache folder and timed again for another ffmpeg or another processor). What counts is the processor time the encoder spent, so a scan running beside it does not make the machine look slower. One that converts 720p one and a half times faster than real time converts up to 720p, one that does 1080p so converts up to 1080p, and anything slower converts nothing: films play as they are or repackaged (1 and 2), the quality menu offers only the film's own picture, and a film a device cannot play that way is refused with the reason, rather than started on a conversion that cannot keep up. *Settings → Playback → Converting video* says *Automatic*, *Always* or *Never* (`transcode.video`: `auto`, `on`, `off`).
 
 For 2 and 3 the server starts an ffmpeg session and serves HLS: the playlist describes the whole film up front, segments are produced on demand, and seeking simply restarts ffmpeg at the right spot — so any HLS player (hls.js, AVPlayer, ExoPlayer, VLC) can seek anywhere.
 

@@ -1,26 +1,22 @@
 title: Install as a system service
 summary: One binary that installs itself as a systemd service, with its own user and the wizard in the terminal.
 ---
-Kinoteka is a single program with the web client built in. It can install itself as a systemd service on any Linux computer with an x86-64 processor.
+Kinoteka is a single program with the web client built in. It can install itself as a systemd service on any Linux computer: a PC on x86-64, or an ARM board such as a Raspberry Pi, under a 64-bit or a 32-bit system.
 
-## Get the program
+## In one line
 
-Download `kinoteka-linux-x86_64.tar.gz` from the [releases page](https://github.com/roman-shuhov/kinoteka/releases) once a release is out, and unpack it:
+```sh
+git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh systemd
+```
+
+The script fetches the program for this computer's processor from the latest release on GitHub, checks it against the release's checksums, and installs it as below; sudo asks for your password for that part. Where there is no release for the processor, it offers to build the program from the source instead (that needs Rust's `cargo`).
+
+## Or by hand
+
+Download the archive for the computer from the [releases page](https://github.com/roman-shuhov/kinoteka/releases): `kinoteka-linux-x86_64.tar.gz` for a PC, `kinoteka-linux-aarch64.tar.gz` for 64-bit ARM (a Raspberry Pi 3, 4, 5 or Zero 2 W under a 64-bit system), `kinoteka-linux-arm.tar.gz` for 32-bit ARM (any Raspberry Pi under a 32-bit system). Unpack it and install:
 
 ```sh
 tar -xzf kinoteka-linux-x86_64.tar.gz
-```
-
-Until then, build it from the source (this needs Rust's `cargo`), or let the install script do both steps for you:
-
-```sh
-git clone https://github.com/roman-shuhov/kinoteka && cd kinoteka
-scripts/install.sh systemd
-```
-
-## Install
-
-```sh
 sudo ./kinoteka install
 ```
 

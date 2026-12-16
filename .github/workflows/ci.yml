@@ -26,3 +26,37 @@ jobs:
       - run: cargo build
       - name: End-to-end smoke test
         run: python3 scripts/smoke-test.py --binary target/debug/kinoteka
+
+  arm:
+    # The builds a release makes for ARM boards, a Raspberry Pi under a 64-bit or a 32-bit system down to the first
+    # Zero's ARMv6, compile, and start and answer under emulation of those processors.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl, arm-unknown-linux-musleabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the cross toolchain and the emulators
+        run: |
+          python3 -m pip install --break-system-packages ziglang cargo-zigbuild
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user-static ffmpeg
+      - name: Build
+        run: |
+          cargo zigbuild --locked --target aarch64-unknown-linux-musl
+          cargo zigbuild --locked --target arm-unknown-linux-musleabihf
+      - name: Start them on a Pi's processors
+        run: |
+          set -euo pipefail
+          for run in "qemu-aarch64-static -cpu cortex-a53 target/aarch64-unknown-linux-musl/debug/kinoteka" \
+                     "qemu-arm-static -cpu arm1176 target/arm-unknown-linux-musleabihf/debug/kinoteka"; do
+            $run --version
+            data=$(mktemp -d)
+            $run --data "$data" --bind 127.0.0.1:18500 --offline > "$data.log" 2>&1 &
+            pid=$!
+            for _ in $(seq 180); do curl -fsS http://127.0.0.1:18500/api/v1/ping > /dev/null 2>&1 && break; sleep 1; done
+            curl -fsS http://127.0.0.1:18500/api/v1/ping || { cat "$data.log"; exit 1; }
+            echo
+            kill "$pid"
+            wait "$pid" || true
+          done

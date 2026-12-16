@@ -126,15 +126,15 @@
 
   <section id="setup" class="setup wrap" aria-labelledby="setup-title">
     <h2 id="setup-title">Set it up in a few minutes</h2>
-    <p class="lede">Kinoteka runs on a Linux computer at home: a mini PC, a NAS that runs containers, or the PC under the TV.</p>
+    <p class="lede">Kinoteka runs on a Linux computer at home: a mini PC, a NAS, the PC under the TV, or a Raspberry Pi.</p>
     <ol class="steps">
       <li>
         <h3>Start it</h3>
-        <p>With Docker, one script asks for your media folders and starts the server.</p>
-<pre><code>git clone https://github.com/roman-shuhov/kinoteka
-cd kinoteka
-scripts/install.sh container</code></pre>
-        <p class="aside">No Docker? <a href="/guides/service/">Install it as a system service</a>.</p>
+        <p>One line, on any Linux computer with git. As a service, it fetches the program for its processor from GitHub:</p>
+<pre><code>git clone https://github.com/roman-shuhov/kinoteka &amp;&amp; kinoteka/scripts/install.sh systemd</code></pre>
+        <p>Or in Docker, on an x86-64 PC or NAS. It asks for your media folders:</p>
+<pre><code>git clone https://github.com/roman-shuhov/kinoteka &amp;&amp; kinoteka/scripts/install.sh container</code></pre>
+        <p class="aside">Step by step: <a href="/guides/service/">as a service</a>, <a href="/guides/docker/">in Docker</a>.</p>
       </li>
       <li>
         <h3>Open it</h3>
@@ -145,6 +145,25 @@ scripts/install.sh container</code></pre>
         <p>Add a free key from The Movie Database, and posters and descriptions come in for one film or for all of them. Then open it on the TV.</p>
       </li>
     </ol>
+    <h3 class="needs-title" id="needs">What it needs</h3>
+    <dl class="needs">
+      <div>
+        <dt>A computer</dt>
+        <dd>Linux on x86-64 or ARM, 64- or 32-bit: a mini PC, a NAS, or a Raspberry Pi down to the Zero 2&nbsp;W.</dd>
+      </div>
+      <div>
+        <dt>Memory</dt>
+        <dd>About 45&nbsp;MB at rest with 2,000 films, and under 80&nbsp;MB while it is used. 512&nbsp;MB in the whole computer is enough.</dd>
+      </div>
+      <div>
+        <dt>Processor</dt>
+        <dd>One small core browses and plays films as they are. Converting the films a device cannot play takes Intel Quick Sync or a fast processor: Kinoteka times the one it runs on, and a small one converts nothing.</dd>
+      </div>
+      <div>
+        <dt>Also</dt>
+        <dd>ffmpeg, 25&nbsp;MB for the program, and room for posters and pictures: about a megabyte per film.</dd>
+      </div>
+    </dl>
     <h3 class="guides-title">Guides</h3>
     <ul class="guides">
 <!-- guides -->

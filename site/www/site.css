@@ -163,9 +163,19 @@ i { font-style: italic; }
 pre { position: relative; margin-top: 1rem; background: var(--deep); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; overflow-x: auto;
   font-family: var(--mono); font-size: .9rem; line-height: 1.6; color: var(--ink); }
 pre code { background: none; border: 0; padding: 0; font-size: 1em; white-space: pre; }
+/* A command on the landing page is shown whole, wrapped where it has spaces: its end says which way it installs. */
+.steps pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy-btn { position: absolute; top: .45rem; right: .45rem; background: var(--raise); color: var(--ink-2); border: 1px solid var(--line); border-radius: 8px;
   font: 500 .8rem/1 "Jost", system-ui, sans-serif; padding: .4rem .6rem; cursor: pointer; }
 .copy-btn:hover { color: var(--ink); border-color: var(--brass); }
+/* What a computer needs: four short answers side by side, under the steps. */
+.needs-title { font-size: 1.35rem; font-weight: 500; margin-top: clamp(3rem, 6vw, 4.5rem); }
+.needs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(1.2rem, 2.5vw, 2rem); margin: 1rem 0 0; }
+.needs div { border-top: 1px solid var(--line); padding-top: .9rem; }
+.needs dt { font-weight: 500; font-size: 1.1rem; }
+.needs dd { margin: .35rem 0 0; color: var(--ink-2); font-size: 1rem; line-height: 1.5; }
+@media (max-width: 900px) { .needs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .needs { grid-template-columns: 1fr; } }
 .guides-title { font-size: 1.35rem; font-weight: 500; margin-top: clamp(3rem, 6vw, 4.5rem); }
 .guides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(1.5rem, 4vw, 3.5rem); margin-top: .8rem; }
 .guides li { border-bottom: 1px solid var(--line); }

@@ -52,10 +52,11 @@ jobs:
           esac
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, arm-unknown-linux-musleabihf
       - uses: Swatinem/rust-cache@v2
       - name: Install the cross toolchain
-        run: pip install ziglang cargo-zigbuild
+        # The runner's Python is the system's, which pip leaves alone unless told.
+        run: python3 -m pip install --break-system-packages ziglang cargo-zigbuild
       - name: Build
         env:
           # Compiled in; never written to the repository or the logs.
@@ -65,6 +66,13 @@ jobs:
           cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
           # The runner is x86_64: that binary must start and know its version.
           target/x86_64-unknown-linux-musl/release/kinoteka --version | grep -qF " $VERSION" || { echo "the binary does not say version $VERSION"; exit 1; }
+      - name: Build for 32-bit ARM
+        # ARMv6 with hard floats: a Raspberry Pi Zero or 1, and every later Pi under a 32-bit system. Its own step,
+        # so that a failure here leaves the release its other builds.
+        continue-on-error: true
+        env:
+          KINOTEKA_BUILD_TMDB_KEY: ${{ secrets.KINOTEKA_TMDB_KEY }}
+        run: cargo zigbuild --release --locked --target arm-unknown-linux-musleabihf
       - name: Sign and pack
         if: steps.key.outputs.signed == 'yes'
         env:
@@ -74,9 +82,12 @@ jobs:
           packer=target/x86_64-unknown-linux-musl/release/kinoteka
           $packer pack --binary target/x86_64-unknown-linux-musl/release/kinoteka --version "$VERSION" --target linux-x86_64 --out dist/kinoteka-linux-x86_64.tar.gz
           $packer pack --binary target/aarch64-unknown-linux-musl/release/kinoteka --version "$VERSION" --target linux-aarch64 --out dist/kinoteka-linux-aarch64.tar.gz
+          # Named as the server names its own target when it looks for an update: Rust calls 32-bit ARM "arm".
+          if [ -x target/arm-unknown-linux-musleabihf/release/kinoteka ]; then
+            $packer pack --binary target/arm-unknown-linux-musleabihf/release/kinoteka --version "$VERSION" --target linux-arm --out dist/kinoteka-linux-arm.tar.gz
+          fi
           # The bundles must verify against the key that is compiled into the binaries.
-          $packer verify dist/kinoteka-linux-x86_64.tar.gz
-          $packer verify dist/kinoteka-linux-aarch64.tar.gz
+          for bundle in dist/*.tar.gz; do $packer verify "$bundle"; done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
       - name: Pack without a signature
         if: steps.key.outputs.signed == 'no'
@@ -85,6 +96,9 @@ jobs:
           for arch in x86_64 aarch64; do
             tar -czf "dist/kinoteka-linux-$arch.tar.gz" -C "target/$arch-unknown-linux-musl/release" kinoteka
           done
+          if [ -x target/arm-unknown-linux-musleabihf/release/kinoteka ]; then
+            tar -czf dist/kinoteka-linux-arm.tar.gz -C target/arm-unknown-linux-musleabihf/release kinoteka
+          fi
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
       - name: Publish
         env:
@@ -94,8 +108,9 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           notes="What is new in $VERSION is in the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
 
+          - In one line, as a systemd service that takes the program for its machine from this release: \`git clone https://github.com/$GITHUB_REPOSITORY && kinoteka/scripts/install.sh systemd\`
           - As a container: \`docker pull $image:$VERSION\`, or \`scripts/install.sh container\`.
-          - As one program for Linux on x86_64 or ARM64: unpack \`kinoteka-linux-x86_64.tar.gz\` or \`kinoteka-linux-aarch64.tar.gz\` and run \`sudo ./kinoteka install\`."
+          - As one program for Linux: unpack the archive for the machine and run \`sudo ./kinoteka install\`. \`x86_64\` for PCs, \`aarch64\` for 64-bit ARM (a Raspberry Pi 3, 4 or 5 or Zero 2 W under a 64-bit system), \`arm\` for 32-bit ARM (any Raspberry Pi under a 32-bit system)."
           if [ "$SIGNED" = no ]; then
             notes="$notes
 
