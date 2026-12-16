@@ -269,13 +269,14 @@ export async function onlineItemView(ctx, id) {
     const chosen = { version: it.versions && it.versions.length ? it.versions[0] : null };
     const versions = it.versions && it.versions.length > 1 ? h('label', { class: 'version' }, t('Version'),
       h('select', { onchange: (e) => { chosen.version = e.target.value; } }, it.versions.map((v) => h('option', { value: v }, v)))) : null;
+    // Saved into a library of films at one press: the film, then its details, trailer and extras. Its button stands in
+    // the one row with Play and the version; what it says below the row (.btn-row > .save-box is display: contents).
+    const saving = online.can_save && it.playable !== false ? saveControl(it, chosen, ctx) : null;
     const buttons = h('div', { class: 'btn-row' });
     const paint = () => buttons.replaceChildren(...(it.playable === false ? [h('p', { class: 'note' }, t('The library gives no address to play this from.'))]
-      : [...playButtons(it, { get version() { return chosen.version; } }, done), versions].filter(Boolean)));
+      : [...playButtons(it, { get version() { return chosen.version; } }, done), versions, saving].filter(Boolean)));
     paint();
-    // Saved into a library of films at one press: the film, then its details, trailer and extras.
-    const saving = online.can_save && it.playable !== false ? saveControl(it, chosen, ctx) : null;
-    return h('div', {}, hero(it, [...about, buttons, saving, it.description ? h('p', { class: 'overview' }, it.description) : null]));
+    return h('div', {}, hero(it, [...about, buttons, it.description ? h('p', { class: 'overview' }, it.description) : null]));
   }
   // A series: its seasons, or its episodes where it has no seasons.
   const seasons = it.children.filter((c) => c.kind === 'folder');
