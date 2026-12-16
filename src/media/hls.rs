@@ -122,6 +122,8 @@ pub struct HlsManager {
     ffmpeg: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     memory: Arc<Memory>,
+    /// Told when a session begins: with none, nothing looks after them, and an idle server sleeps.
+    begun: Arc<tokio::sync::Notify>,
 }
 
 /// One line of the list ffmpeg keeps of the segments a copying run has finished: which segment, and where it
@@ -537,10 +539,20 @@ impl HlsManager {
         // Whatever a previous process left behind is useless now.
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::create_dir_all(&root);
-        let mgr = Arc::new(HlsManager { root, ffmpeg, sessions: Mutex::new(HashMap::new()), memory: Arc::default() });
+        let begun = Arc::new(tokio::sync::Notify::new());
+        let mgr = Arc::new(HlsManager { root, ffmpeg, sessions: Mutex::new(HashMap::new()), memory: Arc::default(), begun: begun.clone() });
         let weak = Arc::downgrade(&mgr);
         tokio::spawn(async move {
             loop {
+                let idle = match weak.upgrade() {
+                    Some(mgr) => mgr.sessions.lock().unwrap().is_empty(),
+                    None => break,
+                };
+                if idle {
+                    // Nothing to look after until a session begins. A minute at most, to notice a manager that is gone.
+                    let _ = tokio::time::timeout(Duration::from_secs(60), begun.notified()).await;
+                    continue;
+                }
                 tokio::time::sleep(TICK).await;
                 let Some(mgr) = weak.upgrade() else { break };
                 let sessions: Vec<Arc<Session>> = mgr.sessions.lock().unwrap().values().cloned().collect();
@@ -589,6 +601,7 @@ impl HlsManager {
             memory: self.memory.clone(),
         });
         self.sessions.lock().unwrap().insert(id, session.clone());
+        self.begun.notify_one();
         {
             let mut run = session.run.lock().await;
             if let Err(e) = session.restart(&mut run, self, first).await {

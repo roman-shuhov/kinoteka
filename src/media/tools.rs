@@ -3,10 +3,57 @@
 use super::decide::{CopyPlan, TranscodeSpec, COPY_LIST};
 use super::{hls, keyframes};
 use crate::scan::probe::run_with_timeout;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How much video a server converts: every picture with a hardware encoder; with the CPU alone, what it makes in
+/// real time; nothing on a machine too small for that, where films play as they are or with their picture
+/// repackaged. What the machine manages is timed once (`Tools::machine`); Settings may say otherwise
+/// (`transcode.video`), and `Tools::converts` is what holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Converts {
+    #[default]
+    Any,
+    /// Pictures up to this height.
+    Upto(u32),
+    Nothing,
+}
+
+impl Converts {
+    /// The most a conversion may be of a picture this tall: none at all, or no more than the server makes in time.
+    pub fn allows(self, height: u32) -> bool {
+        match self {
+            Converts::Any => true,
+            Converts::Upto(most) => height <= most,
+            Converts::Nothing => false,
+        }
+    }
+
+    /// What holds with Settings' word on it: `off` converts nothing, `on` everything an encoder is there for, and
+    /// `auto` (or anything else) what the machine manages.
+    pub fn with_setting(self, setting: &str, encoder: bool) -> Converts {
+        match setting {
+            "off" => Converts::Nothing,
+            "on" if encoder => Converts::Any,
+            _ => self,
+        }
+    }
+}
+
+/// "any", "720p" or "none", as clients read it.
+impl Serialize for Converts {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Converts::Any => s.serialize_str("any"),
+            Converts::Upto(h) => s.serialize_str(&format!("{h}p")),
+            Converts::Nothing => s.serialize_str("none"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Tools {
@@ -23,6 +70,13 @@ pub struct Tools {
     pub remux: bool,
     /// Version of yt-dlp, when it is installed. Only needed to pull trailers and theme music.
     pub ytdlp: Option<String>,
+    /// Frames of 1280×720 a second the CPU converts with all its cores, where it was timed: on a machine with no
+    /// hardware encoder that works.
+    pub speed: Option<f64>,
+    /// What this machine converts in time by itself.
+    pub machine: Converts,
+    /// What it converts as things stand: the machine's own, unless Settings say otherwise (`App::probed_tools`).
+    pub converts: Converts,
 }
 
 fn stdout_of(cmd: &mut Command, secs: u64) -> Option<String> {
@@ -160,8 +214,156 @@ pub fn detect(ffmpeg: &Path, ffprobe: &Path, ytdlp: &Path, scratch: &Path) -> To
             }
         }
     }
+    t.machine = if t.vaapi_device.is_some() {
+        Converts::Any
+    } else if t.libx264 {
+        t.speed = scratch.parent().and_then(|kept| software_speed(ffmpeg, t.ffmpeg.as_deref().unwrap_or(""), &kept.join(SPEED_FILE)));
+        converts_at(t.speed)
+    } else {
+        Converts::Nothing
+    };
+    t.converts = t.machine;
     // Last, because playback waits for everything above and this one is
     // optional and slow to start (a Python program).
     t.ytdlp = ytdlp_version(ytdlp);
     t
+}
+
+/// Where the CPU's speed is kept, in the cache folder: timed again for another ffmpeg, another CPU, another test.
+const SPEED_FILE: &str = "encoder-speed.json";
+/// What is timed: frames of 1280×720 at 30 a second, encoded as a conversion encodes them.
+const SPEED_TEST: &str = "1280x720 testsrc2, 60 frames, libx264 veryfast crf 21 high";
+const SPEED_FRAMES: f64 = 60.0;
+/// A conversion runs at the film's own rate, 30 frames a second or less for nearly every film, and has to stay
+/// ahead of the viewer while the server reads the film, decodes it and does its other work.
+const REAL_TIME: f64 = 30.0 * 1.5;
+
+/// The tallest picture a CPU of this speed converts in time, the work growing with the picture's area: anything
+/// on a CPU that converts 2160p so, else 1440p, 1080p or 720p, and nothing at all on a small machine (or where the
+/// test could not run in the time it was given).
+pub fn converts_at(speed: Option<f64>) -> Converts {
+    let Some(fps) = speed else { return Converts::Nothing };
+    let fits = |height: f64| fps * (720.0 / height) * (720.0 / height) >= REAL_TIME;
+    if fits(2160.0) {
+        return Converts::Any;
+    }
+    [1440, 1080, 720].into_iter().find(|h| fits(*h as f64)).map_or(Converts::Nothing, Converts::Upto)
+}
+
+/// Frames of 1280×720 a second this CPU converts with all its cores: timed once for this machine and this ffmpeg,
+/// and kept in `kept`. What counts is the time the encoder spent on the CPU, not how long it took, so that a scan
+/// running beside it at start-up does not make the machine look slower than it is.
+fn software_speed(ffmpeg: &Path, version: &str, kept: &Path) -> Option<f64> {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let key = format!("{SPEED_TEST} | ffmpeg {version} | {} | {cores} cores", cpu_name());
+    if let Some(fps) = std::fs::read(kept)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(|v| v["key"] == key.as_str())
+        .and_then(|v| v["fps"].as_f64())
+    {
+        return Some(fps);
+    }
+    let fps = time_encoder(ffmpeg).map(|cpu| SPEED_FRAMES / cpu.max(0.001) * encoder_cores(cores));
+    tracing::info!(
+        "this CPU converts {} frames of 720p a second ({cores} cores{})",
+        fps.map_or("no".to_string(), |f| format!("{f:.0}")),
+        match converts_at(fps) {
+            Converts::Nothing => ": too few to convert video in time, so films play as they are".to_string(),
+            Converts::Upto(h) => format!(": enough to convert up to {h}p"),
+            Converts::Any => ": enough to convert anything".to_string(),
+        }
+    );
+    if let Some(fps) = fps {
+        let _ = std::fs::write(kept, serde_json::json!({ "key": key, "fps": (fps * 10.0).round() / 10.0 }).to_string());
+    }
+    fps
+}
+
+/// What all the cores give together, where one gives one: x264 spreads a picture's work over the cores with some
+/// loss, and over more than eight hardly faster.
+fn encoder_cores(cores: usize) -> f64 {
+    if cores <= 1 {
+        1.0
+    } else {
+        cores.min(8) as f64 * 0.75
+    }
+}
+
+/// The CPU, by name: Linux says it differently on Intel, AMD and ARM machines.
+fn cpu_name() -> String {
+    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let mut names: Vec<&str> = info
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| matches!(k.trim(), "model name" | "Model" | "Hardware" | "CPU part" | "cpu model"))
+        .map(|(_, v)| v.trim())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.join(", ")
+}
+
+/// Seconds of CPU the encoder spends on the test, or `None` when it fails or takes longer than a small machine
+/// would be given for it.
+fn time_encoder(ffmpeg: &Path) -> Option<f64> {
+    let frames = (SPEED_FRAMES as u32).to_string();
+    let child = Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"])
+        .args(["-frames:v", &frames, "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
+        .args(["-profile:v", "high", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = child.id() as libc::pid_t;
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !flag.load(Ordering::SeqCst) {
+            if started.elapsed() > Duration::from_secs(40) {
+                // SAFETY: signalling our own child process, which has not been waited for yet.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut status = 0;
+    // SAFETY: an all-zero rusage is a valid value for wait4 to fill in.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: waiting for our own child, with pointers to the two locals above.
+    let waited = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    done.store(true, Ordering::SeqCst);
+    // Reaped above: dropping the handle closes it and waits for nothing.
+    drop(child);
+    if waited != pid || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return None;
+    }
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn what_a_cpu_converts_follows_from_how_fast_it_is() {
+        // A Raspberry Pi Zero 2 W makes a handful of frames of 720p a second; a modest desktop makes hundreds.
+        assert_eq!(converts_at(None), Converts::Nothing);
+        assert_eq!(converts_at(Some(9.0)), Converts::Nothing);
+        assert_eq!(converts_at(Some(60.0)), Converts::Upto(720));
+        assert_eq!(converts_at(Some(157.0)), Converts::Upto(1080));
+        assert_eq!(converts_at(Some(250.0)), Converts::Upto(1440));
+        assert_eq!(converts_at(Some(500.0)), Converts::Any);
+        assert_eq!(Converts::Upto(720).with_setting("off", true), Converts::Nothing);
+        assert_eq!(Converts::Nothing.with_setting("on", true), Converts::Any);
+        assert_eq!(Converts::Nothing.with_setting("on", false), Converts::Nothing);
+        assert_eq!(Converts::Upto(720).with_setting("auto", true), Converts::Upto(720));
+        assert_eq!(serde_json::to_value(Converts::Upto(720)).unwrap(), "720p");
+        assert_eq!(encoder_cores(4), 3.0);
+    }
 }

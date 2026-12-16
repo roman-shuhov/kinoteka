@@ -125,6 +125,7 @@ const SETTINGS: &[&str] = &[
     "update.auto_check",
     "transcode.hwaccel",
     "transcode.copy",
+    "transcode.video",
     "scan.interval_hours",
     "webhooks",
     "outside.address",
@@ -283,6 +284,9 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                     .filter(|p| *p > 0)
                     .map(|p| p.to_string())
                     .ok_or_else(|| AppError::bad("the port from outside is a number from 1 to 65535"))?,
+                "transcode.video" if !["auto", "on", "off"].contains(&text.as_str()) => {
+                    return Err(AppError::bad("transcode.video is \"auto\", \"on\" or \"off\""))
+                }
                 "outside.router" if !["ask", "map", "off"].contains(&text.as_str()) => {
                     return Err(AppError::bad("outside.router is \"ask\", \"map\" or \"off\""))
                 }
@@ -316,6 +320,9 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
     if body.keys().any(|k| k.starts_with("outside.")) {
         // Ask the router again with what changed.
         app.outside_changed.notify_one();
+    }
+    if body.contains_key("transcode.video") {
+        blocking(|| app.apply_converts());
     }
     if body.keys().any(|k| k.starts_with("dlna.")) {
         // Televisions are told of the change: the server announces itself again, or says goodbye.

@@ -15,7 +15,7 @@ use crate::util::{now, path_str};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -125,6 +125,27 @@ fn collection_of(conn: &Connection, collection: i64) -> rusqlite::Result<Option<
 /// The studio or person a collection is about, where TMDB's id for them is known: the one someone chose, else the
 /// one the fetches of its films name.
 pub fn of_collection(conn: &Connection, collection: i64) -> rusqlite::Result<Option<Subject>> {
+    of_collection_among(conn, collection, None)
+}
+
+/// The people TMDB knows, by their names folded as searches fold them: the best known of several of one name, with
+/// TMDB's id and the name as written. Read once for a list of collections, which otherwise folded every name there
+/// is again for each person's collection.
+pub type Known = HashMap<String, (i64, String)>;
+
+pub fn known_people(conn: &Connection) -> rusqlite::Result<Known> {
+    let mut stmt = conn.prepare("SELECT tmdb_id, name FROM people WHERE tmdb_id IS NOT NULL ORDER BY popularity DESC, id")?;
+    let mut rows = stmt.query([])?;
+    let mut known = Known::new();
+    while let Some(r) = rows.next()? {
+        let (tmdb, name): (i64, String) = (r.get(0)?, r.get(1)?);
+        known.entry(fold(&name)).or_insert((tmdb, name));
+    }
+    Ok(known)
+}
+
+/// [`of_collection`], with the people looked up in `known` where it is given.
+pub fn of_collection_among(conn: &Connection, collection: i64, known: Option<&Known>) -> rusqlite::Result<Option<Subject>> {
     let Some((kind, value, chosen)) = collection_of(conn, collection)? else { return Ok(None) };
     if let Some(tmdb) = chosen {
         let (what, role) = match kind.as_str() {
@@ -148,6 +169,9 @@ pub fn of_collection(conn: &Connection, collection: i64) -> rusqlite::Result<Opt
             .optional(),
         "director" | "actor" => {
             let role = if kind == "director" { "director" } else { "actor" };
+            if let Some(known) = known {
+                return Ok(known.get(&fold(&value)).map(|(tmdb, name)| Subject { kind: PERSON, tmdb: *tmdb, role, name: name.clone() }));
+            }
             conn.query_row(
                 "SELECT tmdb_id, name FROM people WHERE kt_fold(name)=kt_fold(?1) AND tmdb_id IS NOT NULL
                  ORDER BY popularity DESC, id LIMIT 1",

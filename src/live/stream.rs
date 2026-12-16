@@ -16,7 +16,7 @@ use super::{without_addresses, Channel};
 use crate::error::{AppError, Result};
 use crate::flow::Flow;
 use crate::media::decide::{even, kbps_for, pick_fps, quality_options, quality_rates, sound_passes_on, Caps, TranscodeSpec};
-use crate::media::tools::Tools;
+use crate::media::tools::{Converts, Tools};
 use crate::scan::probe::Probe;
 use crate::util::{now, random_hex};
 use serde_json::{json, Value};
@@ -102,7 +102,12 @@ pub fn plan(learned: Option<&Probe>, want: &Want, tools: &Tools, hw_allowed: boo
     if plays && !want.force && asked.is_none() && video.height <= most {
         return Plan { picture: Picture::Untouched, sound_untouched };
     }
-    let height = even(asked.unwrap_or(video.height.min(1080).min(most)).max(144) as f64);
+    // No taller than this server converts in time.
+    let cap = match tools.converts {
+        Converts::Upto(h) => h,
+        Converts::Any | Converts::Nothing => u32::MAX,
+    };
+    let height = even(asked.unwrap_or(video.height.min(1080).min(most)).min(cap).max(144) as f64);
     let width = even(height as f64 * video.width as f64 / video.height.max(1) as f64);
     // Fifty fields a second are twenty-five pictures.
     let (fps_num, fps_den) = pick_fps(if video.interlaced && video.fps > 31.0 { video.fps / 2.0 } else { video.fps });
@@ -424,19 +429,32 @@ pub struct Streams {
     viewers: Mutex<HashMap<String, Arc<Viewer>>>,
     /// What channels were found to be made of, since the server started. The database remembers for longer.
     learned: Mutex<HashMap<i64, Probe>>,
+    /// Told when someone starts watching: with nobody watching, nothing is looked after and an idle server sleeps.
+    joined: tokio::sync::Notify,
 }
 
 impl Streams {
     pub fn new(root: PathBuf, ffmpeg: PathBuf, ffprobe: PathBuf) -> Arc<Streams> {
         // Whatever an earlier run left behind is of no use now.
         let _ = std::fs::remove_dir_all(&root);
-        Arc::new(Streams { root, ffmpeg, ffprobe, streams: Mutex::default(), viewers: Mutex::default(), learned: Mutex::default() })
+        Arc::new(Streams {
+            root,
+            ffmpeg,
+            ffprobe,
+            streams: Mutex::default(),
+            viewers: Mutex::default(),
+            learned: Mutex::default(),
+            joined: tokio::sync::Notify::new(),
+        })
     }
 
     /// Looks after the streams for as long as the server runs: viewers who went quiet are let go, a channel nobody
     /// watches is stopped at once, and one that dropped out is fetched again.
     pub async fn keep(self: Arc<Self>) {
         loop {
+            if self.streams.lock().unwrap().is_empty() && self.viewers.lock().unwrap().is_empty() {
+                self.joined.notified().await;
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
             let at = now();
             let (idle, live): (Vec<Arc<Stream>>, Vec<Arc<Stream>>) = {
@@ -494,6 +512,7 @@ impl Streams {
             let viewer =
                 Arc::new(Viewer { id: random_hex(12), channel: channel.id, stream, flow: Flow::new(), seen: AtomicI64::new(now()) });
             self.viewers.lock().unwrap().insert(viewer.id.clone(), viewer.clone());
+            self.joined.notify_one();
             (viewer, fresh)
         };
         if fresh {
@@ -562,6 +581,12 @@ impl Streams {
     ) -> Result<Arc<Viewer>> {
         // Converting takes an encoder; passing a picture on takes none.
         let fit = |plan: Plan| -> Result<Plan> {
+            if matches!(plan.picture, Picture::Converted { .. }) && tools.converts == Converts::Nothing {
+                return Err(AppError::unavailable(
+                    "this server does not convert video, and this channel's picture does not play here as it is. Watch it on a \
+                     device that plays it, or switch conversion on in Settings, Playback",
+                ));
+            }
             if matches!(plan.picture, Picture::Converted { .. }) && !(tools.libx264 || tools.vaapi_device.is_some()) {
                 return Err(AppError::unavailable(
                     "this channel needs converting, but ffmpeg with H.264 encoding is not available on the server",

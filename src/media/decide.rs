@@ -4,10 +4,23 @@
 //! AAC.
 
 use super::keyframes::Keyframes;
-use super::tools::Tools;
+use super::tools::{Converts, Tools};
 use crate::scan::probe::{AudioTrack, Probe, VideoInfo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+/// What this server converts as things stand, where every menu of qualities can read it: the machine's own and
+/// Settings' word on it, put here by `App::apply_converts` at start and when the setting changes.
+static CONVERTS: RwLock<Converts> = RwLock::new(Converts::Any);
+
+pub fn converts() -> Converts {
+    *CONVERTS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn set_converts(converts: Converts) {
+    *CONVERTS.write().unwrap_or_else(|e| e.into_inner()) = converts;
+}
 
 /// What the client can play natively. Sent by the client with each request;
 /// anything not listed is transcoded.
@@ -311,10 +324,15 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
         return Decision { method: Method::Direct, reasons, audio_ord };
     }
 
-    // Plan the transcode.
-    let cap_height = caps.max_height.unwrap_or(2160);
+    // Plan the transcode, no taller than this server converts in time. Where it converts nothing at all, the plan
+    // is still made: its picture may be passed on untouched, which costs nothing (`refused` says when not).
+    let most = match tools.converts {
+        Converts::Upto(h) => h,
+        Converts::Any | Converts::Nothing => u32::MAX,
+    };
+    let cap_height = caps.max_height.unwrap_or(2160).min(most);
     let auto_height = video.height.min(1080).min(cap_height);
-    let height = even(wanted_height.map(|h| h.min(video.height)).unwrap_or(auto_height).max(144) as f64);
+    let height = even(wanted_height.map(|h| h.min(video.height).min(most)).unwrap_or(auto_height).max(144) as f64);
     let width = even(height as f64 * video.width as f64 / video.height.max(1) as f64);
     let (fps_num, fps_den) = pick_fps(video.fps);
     let fps = fps_num as f64 / fps_den as f64;
@@ -351,9 +369,33 @@ pub fn decide(probe: &Probe, path: &Path, req: &PlayRequest, tools: &Tools, hw_a
     Decision { method: Method::Transcode(Box::new(spec)), reasons, audio_ord }
 }
 
-/// Heights offered in the quality menu for a source of the given height.
+/// Heights offered in the quality menu for a source of the given height: those this server converts in time.
 pub fn quality_options(src_height: u32) -> Vec<u32> {
-    QUALITIES.iter().map(|(h, _)| *h).filter(|h| *h <= src_height.max(360)).collect()
+    qualities_with(src_height, converts())
+}
+
+/// Heights offered for a source of the given height by a server that converts what `converts` says.
+pub fn qualities_with(src_height: u32, converts: Converts) -> Vec<u32> {
+    QUALITIES.iter().map(|(h, _)| *h).filter(|h| *h <= src_height.max(360) && converts.allows(*h)).collect()
+}
+
+/// Why a film cannot be had as planned, where its picture would have to be made anew and this server makes no
+/// pictures (a small machine, or Settings say so): its picture was not passed on untouched, and nothing else is
+/// sent instead of a film the device has said it cannot play.
+pub fn refused(tools: &Tools, decision: &Decision) -> Option<String> {
+    let Method::Transcode(spec) = &decision.method else { return None };
+    refuses(tools, spec, &decision.reasons)
+}
+
+/// [`refused`], for a plan already taken out of its decision.
+pub fn refuses(tools: &Tools, spec: &TranscodeSpec, reasons: &[String]) -> Option<String> {
+    (spec.copy.is_none() && tools.converts == Converts::Nothing).then(|| {
+        let why = if reasons.is_empty() { String::new() } else { format!(" ({})", reasons.join("; ")) };
+        format!(
+            "this server does not convert video, and this film does not play here as it is{why}. Play it on a device that \
+             plays it as it is, or switch conversion on in Settings, Playback"
+        )
+    })
 }
 
 /// What a conversion to each of these heights sends in a second at most, picture and sound as they travel, in
@@ -789,6 +831,31 @@ mod tests {
         assert_eq!(pick_fps(120.0), (60, 1));
         assert_eq!(pick_fps(15.0), (15, 1));
         assert_eq!(pick_fps(29.83), (30000, 1001));
+    }
+
+    #[test]
+    fn a_small_server_converts_no_picture_and_a_middling_one_none_above_what_it_makes_in_time() {
+        let film = probe("mkv", "hevc", "ac3", 3840, 2160, 23.976);
+        let ask = PlayRequest::default();
+        // Where nothing is converted, the plan is still made (its picture might be passed on), and refused unless it is.
+        let small = Tools { converts: Converts::Nothing, ..Default::default() };
+        let d = decide(&film, Path::new("/x.mkv"), &ask, &small, true);
+        let why = refused(&small, &d).expect("a picture that would be made anew is refused");
+        assert!(why.starts_with("this server does not convert video"), "{why}");
+        assert!(why.contains("video codec hevc is not supported by this device"), "{why}");
+        assert_eq!(qualities_with(2160, Converts::Nothing), Vec::<u32>::new());
+        // A film that plays as it is plays on a small server too.
+        let d = decide(&probe("mp4", "h264", "aac", 1920, 1080, 25.0), Path::new("/x.mp4"), &ask, &small, true);
+        assert!(matches!(d.method, Method::Direct) && refused(&small, &d).is_none());
+
+        let middling = Tools { converts: Converts::Upto(720), ..Default::default() };
+        let d = decide(&film, Path::new("/x.mkv"), &ask, &middling, true);
+        assert_eq!((spec(&d).width, spec(&d).height), (1280, 720));
+        assert!(refused(&middling, &d).is_none());
+        let d = decide(&film, Path::new("/x.mkv"), &PlayRequest { quality: Some("1080".into()), ..Default::default() }, &middling, true);
+        assert_eq!(spec(&d).height, 720);
+        assert_eq!(qualities_with(2160, Converts::Upto(720)), vec![720, 480, 360]);
+        assert_eq!(qualities_with(1080, Converts::Any), vec![1080, 720, 480, 360]);
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub struct Images {
     cfg: Config,
     resize_slots: Arc<Semaphore>,
     frame_slots: Arc<Semaphore>,
+    /// How many moments of a video are looked at at once, each by an ffmpeg that decodes a whole picture.
+    looks_at_once: usize,
 }
 
 pub struct Rendered {
@@ -162,7 +164,16 @@ fn mime_of(path: &Path) -> &'static str {
 impl Images {
     pub fn new(cfg: Config) -> Images {
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        Images { cfg, resize_slots: Arc::new(Semaphore::new(cpus.clamp(2, 8))), frame_slots: Arc::new(Semaphore::new(2)) }
+        // A board with half a gigabyte decodes one picture at a time: a few ffmpegs at once, each with a whole
+        // 1080p picture, would not fit beside the server and the system.
+        let memory = crate::util::memory_mb();
+        let at_once = crate::util::decoders_at_once(memory, cpus);
+        Images {
+            cfg,
+            resize_slots: Arc::new(Semaphore::new(if at_once == 1 { 1 } else { cpus.clamp(2, 8) })),
+            frame_slots: Arc::new(Semaphore::new(at_once.min(2))),
+            looks_at_once: at_once,
+        }
     }
 
     fn cache_base(&self, kind: &str, k: &str, width: u32) -> PathBuf {
@@ -243,9 +254,14 @@ impl Images {
     /// looked at several at a time. Nothing where its length is not known or
     /// no moment could be looked at.
     async fn best_moment(&self, video: &str, duration: f64) -> Option<f64> {
-        let slots = Arc::new(Semaphore::new(6));
+        let slots = Arc::new(Semaphore::new(self.looks_at_once));
         let mut looking = tokio::task::JoinSet::new();
-        for at in moments(duration) {
+        let mut candidates = moments(duration);
+        if crate::media::decide::converts() == crate::media::tools::Converts::Nothing {
+            // A computer too small to convert video looks at a third as many, still spread over the first half.
+            candidates = candidates.into_iter().step_by(3).collect();
+        }
+        for at in candidates {
             let (ffmpeg, video, slots) = (self.cfg.ffmpeg.clone(), video.to_string(), slots.clone());
             looking.spawn(async move {
                 let _slot = slots.acquire_owned().await.ok()?;

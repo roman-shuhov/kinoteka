@@ -716,6 +716,14 @@ function playbackSection(ctx, settings, info) {
           await api.put('/settings', { 'transcode.hwaccel': e.target.checked ? 'auto' : 'off' });
           toast(e.target.checked ? t('Hardware encoding on') : t('Hardware encoding off'));
         }) }), t('Use it')) : null),
+      h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Converting video')),
+        h('span', {}, convertingNote(tools))),
+        h('select', { 'aria-label': t('Converting video'), onchange: (e) => run(null, async () => {
+          await api.put('/settings', { 'transcode.video': e.target.value });
+          toast(t('Saved changes'));
+          ctx.refresh();
+        }) }, [['auto', t('Automatic')], ['on', t('Always')], ['off', t('Never')]].map(([v, label]) =>
+          h('option', { value: v, selected: (settings['transcode.video'] || 'auto') === v }, label)))),
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Repackaging')),
         h('span', {}, tools.remux ? t('H.264 films in Matroska keep their picture as it is: it costs next to nothing and loses nothing. Away from home only films no larger than a conversion do, so no more is sent than before. Turn this off if such films do not play on one of your devices.')
           : t('This ffmpeg did not pass the test for it, so such films are converted.'))),
@@ -726,6 +734,17 @@ function playbackSection(ctx, settings, info) {
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('HDR')), h('span', {}, tools.tonemap ? t('HDR video is tone-mapped for screens that cannot show it.') : t('This ffmpeg lacks the zscale filter, so HDR video will look washed out on SDR screens.')))),
       info.sessions.length ? h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Converting now')),
         info.sessions.map((s) => h('span', {}, t`${s.copy ? t('original picture') : `${s.height}p`} at ${fmt.clock(s.position)}, ${s.running ? (s.paused ? t('ahead of the viewer, paused') : t('running')) : t('idle')}${s.hardware ? t(', hardware') : ''}`)))) : null));
+}
+
+/** What this machine converts by itself, and what holds now that Settings had their say. */
+function convertingNote(tools) {
+  const machine = tools.vaapi_device ? t('The hardware encoder converts any film in time.')
+    : tools.speed ? t`This CPU converts ${Math.round(tools.speed)} frames of 720p a second, where a film needs about 30.`
+      : t('No H.264 encoder that works was found.');
+  const now = tools.converts === 'none' ? t('Nothing is converted: films play as they are, or with their picture repackaged, and a film a device cannot play that way does not play on it.')
+    : tools.converts === 'any' ? t('Films a device cannot play are converted.')
+      : t`Films a device cannot play are converted, at ${tools.converts} at most.`;
+  return `${machine} ${now}`;
 }
 
 function televisionsSection(ctx, cast) {

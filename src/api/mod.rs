@@ -101,7 +101,21 @@ impl App {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        self.tools.read().unwrap().clone()
+        let mut tools = self.tools.read().unwrap().clone();
+        tools.converts = crate::media::decide::converts();
+        tools
+    }
+
+    /// Puts what this server converts where every plan and menu reads it: what the machine manages by itself,
+    /// unless Settings say otherwise (`transcode.video`: `auto`, `on` or `off`). At start, once ffmpeg was probed,
+    /// and whenever the setting changes.
+    pub fn apply_converts(&self) {
+        let (machine, encoder) = {
+            let tools = self.tools.read().unwrap();
+            (tools.machine, tools.libx264 || tools.vaapi_device.is_some())
+        };
+        let converts = machine.with_setting(&self.db.setting_or("transcode.video", "auto"), encoder);
+        crate::media::decide::set_converts(converts);
     }
 }
 

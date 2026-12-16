@@ -26,8 +26,11 @@ pub mod wire;
 use crate::api::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::Flow;
-use crate::media::decide::{asked_height, decide, quality_options, quality_rates, source_told, Caps, Method, PlayRequest, ORIGINAL};
+use crate::media::decide::{
+    asked_height, decide, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, ORIGINAL,
+};
 use crate::media::hls::HlsManager;
+use crate::media::tools::Converts;
 use crate::model;
 use link::{Cmd, Link, Media, State, Status, TextTrack, HLS};
 use rusqlite::OptionalExtension;
@@ -623,9 +626,11 @@ async fn prepare(
             // Otherwise a picture the oldest televisions decode is passed on untouched; one above their level is
             // converted. A television at home is on the server's own network; one that a phone drives is away
             // from home, where only a film no larger than a conversion is passed on.
+            // A server that converts nothing passes on whatever picture it has, wherever the television is.
+            let small = tools.converts == Converts::Nothing;
             if have != Some(variant.as_str())
-                && video.level.is_some_and(|level| level <= TV_LEVEL)
-                && crate::api::play::pass_on(app, &tools, &mut spec, &probe, file.id, device.is_none())
+                && (small || video.level.is_some_and(|level| level <= TV_LEVEL))
+                && crate::api::play::pass_on(app, &tools, &mut spec, &probe, file.id, device.is_none() || small)
             {
                 variant = spec.variant(file.id, file.size);
             }
@@ -634,6 +639,9 @@ async fn prepare(
                 // The phone holds every piece of this very conversion: its two playlists are all that is left to say.
                 (None, HLS, duration, Some(told), variant, Some((spec.master_playlist(), spec.media_playlist())))
             } else {
+                if let Some(why) = refuses(&tools, &spec, &decision.reasons) {
+                    return Err(AppError::unavailable(why));
+                }
                 // A picture that is passed on untouched needs no encoder for it.
                 if tools.ffmpeg.is_none() || (spec.copy.is_none() && !(tools.libx264 || tools.vaapi_device.is_some())) {
                     return Err(AppError::unavailable(

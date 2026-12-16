@@ -482,25 +482,24 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    let mut covers = covers_of_all(conn)?;
+    // Faces by name, and who the people are, read once and only when a person's collection wants them.
+    let mut faces: Option<HashMap<String, i64>> = None;
+    let mut known: Option<crate::subjects::Known> = None;
     let mut out = Vec::new();
     for (id, name, overview, auto, kind, rule, count) in rows {
-        // Up to four posters for the cover mosaic.
-        let covers = model::select_items(
-            conn,
-            &format!(
-                "WHERE i.id IN (SELECT item_id FROM collection_items WHERE collection_id=?) AND {} AND {} ORDER BY i.year, i.sort_title LIMIT 4",
-                model::SHOWN,
-                model::not_a_copy("i")
-            ),
-            &[id.into()],
-        )?;
+        // Up to four titles for the cover mosaic, and the pictures of those that have one.
+        let (titles, pictures) = covers.remove(&id).unwrap_or_default();
         let (mut poster, backdrop, _) = own_art(conn, id, &kind)?;
         // A director's or actor's portrait stands for their collection, a studio's logo for its; beneath it their films,
         // those the library lacks after its own.
         let mut logo = None;
         let mut more: Vec<String> = Vec::new();
         if about_someone(&kind) {
-            let subject = crate::subjects::of_collection(conn, id)?;
+            if known.is_none() && kind != "studio" {
+                known = Some(crate::subjects::known_people(conn)?);
+            }
+            let subject = crate::subjects::of_collection_among(conn, id, known.as_ref())?;
             let kept = match &subject {
                 Some(s) => crate::subjects::stored(conn, s.kind, s.tmdb, None)?,
                 None => None,
@@ -515,35 +514,86 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
             } else {
                 poster = poster.or(image);
                 if poster.is_none() {
-                    poster = face_of(conn, &crate::subjects::named(rule.as_deref(), &name))?;
+                    let faces = match &mut faces {
+                        Some(faces) => faces,
+                        None => faces.insert(faces_by_name(conn)?),
+                    };
+                    let named = crate::subjects::named(rule.as_deref(), &name);
+                    poster = faces.get(&search_key(&[Some(&named)])).map(|id| format!("/api/v1/people/{id}/image"));
                 }
             }
             if let Some(kept) = &kept {
-                more = crate::subjects::missing_posters(kept, id, &owned, 3usize.saturating_sub(covers.len()));
+                more = crate::subjects::missing_posters(kept, id, &owned, 3usize.saturating_sub(titles));
             }
         }
         out.push(json!({
             "id": id, "name": name, "overview": overview, "auto": auto != 0, "kind": kind, "rule": rule_json(rule.as_deref()),
             "count": count, "poster": poster, "backdrop": backdrop, "logo": logo,
             // Those of them that have a picture: a film without artwork has none to put in the mosaic.
-            "covers": covers.iter().filter_map(|i| i.images.poster.clone().or(i.images.thumb.clone())).collect::<Vec<_>>(),
+            "covers": pictures,
             "more": more,
         }));
     }
     Ok(out)
 }
 
+/// Every collection's first four titles (by year, then title) that anyone may see and that are no copy of another
+/// film: how many, and the pictures of those that have one, as a card shows them. One query for all of them: one
+/// for each collection in turn made the home page take half a second with five hundred series on one core.
+fn covers_of_all(conn: &Connection) -> rusqlite::Result<HashMap<i64, (usize, Vec<String>)>> {
+    let sql = format!(
+        "WITH firsts AS (
+           SELECT collection_id, item_id, n FROM (
+             SELECT ci.collection_id, ci.item_id,
+                    ROW_NUMBER() OVER (PARTITION BY ci.collection_id ORDER BY i.year, i.sort_title, i.id) AS n
+             FROM collection_items ci JOIN items i ON i.id=ci.item_id LEFT JOIN items r ON r.id=i.root_id
+             WHERE {shown} AND {single})
+           WHERE n <= 4)
+         SELECT f.collection_id, i.id, i.kind, i.added_at, {poster}, {backdrop}, {thumb}, {root_poster}
+         FROM firsts f JOIN items i ON i.id=f.item_id ORDER BY f.collection_id, f.n",
+        shown = model::SHOWN,
+        single = model::not_a_copy("i"),
+        poster = model::best_image("i.id", "poster"),
+        backdrop = model::best_image("i.id", "backdrop"),
+        thumb = model::best_image("i.id", "thumb"),
+        root_poster = model::best_image("i.root_id", "poster"),
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query([])?;
+    let mut out: HashMap<i64, (usize, Vec<String>)> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let (collection, id, kind): (i64, i64, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let art = model::Art {
+            poster: model::image_url(r.get(4)?),
+            backdrop: model::image_url(r.get(5)?),
+            thumb: model::image_url(r.get(6)?),
+            logo: None,
+            root_poster: model::image_url(r.get(7)?),
+            // Not asked for: no card's cover is a backdrop.
+            root_backdrop: None,
+        };
+        let images = model::pictures_of(id, &kind, r.get(3)?, art);
+        let entry = out.entry(collection).or_default();
+        entry.0 += 1;
+        entry.1.extend(images.poster.or(images.thumb));
+    }
+    Ok(out)
+}
+
 /// The face the library's credits came with for a person of this name: their card's picture before TMDB tells who
 /// they are.
-fn face_of(conn: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM people WHERE kt_fold(name)=kt_fold(?1) AND image IS NOT NULL ORDER BY popularity DESC, id LIMIT 1",
-            [name],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-        .map(|id| format!("/api/v1/people/{id}/image")))
+/// The person with a picture whom each name stands for, by the name folded as searches fold it: the best known of
+/// several of one name. One pass over the people: looking each collection's person up in turn folded every name
+/// there is again for each of them.
+fn faces_by_name(conn: &Connection) -> rusqlite::Result<HashMap<String, i64>> {
+    let mut stmt = conn.prepare("SELECT id, name FROM people WHERE image IS NOT NULL ORDER BY popularity DESC, id")?;
+    let mut rows = stmt.query([])?;
+    let mut faces = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let (id, name): (i64, String) = (r.get(0)?, r.get(1)?);
+        faces.entry(search_key(&[Some(&name)])).or_insert(id);
+    }
+    Ok(faces)
 }
 
 pub async fn collections(State(app): State<AppState>) -> Result<Json<Value>> {

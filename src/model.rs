@@ -26,11 +26,14 @@ pub fn item_cols() -> String {
     item_cols_in(SeriesScope::Library)
 }
 
+/// The best picture of a kind a title has, as `id?v=version` (see [`image_url`]).
+pub fn best_image(owner: &str, kind: &str) -> String {
+    format!("(SELECT m.id || '?v=' || m.mtime FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE})")
+}
+
 /// Column list for item summaries, a series counting its films where `scope` says.
 pub fn item_cols_in(scope: SeriesScope) -> String {
-    let img = |owner: &str, kind: &str, alias: &str| {
-        format!("(SELECT m.id || '?v=' || m.mtime FROM images m WHERE m.item_id={owner} AND m.kind='{kind}' {BEST_IMAGE}) AS {alias}")
-    };
+    let img = |owner: &str, kind: &str, alias: &str| format!("{} AS {alias}", best_image(owner, kind));
     format!(
         "i.id, i.library_id, i.parent_id, i.root_id, i.kind, i.title, i.original_title, i.year, i.overview, i.tagline,
          i.rating, i.content_rating, i.edition, i.index_number, i.index_end, i.season_number, i.taken_at, i.width,
@@ -89,13 +92,21 @@ fn same_film(alias: &str) -> String {
     )
 }
 
+/// The same test, written so that SQLite finds the other copies through an index (by TMDB's id, or by name and year
+/// among films not fetched yet) instead of looking at every film of the library for each one: with an OR between the
+/// two ways a film can be a copy, it went through the whole library for every film it listed, and a home page of a
+/// library of 2,000 films took minutes on one core.
 fn copy_filter(alias: &str, scope: &str) -> String {
     let (mine, theirs) = (film_size(alias), film_size("o"));
+    let larger = format!("({theirs} > {mine} OR ({theirs} = {mine} AND o.id < {alias}.id))");
     format!(
-        "NOT ({alias}.kind='movie' AND EXISTS (
-           SELECT 1 FROM items o WHERE o.kind='movie' AND o.id<>{alias}.id {scope} AND {same}
-             AND ({theirs} > {mine} OR ({theirs} = {mine} AND o.id < {alias}.id))))",
-        same = same_film(alias)
+        "NOT ({a}.kind='movie' AND (
+           ({a}.tmdb_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM items o WHERE o.tmdb_id={a}.tmdb_id AND o.kind='movie' AND o.id<>{a}.id {scope} AND {larger}))
+           OR ({a}.tmdb_id IS NULL AND {a}.year IS NOT NULL AND EXISTS (
+              SELECT 1 FROM items o WHERE o.kind='movie' AND o.tmdb_id IS NULL AND o.sort_title={a}.sort_title
+                AND o.year={a}.year AND o.id<>{a}.id {scope} AND {larger}))))",
+        a = alias
     )
 }
 
@@ -135,13 +146,14 @@ pub enum SeriesScope {
 /// once.
 fn series_films_in(scope: SeriesScope) -> String {
     match scope {
+        // CROSS JOIN keeps SQLite starting from the series' own few films, not from every film of the library.
         SeriesScope::Library => format!(
-            "collection_items x JOIN items xi ON xi.id=x.item_id
+            "collection_items x CROSS JOIN items xi ON xi.id=x.item_id
              WHERE x.collection_id=sc.id AND xi.library_id=i.library_id AND xi.kind='movie' AND xi.hidden=0 AND {}",
             not_a_copy_in_library("xi")
         ),
         SeriesScope::All => format!(
-            "collection_items x JOIN items xi ON xi.id=x.item_id
+            "collection_items x CROSS JOIN items xi ON xi.id=x.item_id
              WHERE x.collection_id=sc.id AND xi.kind='movie' AND xi.hidden=0 AND {}",
             not_a_copy("xi")
         ),
@@ -171,7 +183,10 @@ pub fn newest_in_series() -> String {
 }
 
 pub fn newest_in_series_in(scope: SeriesScope) -> String {
-    format!("COALESCE((SELECT MAX(xi.added_at) FROM {}), i.added_at)", series_films_in(scope))
+    format!(
+        "CASE WHEN sc.id IS NULL THEN i.added_at ELSE COALESCE((SELECT MAX(xi.added_at) FROM {}), i.added_at) END",
+        series_films_in(scope)
+    )
 }
 
 /// A series of films, as the card of its first film carries it.
@@ -259,34 +274,54 @@ fn language_codes(tracks: Option<String>) -> Vec<String> {
 
 /// A picture's address: its number and, after `?v=`, when it was made. SQLite gives the number of a picture deleted
 /// last to the next one, so the version keeps a client's cache from showing the old picture under the new one.
-fn image_url(id_and_version: Option<String>) -> Option<String> {
+pub fn image_url(id_and_version: Option<String>) -> Option<String> {
     id_and_version.map(|v| format!("/api/v1/images/{v}"))
+}
+
+/// A title's own pictures and its show's, as addresses (see [`image_url`]).
+pub struct Art {
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub thumb: Option<String>,
+    pub logo: Option<String>,
+    pub root_poster: Option<String>,
+    pub root_backdrop: Option<String>,
+}
+
+/// The pictures a card or a page shows for a title of this kind, from its own art and its show's.
+pub fn pictures_of(id: i64, kind: &str, added: Option<i64>, art: Art) -> Images {
+    // What stands for a title at `/items/{id}/thumb`, when there is something to stand for it. A photo is its own
+    // picture, a home video and an episode a frame of themselves where they have no artwork, an album its cover. A
+    // film, a show or a season is shown by its artwork alone: nothing is cut out of a film, so one without artwork
+    // has no picture, and a client writes its name on an empty card.
+    let pictured = match kind {
+        "movie" => art.thumb.is_some() || art.backdrop.is_some(),
+        "show" | "season" => art.thumb.is_some() || art.backdrop.is_some() || art.poster.is_some(),
+        _ => true,
+    };
+    // Versioned by when the title was added: a title deleted last may hand its number on to the next.
+    let stands = pictured.then(|| format!("/api/v1/items/{id}/thumb?v={}", added.unwrap_or(0)));
+    Images {
+        poster: art.poster.or_else(|| if matches!(kind, "season" | "episode") { art.root_poster.clone() } else { None }),
+        backdrop: art.backdrop.or(art.root_backdrop).or_else(|| if kind == "video" { stands.clone() } else { None }),
+        thumb: stands,
+        logo: art.logo,
+    }
 }
 
 pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
     let id: i64 = r.get("id")?;
     let kind: String = r.get("kind")?;
     let own = |name: &str| -> rusqlite::Result<Option<String>> { Ok(image_url(r.get::<_, Option<String>>(name)?)) };
-    let (root_poster, root_backdrop) = (own("root_poster")?, own("root_backdrop")?);
-    let (poster, backdrop, thumb) = (own("poster")?, own("backdrop")?, own("thumb")?);
-    // What stands for a title at `/items/{id}/thumb`, when there is something to stand for it. A photo is its own
-    // picture, a home video and an episode a frame of themselves where they have no artwork, an album its cover. A
-    // film, a show or a season is shown by its artwork alone: nothing is cut out of a film, so one without artwork
-    // has no picture, and a client writes its name on an empty card.
-    let pictured = match kind.as_str() {
-        "movie" => thumb.is_some() || backdrop.is_some(),
-        "show" | "season" => thumb.is_some() || backdrop.is_some() || poster.is_some(),
-        _ => true,
-    };
-    // Versioned by when the title was added: a title deleted last may hand its number on to the next.
-    let added: Option<i64> = r.get("added_at").ok();
-    let stands = pictured.then(|| format!("/api/v1/items/{id}/thumb?v={}", added.unwrap_or(0)));
-    let images = Images {
-        poster: poster.or_else(|| if matches!(kind.as_str(), "season" | "episode") { root_poster.clone() } else { None }),
-        backdrop: backdrop.or(root_backdrop).or_else(|| if kind == "video" { stands.clone() } else { None }),
-        thumb: stands,
+    let art = Art {
+        poster: own("poster")?,
+        backdrop: own("backdrop")?,
+        thumb: own("thumb")?,
         logo: own("logo")?,
+        root_poster: own("root_poster")?,
+        root_backdrop: own("root_backdrop")?,
     };
+    let images = pictures_of(id, &kind, r.get("added_at").ok(), art);
     let state = match r.get::<_, Option<f64>>("position")? {
         Some(position) => Some(PlayState {
             position,

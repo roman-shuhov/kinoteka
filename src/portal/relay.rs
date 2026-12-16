@@ -18,7 +18,9 @@
 use super::{check_online, clean, link, stream_of, Link, VERSION};
 use crate::api::App;
 use crate::error::{AppError, Result};
-use crate::media::decide::{asked_height, decide, quality_options, quality_rates, source_told, Caps, Method, PlayRequest, TranscodeSpec};
+use crate::media::decide::{
+    asked_height, decide, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, TranscodeSpec,
+};
 use crate::media::tools::Tools;
 use crate::scan::probe::Probe;
 use crate::util::now;
@@ -662,6 +664,9 @@ pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
             o.insert("how".into(), json!(if hls { "relay-hls" } else { "relay-file" }));
         }
         Choice::Convert(mut spec, reasons) => {
+            if let Some(why) = refuses(&tools, &spec, &reasons) {
+                return Err(AppError::unavailable(why));
+            }
             if !(tools.libx264 || tools.vaapi_device.is_some()) {
                 return Err(AppError::unavailable(
                     "this film needs converting, but ffmpeg with H.264 encoding is not available on the server",

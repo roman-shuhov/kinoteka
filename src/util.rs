@@ -422,3 +422,44 @@ mod folder_tests {
         assert!(folder_problem(&file).unwrap().contains("is a file"), "{:?}", folder_problem(&file));
     }
 }
+
+/// The computer's memory in megabytes, or as much of it as this process is allowed (a container's limit), where
+/// Linux says; `None` elsewhere.
+pub fn memory_mb() -> Option<u64> {
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kb| kb / 1024)?;
+    // cgroup v2, then v1: "max" (or a huge number) where there is no limit.
+    let limit = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok())
+        .map(|bytes| bytes / (1024 * 1024));
+    Some(limit.map_or(total, |l| l.min(total)))
+}
+
+/// How many pictures may be decoded at once, each in its own ffmpeg or in memory here, on a computer with this much
+/// memory and these cores: a small board would run out of memory before it ran out of cores.
+pub fn decoders_at_once(memory_mb: Option<u64>, cores: usize) -> usize {
+    match memory_mb {
+        Some(mb) if mb < 1024 => 1,
+        Some(mb) if mb < 2048 => 2.min(cores.max(1)),
+        _ => cores.clamp(2, 6),
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_board_decodes_one_picture_at_a_time() {
+        assert_eq!(decoders_at_once(Some(416), 4), 1); // a Raspberry Pi Zero 2 W, what the system leaves of 512 MB
+        assert_eq!(decoders_at_once(Some(1800), 4), 2);
+        assert_eq!(decoders_at_once(Some(16000), 8), 6);
+        assert_eq!(decoders_at_once(None, 1), 2);
+        assert!(memory_mb().is_some_and(|mb| mb > 0));
+    }
+}

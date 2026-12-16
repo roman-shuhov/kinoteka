@@ -662,6 +662,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
                 tracing::warn!("ffprobe was not found: videos cannot be analysed");
             }
             *app.tools.write().unwrap() = tools;
+            app.apply_converts();
             app.tools_probed.store(true, std::sync::atomic::Ordering::Release);
         });
     }

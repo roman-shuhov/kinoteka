@@ -20,6 +20,7 @@ use crate::config::{APP_NAME, VERSION};
 use crate::db::Db;
 use crate::error::AppError;
 use crate::media::decide::{decide, Caps, Method as Way, PlayRequest, TranscodeSpec};
+use crate::media::tools::Converts;
 use crate::model::{self, FileRow};
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -354,10 +355,11 @@ fn language(db: &Db) -> String {
     }
 }
 
-/// Whether ffmpeg on this machine can make the stream every television plays.
+/// Whether ffmpeg on this machine can make the stream every television plays, and the server converts video at all:
+/// a small one offers televisions its films as they are.
 async fn can_convert(app: &App) -> bool {
     let tools = app.probed_tools().await;
-    tools.ffmpeg.is_some() && (tools.libx264 || tools.vaapi_device.is_some())
+    tools.ffmpeg.is_some() && (tools.libx264 || tools.vaapi_device.is_some()) && tools.converts != Converts::Nothing
 }
 
 /// What the server sends, for ConnectionManager's GetProtocolInfo.
@@ -630,7 +632,7 @@ fn tv_caps() -> Caps {
 async fn converted(app: &AppState, who: &Who, file: FileRow, tv: Option<(i64, String)>, req: Request) -> Response {
     let Some(probe) = file.probe.clone().filter(|p| p.video.is_some()) else { return not_found() };
     if !can_convert(app).await {
-        return (StatusCode::SERVICE_UNAVAILABLE, "ffmpeg with H.264 encoding is not available on the server").into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, "this server does not convert video").into_response();
     }
     let asked = req.headers().get("timeseekrange.dlna.org").and_then(|v| v.to_str().ok()).and_then(parse_npt);
     let start = asked.unwrap_or(0.0).min((probe.duration - 1.0).max(0.0));

@@ -4,9 +4,9 @@ use super::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::counted;
 use crate::images::Rendered;
-use crate::media::decide::{decide, quality_options, quality_rates, source_told, Method, PlayRequest, TranscodeSpec, ORIGINAL};
+use crate::media::decide::{decide, quality_options, quality_rates, refused, source_told, Method, PlayRequest, TranscodeSpec, ORIGINAL};
 use crate::media::subs;
-use crate::media::tools::Tools;
+use crate::media::tools::{Converts, Tools};
 use crate::model::{self, FileRow};
 use crate::scan::probe::Probe;
 use axum::body::Body;
@@ -168,9 +168,14 @@ async fn plan(app: &AppState, file: &FileRow, req: &PlayRequest, watched_from: O
         decision.method = Method::Direct;
     }
     if let (Method::Transcode(spec), Some(home)) = (&mut decision.method, watched_from) {
+        // A server that converts nothing has no smaller picture to send away from home than the film's own.
+        let home = home || tools.converts == Converts::Nothing;
         if !pass_on(app, &tools, spec, &probe, file.id, home) && spec.may_copy && !spec.no_bigger && !home {
             decision.reasons.push("away from home a film this large is converted, so that no more is sent than before".into());
         }
+    }
+    if let Some(why) = refused(&tools, &decision) {
+        return Err(AppError::unavailable(why));
     }
 
     let qualities = match (&probe.video, &app.cfg.demo) {
