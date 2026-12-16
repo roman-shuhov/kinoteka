@@ -534,34 +534,35 @@ function removeButton(r, ctx) {
 
 /**
  * A finished recording moved into a library of films or of shows, at one press: it is named as the guide named it
- * (a film by its name and year, an episode under its show), and its details are fetched once it is there.
+ * (a film by its name and year, an episode under its show), and its details are fetched once it is there. Round
+ * buttons on the picture's top right, shown on hover like the delete button on its left: an arrow going into a film
+ * strip or into a screen, the library named in the tooltip.
  */
 function moveButtons(r, places, ctx) {
-  if (!live.can_manage || !places || r.missing) return [];
-  // Small, side by side: the arrow into a film strip or a screen says what a press does, the library's name where to.
-  const go = (kind, lib) => h('button', { class: 'btn move', type: 'button', 'aria-label': t('Move to {0}', lib.name),
-    title: kind === 'movies' ? t('Moves it into this library of films, named as the guide named it, and fetches its details')
-      : t('Moves it into this library of shows, under its show, and fetches its details'),
+  if (!live.can_manage || !places || r.missing) return null;
+  const go = (kind, lib) => h('button', { type: 'button', 'data-nav': 'skip', 'aria-label': t('Move to {0}', lib.name),
+    title: `${t('Move to {0}', lib.name)}\n${kind === 'movies' ? t('Moves it into this library of films, named as the guide named it, and fetches its details')
+      : t('Moves it into this library of shows, under its show, and fetches its details')}`,
     onclick: (e) => run(e.currentTarget, async () => {
       await api.post(`/live/recordings/${r.id}/move`, { to: kind, library: lib.id });
       toast(t('“{0}” is being moved to {1}', r.title, lib.name));
       ctx.refresh();
-    }) }, icon(kind === 'movies' ? 'tofilms' : 'toshows'), lib.name);
-  return [...(places.movies || []).map((l) => go('movies', l)), ...(places.shows || []).map((l) => go('shows', l))];
+    }) }, icon(kind === 'movies' ? 'tofilms' : 'toshows'));
+  const all = [...(places.movies || []).map((l) => go('movies', l)), ...(places.shows || []).map((l) => go('shows', l))];
+  return all.length ? h('div', { class: 'rec-move' }, all) : null;
 }
 
 /** A finished recording: a press plays it; it can be moved into films or shows, or deleted. */
 function madeCard(r, it, places, play, ctx) {
   const sub = `${r.channel_name} · ${fmt.dayName(r.start)}, ${fmt.time(r.start)}`;
-  const acts = moveButtons(r, places, ctx);
+  const moves = moveButtons(r, places, ctx);
   if (!it) {
     // Its file is written, and the library has not looked at it yet; or its file is no longer where it was.
     return h('div', { class: 'rec due' }, h('div', { class: 'art' }, h('span', { class: 'rec-what' }, icon(r.missing ? 'unseen' : 'clock'), r.missing ? t('Its file is gone') : t('Nearly there'))),
-      h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, sub), h('div', { class: 'rec-acts' }, ...acts, removeButton(r, ctx)));
+      h('div', { class: 'title' }, r.title), h('div', { class: 'sub' }, sub), h('div', { class: 'rec-acts' }, moves, removeButton(r, ctx)));
   }
   return h('div', { class: 'rec' }, wideCard(it, { play: true, title: r.title, sub, onclick: () => play(it) }),
-    r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null, removeButton(r, ctx),
-    acts.length ? h('div', { class: 'rec-acts' }, acts) : null);
+    r.note ? h('div', { class: 'sub warn', title: noted(r.note) }, noted(r.note)) : null, removeButton(r, ctx), moves);
 }
 
 /** A recording on its way into a library of films or of shows. */

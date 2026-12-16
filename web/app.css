@@ -964,19 +964,22 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .rec > .sub { color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rec > .sub.warn { color: var(--brass); }
 .rec-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
-/* A finished recording's moves into a library: small pills, an arrow into a film strip or a screen, and the library's name. */
-.btn.move { min-height: 1.8rem; padding: .1rem .7rem .1rem .5rem; gap: .35rem; border-radius: 999px; background: none; color: var(--ink-2);
-  font-size: .8125rem; font-weight: 500; }
-.btn.move svg { width: 1.15rem; height: 1.15rem; stroke-width: 1.8; }
-.btn.move:hover, .btn.move:focus-visible { color: var(--ink); background: var(--raise); border-color: var(--brass); }
-.btn.move:hover svg, .btn.move:focus-visible svg { color: var(--brass); }
+/* A finished recording's moves into a library: round buttons on the picture's top right, shown on hover like the delete
+   button on its left, each an arrow going into a film strip or a screen (the library is named in the tooltip). */
+.rec-move { position: absolute; top: .4rem; right: .4rem; display: flex; gap: .35rem; opacity: 0; transition: opacity .15s; }
+.rec-move > button { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: rgb(8 20 16 / .85);
+  border: 1px solid var(--line); color: var(--ink-2); }
+.rec-move svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rec:hover .rec-move, .rec-move:focus-within { opacity: 1; }
+.rec-move > button:hover, .rec-move > button:focus-visible { color: var(--brass); border-color: var(--brass); }
+.rec-acts .rec-move { position: static; opacity: 1; }
 .rec-del { position: absolute; top: .4rem; left: .4rem; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 50%; background: rgb(8 20 16 / .85);
   border: 1px solid var(--line); color: var(--ink-2); opacity: 0; transition: opacity .15s; }
 .rec-del svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .rec:hover .rec-del, .rec-del:focus-visible { opacity: 1; }
 .rec-del:hover { color: var(--alarm); border-color: var(--alarm); }
 .rec-acts .rec-del { position: static; opacity: 1; }
-@media (hover: none) { .rec-del { opacity: 1; } }
+@media (hover: none) { .rec-del, .rec-move { opacity: 1; } }
 .rec-room { margin-top: 1.8rem; color: var(--ink-3); font-size: .875rem; }
 
 /* Watching a channel: the film player's frame, with what is on in place of a position to seek to. */
