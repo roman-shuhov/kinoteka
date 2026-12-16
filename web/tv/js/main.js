@@ -26,6 +26,8 @@
       KT.me = me;
       if (me.device) return me;
       if (!me.role) throw { signIn: true };
+      // The public demo pairs nobody: everyone there watches as they are.
+      if (me.demo) return me;
       // Not paired yet (or unpaired by the owner): at home that takes one call, and nothing to type.
       KT.token = null;
       return KT.api('POST', 'devices', { name: KT.platform.deviceName(), platform: KT.platform.platformId() }).then(function (paired) {
