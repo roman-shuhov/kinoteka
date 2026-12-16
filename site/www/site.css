@@ -151,7 +151,8 @@ i { font-style: italic; }
 }
 
 /* ── setting up ── */
-.setup { padding-bottom: clamp(5rem, 10vw, 8rem); }
+/* Right under the opening: a line of its own above it, and the demo's shelf after it. */
+.setup { border-top: 1px solid var(--line); padding-block: clamp(2.5rem, 5vw, 3.5rem) clamp(4rem, 8vw, 6rem); }
 .setup .lede { margin-top: 1rem; }
 .steps { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr); gap: clamp(1.5rem, 3vw, 2.5rem); margin-top: 2.6rem; counter-reset: step; }
 .steps li { counter-increment: step; border-top: 2px solid var(--brass); padding-top: 1.2rem; min-width: 0; }

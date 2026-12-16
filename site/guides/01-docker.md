@@ -11,6 +11,14 @@ Kinoteka runs on a Linux computer at home: a mini PC, a NAS that runs containers
 
 ## Install
 
+In one line, from the published image, with your films' folder in place of `/srv/films` (add more `-v` folders the same way, each under `/media`):
+
+```sh
+docker run -d --name kinoteka --network host --restart unless-stopped -v kinoteka:/data -v /srv/films:/media/films:ro ghcr.io/roman-shuhov/kinoteka
+```
+
+Or with the install script, which asks for your folders and writes them into a Compose file you can edit later:
+
 ```sh
 git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh container
 ```

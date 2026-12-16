@@ -740,7 +740,8 @@ function playbackSection(ctx, settings, info) {
 function convertingNote(tools) {
   const machine = tools.vaapi_device ? t('The hardware encoder converts any film in time.')
     : tools.speed ? t`This CPU converts ${Math.round(tools.speed)} frames of 720p a second, where a film needs about 30.`
-      : t('No H.264 encoder that works was found.');
+      : tools.libx264 ? t('This CPU is too slow to convert video as fast as a film plays.')
+        : t('No H.264 encoder that works was found.');
   const now = tools.converts === 'none' ? t('Nothing is converted: films play as they are, or with their picture repackaged, and a film a device cannot play that way does not play on it.')
     : tools.converts === 'any' ? t('Films a device cannot play are converted.')
       : t`Films a device cannot play are converted, at ${tools.converts} at most.`;

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1
+
+The first release with programs to download: 0.4.0's tag was set before its version was, and nothing was built from it. All of 0.4.0 below comes with it.
+
+### Added
+
+- **Install in one line, from the release.** `curl -fsSL https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.sh | sh` takes the program for the machine's processor from the latest release (x86-64, 64-bit or 32-bit ARM), checks it against the release's `SHA256SUMS`, installs ffmpeg with apt-get where it is missing, and sets the server up as a systemd service (`kinoteka install`). Every release carries the script as `install.sh` (`KINOTEKA_VERSION` takes another release). In a checkout, `scripts/install.sh systemd` fetches the same program when there is none.
+- **32-bit ARM.** `kinoteka-linux-arm.tar.gz` (ARMv6 with hard floats) runs on every Raspberry Pi under a 32-bit system, down to the first Zero. CI starts the ARM builds on emulated Pi processors.
+
+### Changed
+
+- **A small computer converts no video.** Without a hardware encoder that works, the server times its processor once (60 frames of 720p as a conversion encodes them, by the CPU time they take, stopped as soon as it is clear the processor cannot keep up; kept for that processor and ffmpeg) and converts at most the height it makes in time. A smaller one converts nothing: films play as they are or with their picture repackaged, the quality menus offer only the film's own picture, and a film a device cannot play that way is refused with the reason, rather than started on a conversion that cannot keep up. *Settings → Playback → Converting video* says *Automatic*, *Always* or *Never* (`transcode.video`).
+- **Faster on a small processor with a large library.** With 2,000 films and 1,200 episodes on one core, the home page took more than 200 s; it takes 64 ms, the collections 35 ms, every other page under 45 ms (`scripts/small-cpu.py` measures it). At rest the server wakes less than once a second instead of ten times. A computer with less than 1 GB of memory decodes one picture at a time, and one that converts nothing looks at fewer moments of a video for its still.
+
 ## 0.4.0
 
 ### Added

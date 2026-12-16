@@ -6,10 +6,10 @@ Kinoteka is a single program with the web client built in. It can install itself
 ## In one line
 
 ```sh
-git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh systemd
+curl -fsSL https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.sh | sh
 ```
 
-The script fetches the program for this computer's processor from the latest release on GitHub, checks it against the release's checksums, and installs it as below; sudo asks for your password for that part. Where there is no release for the processor, it offers to build the program from the source instead (that needs Rust's `cargo`).
+The script comes with every release. It fetches the program for this computer's processor from the latest release, checks it against the release's checksums, installs ffmpeg with apt-get if it is missing, and installs the program as below; sudo asks for your password for those parts. No git and nothing to build.
 
 ## Or by hand
 

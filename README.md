@@ -52,16 +52,17 @@ The web client loads nothing from other origins (fonts and the player library ar
 
 Kinoteka runs in one of two ways: **in a container**, or **as a systemd service** from the single binary. Either way the server makes its own data folder, and a setup wizard takes over at the first start. Nothing has to be created or edited by hand first.
 
-In one line, on any Linux computer with git:
+In one line, on any Linux computer, a Raspberry Pi too:
 
 ```sh
-# As a service: the program for this processor (x86-64, 64-bit or 32-bit ARM) comes from the latest release on GitHub.
-git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh systemd
-# In Docker, on x86-64: asks for your media folders.
-git clone https://github.com/roman-shuhov/kinoteka && kinoteka/scripts/install.sh container
+# As a service: the program for this processor (x86-64, 64-bit or 32-bit ARM) from the latest release, checked
+# against its SHA256SUMS; ffmpeg with apt-get where it is missing.
+curl -fsSL https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.sh | sh
+# In Docker, on x86-64, from the published image, with your films' folder in place of /srv/films.
+docker run -d --name kinoteka --network host --restart unless-stopped -v kinoteka:/data -v /srv/films:/media/films:ro ghcr.io/roman-shuhov/kinoteka
 ```
 
-In a checkout, `scripts/install.sh` alone asks which of the two.
+In a checkout, `scripts/install.sh` asks which of the two, and the container way asks for your media folders.
 
 ### What it needs
 

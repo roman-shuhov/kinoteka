@@ -102,6 +102,11 @@ jobs:
             tar -czf dist/kinoteka-linux-arm.tar.gz -C target/arm-unknown-linux-musleabihf/release kinoteka
           fi
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: Add the installer
+        # releases/latest/download/install.sh: installs from the release it came with, as the notes say.
+        run: |
+          cp scripts/release-install.sh dist/install.sh
+          (cd dist && sha256sum install.sh >> SHA256SUMS)
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,7 +115,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           notes="What is new in $VERSION is in the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
 
-          - In one line, as a systemd service that takes the program for its machine from this release: \`git clone https://github.com/$GITHUB_REPOSITORY && kinoteka/scripts/install.sh systemd\`
+          - In one line, as a systemd service, from this release: \`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | KINOTEKA_VERSION=$GITHUB_REF_NAME sh\` (the program for the machine's processor, checked against SHA256SUMS; ffmpeg with apt-get where it is missing).
           - As a container: \`docker pull $image:$VERSION\`, or \`scripts/install.sh container\`.
           - As one program for Linux: unpack the archive for the machine and run \`sudo ./kinoteka install\`. \`x86_64\` for PCs, \`aarch64\` for 64-bit ARM (a Raspberry Pi 3, 4 or 5 or Zero 2 W under a 64-bit system), \`arm\` for 32-bit ARM (any Raspberry Pi under a 32-bit system)."
           if [ "$SIGNED" = no ]; then

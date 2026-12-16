@@ -431,6 +431,7 @@ export default {
   'The hardware encoder converts any film in time.': 'Аппаратный кодировщик успевает перекодировать любой фильм.',
   'This CPU converts {0} frames of 720p a second, where a film needs about 30.': 'Этот процессор перекодирует {0} кадров 720p в секунду, а фильму нужно около 30.',
   'No H.264 encoder that works was found.': 'Работающий кодировщик H.264 не найден.',
+  'This CPU is too slow to convert video as fast as a film plays.': 'Этот процессор слишком медленный, чтобы перекодировать видео быстрее, чем идёт фильм.',
   'Nothing is converted: films play as they are, or with their picture repackaged, and a film a device cannot play that way does not play on it.': 'Ничего не перекодируется: фильмы идут как есть или с переупакованной картинкой, а фильм, который устройство так не воспроизводит, на нём не идёт.',
   'Films a device cannot play are converted.': 'Фильмы, которые устройство не воспроизводит, перекодируются.',
   'Films a device cannot play are converted, at {0} at most.': 'Фильмы, которые устройство не воспроизводит, перекодируются, не выше {0}.',

@@ -250,34 +250,51 @@ pub fn converts_at(speed: Option<f64>) -> Converts {
     [1440, 1080, 720].into_iter().find(|h| fits(*h as f64)).map_or(Converts::Nothing, Converts::Upto)
 }
 
-/// Frames of 1280×720 a second this CPU converts with all its cores: timed once for this machine and this ffmpeg,
-/// and kept in `kept`. What counts is the time the encoder spent on the CPU, not how long it took, so that a scan
-/// running beside it at start-up does not make the machine look slower than it is.
+/// Frames of 1280×720 a second this CPU converts with all its cores, or `None` for one too slow to convert in time:
+/// timed once for this machine and this ffmpeg, and kept in `kept`. What counts is the time the encoder spent on the
+/// CPU, not how long it took, so that a scan running beside it at start-up does not make the machine look slower
+/// than it is; and the test stops as soon as that time shows the CPU cannot keep up, which on a Raspberry Pi Zero is
+/// after a second or two of the minute the whole test would take.
 fn software_speed(ffmpeg: &Path, version: &str, kept: &Path) -> Option<f64> {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let key = format!("{SPEED_TEST} | ffmpeg {version} | {} | {cores} cores", cpu_name());
-    if let Some(fps) = std::fs::read(kept)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .filter(|v| v["key"] == key.as_str())
-        .and_then(|v| v["fps"].as_f64())
+    if let Some(known) =
+        std::fs::read(kept).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|v| v["key"] == key.as_str())
     {
-        return Some(fps);
+        // A number, or null for a CPU too slow.
+        return known["fps"].as_f64();
     }
-    let fps = time_encoder(ffmpeg).map(|cpu| SPEED_FRAMES / cpu.max(0.001) * encoder_cores(cores));
+    // More CPU than this for the frames, and they could not be converted as fast as a film plays.
+    let budget = SPEED_FRAMES * encoder_cores(cores) / REAL_TIME;
+    let fps = match time_encoder(ffmpeg, budget) {
+        Timed::Took(cpu) => Some(SPEED_FRAMES / cpu.max(0.001) * encoder_cores(cores)),
+        Timed::TooSlow => None,
+        // Not kept: timed again at the next start.
+        Timed::Failed => {
+            tracing::warn!("timing this CPU's H.264 encoder failed, so no video is converted until the next start");
+            return None;
+        }
+    };
     tracing::info!(
-        "this CPU converts {} frames of 720p a second ({cores} cores{})",
-        fps.map_or("no".to_string(), |f| format!("{f:.0}")),
+        "this CPU converts {} frames of 720p a second ({cores} cores){}",
+        fps.map_or(format!("fewer than {REAL_TIME:.0}"), |f| format!("{f:.0}")),
         match converts_at(fps) {
             Converts::Nothing => ": too few to convert video in time, so films play as they are".to_string(),
             Converts::Upto(h) => format!(": enough to convert up to {h}p"),
             Converts::Any => ": enough to convert anything".to_string(),
         }
     );
-    if let Some(fps) = fps {
-        let _ = std::fs::write(kept, serde_json::json!({ "key": key, "fps": (fps * 10.0).round() / 10.0 }).to_string());
-    }
+    let kept_fps = fps.map(|f| (f * 10.0).round() / 10.0);
+    let _ = std::fs::write(kept, serde_json::json!({ "key": key, "fps": kept_fps }).to_string());
     fps
+}
+
+/// How timing the encoder went: the seconds of CPU it took, stopped once it had spent more than a CPU that keeps up
+/// would, or failed (ffmpeg broke off, or the machine was too busy to finish in two minutes).
+enum Timed {
+    Took(f64),
+    TooSlow,
+    Failed,
 }
 
 /// What all the cores give together, where one gives one: x264 spreads a picture's work over the cores with some
@@ -304,31 +321,33 @@ fn cpu_name() -> String {
     names.join(", ")
 }
 
-/// Seconds of CPU the encoder spends on the test, or `None` when it fails or takes longer than a small machine
-/// would be given for it.
-fn time_encoder(ffmpeg: &Path) -> Option<f64> {
+/// Seconds of CPU the encoder spends on the test, stopped once it has spent more than `budget`.
+fn time_encoder(ffmpeg: &Path, budget: f64) -> Timed {
     let frames = (SPEED_FRAMES as u32).to_string();
-    let child = Command::new(ffmpeg)
+    let spawned = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"])
         .args(["-frames:v", &frames, "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
         .args(["-profile:v", "high", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .spawn();
+    let Ok(child) = spawned else { return Timed::Failed };
     let pid = child.id() as libc::pid_t;
     let done = Arc::new(AtomicBool::new(false));
-    let flag = done.clone();
+    let slow = Arc::new(AtomicBool::new(false));
+    let (flag, too_slow) = (done.clone(), slow.clone());
     std::thread::spawn(move || {
         let started = Instant::now();
         while !flag.load(Ordering::SeqCst) {
-            if started.elapsed() > Duration::from_secs(40) {
+            let over = cpu_of(pid).is_some_and(|cpu| cpu > budget);
+            if over || started.elapsed() > Duration::from_secs(120) {
+                too_slow.store(over, Ordering::SeqCst);
                 // SAFETY: signalling our own child process, which has not been waited for yet.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(50));
         }
     });
     let mut status = 0;
@@ -339,11 +358,25 @@ fn time_encoder(ffmpeg: &Path) -> Option<f64> {
     done.store(true, Ordering::SeqCst);
     // Reaped above: dropping the handle closes it and waits for nothing.
     drop(child);
+    if slow.load(Ordering::SeqCst) {
+        return Timed::TooSlow;
+    }
     if waited != pid || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
-        return None;
+        return Timed::Failed;
     }
     let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-    Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+    Timed::Took(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+}
+
+/// Seconds of CPU a process has used so far, all its threads together, as Linux counts them.
+fn cpu_of(pid: libc::pid_t) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the program's name, in parentheses that may hold anything: utime and stime, the 12th and 13th fields.
+    let fields: Vec<&str> = stat.get(stat.rfind(')')? + 1..)?.split_whitespace().collect();
+    let ticks = fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?;
+    // SAFETY: no arguments, no failure mode beyond -1, which is caught below.
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    (per_second > 0.0).then(|| ticks / per_second)
 }
 
 #[cfg(test)]
@@ -365,5 +398,26 @@ mod speed_tests {
         assert_eq!(Converts::Upto(720).with_setting("auto", true), Converts::Upto(720));
         assert_eq!(serde_json::to_value(Converts::Upto(720)).unwrap(), "720p");
         assert_eq!(encoder_cores(4), 3.0);
+    }
+
+    #[test]
+    fn the_encoder_test_stops_once_it_has_spent_more_than_a_cpu_that_keeps_up_would() {
+        let ffmpeg = Path::new("ffmpeg");
+        let has_x264 = Command::new(ffmpeg)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264"));
+        if !has_x264 {
+            return;
+        }
+        assert!(matches!(time_encoder(ffmpeg, 0.02), Timed::TooSlow));
+        assert!(matches!(time_encoder(ffmpeg, 1000.0), Timed::Took(cpu) if cpu > 0.0));
+    }
+
+    #[test]
+    fn a_process_s_cpu_time_is_read_from_proc() {
+        let mine = cpu_of(std::process::id() as libc::pid_t).expect("this process's own stat");
+        assert!(mine >= 0.0);
+        assert_eq!(cpu_of(-1), None);
     }
 }
