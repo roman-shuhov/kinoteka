@@ -6,7 +6,7 @@ The website: a landing page, the set-up guides, and a live demo of the web clien
 ```
 site/
   www/          the landing page (index.html, site.css, site.js); build.py fills in its shelf, apps, guides and pictures
-  apps.json     the apps beside the demo: an app given its store address shows it and its QR code, others "Coming soon"
+  apps.json     the apps beside the demo: an app given its store address links there and shows its QR code at a press, others "Coming soon"
   guides/       the guides, one Markdown file each: a title and a summary, then the text
   demo/
     catalog.py        the demo library: public-domain films (and Big Buck Bunny, CC BY 3.0), with descriptions written for it

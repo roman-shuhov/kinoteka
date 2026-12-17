@@ -237,6 +237,10 @@ APP_ICONS = {
     "terminal": '<rect x="2.5" y="4" width="19" height="12.5" rx="1.6"/><path d="M6.5 8l2.6 2.2-2.6 2.2M11.5 12.6h4"/><path d="M8.5 20.5h7M12 16.5v4"/>',
 }
 
+# The button that shows an app's QR code: the three corners of a code and a few of its dots.
+QR_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/>'
+           '<path class="dots" d="M14 14h2.4v2.4H14zM17.6 14H20v2.4h-2.4zM14 17.6h2.4V20H14zM17.6 17.6H20V20h-2.4z"/></svg>')
+
 def qr_svg(url):
     """A QR code of an address, dark on light (which every phone's camera reads), as SVG to put in the page."""
     import io, segno
@@ -248,8 +252,9 @@ def qr_svg(url):
     return svg.replace(f'width="{side}" height="{side}"', f'viewBox="0 0 {side} {side}" shape-rendering="crispEdges" aria-hidden="true"', 1)
 
 def apps():
-    """The apps beside the demo (site/apps.json): an app in a store links there, with its QR code for a phone to scan;
-    one that is not out yet says that it is coming."""
+    """The apps beside the demo (site/apps.json): an app in a store links there, and a button in its tile's corner shows
+    the store's QR code for a phone to scan, one at a time and large (a popover: the browser shows one and puts it away at
+    a click elsewhere or Escape, with no script). One that is not out yet says that it is coming."""
     import html, json
     out = []
     for app in json.loads((SITE / "apps.json").read_text(encoding="utf-8")):
@@ -257,9 +262,15 @@ def apps():
         name = html.escape(app["name"])
         if app.get("store"):
             store = html.escape(app["store"], quote=True)
+            where = html.escape(app["where"])
+            # "the App Store", but "Google Play".
+            the = "the " if app["where"].lower().endswith(("store", "appstore")) else ""
+            card = f"qr-{len(out)}"
             out.append(f'          <li class="app"><a href="{store}">{icon}<span class="app-name">{name}</span>'
-                       f'<span class="app-state">{html.escape(app["where"])}</span></a>'
-                       f'<span class="qr" title="Scan with a phone">{qr_svg(app["store"])}</span></li>')
+                       f'<span class="app-state">{where}</span></a>'
+                       f'<button type="button" class="qr-open" popovertarget="{card}" aria-label="QR code for {name}, to scan with a phone">{QR_ICON}</button>'
+                       f'<div class="qr-card" id="{card}" popover><span class="qr">{qr_svg(app["store"])}</span>'
+                       f'<p class="qr-for">Kinoteka for {name}</p><p class="qr-how">Scan with a phone\'s camera to open {the}{where}.</p></div></li>')
         else:
             out.append(f'          <li class="app soon">{icon}<span class="app-name">{name}</span><span class="app-state">Coming soon</span></li>')
     return "\n".join(out)

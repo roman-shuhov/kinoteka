@@ -1,5 +1,5 @@
 [
-  {"name": "iPhone and iPad", "icon": "phone-tablet", "store": null, "where": "App Store"},
+  {"name": "iPhone and iPad", "icon": "phone-tablet", "store": "https://apps.apple.com/app/kinoteka/id6846684048", "where": "App Store"},
   {"name": "Android", "icon": "phone", "store": null, "where": "Google Play"},
   {"name": "Android TV", "icon": "tv-remote", "store": null, "where": "Google Play"},
   {"name": "Roku", "icon": "box", "store": null, "where": "Roku Channel Store"},

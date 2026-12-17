@@ -73,7 +73,7 @@ i { font-style: italic; }
 .lede { color: var(--ink-2); font-size: clamp(1.15rem, 1.05rem + .45vw, 1.35rem); line-height: 1.55; max-width: 36rem; }
 .hero .lede { margin-top: 1.6rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2.2rem; }
-/* The apps, beside the demo: each with its screen drawn, and either its store and QR code or "Coming soon". */
+/* The apps, beside the demo: each with its screen drawn, and either its store or "Coming soon". */
 .get { margin-top: 2.4rem; max-width: 50rem; }
 .get h2 { font-size: .85rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
 /* Tiles of one width, as many in a row as fit. The list itself has no greatest width (its box has): with one, the
@@ -87,7 +87,6 @@ i { font-style: italic; }
 .app-state { font-size: .82rem; color: var(--glass); }
 .app.soon .app-state { color: var(--ink-3); }
 .app.soon .app-icon { stroke: var(--ink-3); }
-.app .qr { display: none; }
 /* Where the page is one column the tiles lie flat, the drawing beside the words: nine of them then take no more
    room than six stood up, and what comes next stays near the top. */
 @media (max-width: 900px) {
@@ -100,10 +99,28 @@ i { font-style: italic; }
   .app-state { font-size: .76rem; }
 }
 @media (max-width: 370px) { .get ul { grid-template-columns: 1fr 1fr; } }
-/* Where a phone is what scans it: a QR code under each app that is out. */
-@media (min-width: 900px) and (hover: hover) {
-  .app .qr { display: block; width: 5.2rem; margin-top: .6rem; border-radius: 6px; overflow: hidden; }
-  .app .qr svg { display: block; width: 100%; height: auto; }
+/* An app that is out: its tile is the link. Where a phone is what would scan the screen, a button in the tile's corner
+   shows the store's QR code, alone and large over the page: codes side by side are hard for a camera to tell apart, and
+   a tile that carried its code stood twice as tall as its neighbours. A popover, so the browser shows one at a time and
+   puts it away at a click elsewhere or Escape. Neither has a display of its own outside these rules: a browser without
+   popovers would lay every code out in the page. */
+.app { position: relative; }
+.qr-open, .qr-card { display: none; }
+@supports selector(:popover-open) {
+  @media (min-width: 900px) and (hover: hover) {
+    .qr-open { display: grid; place-items: center; position: absolute; top: .6rem; right: .6rem; width: 2rem; height: 2rem; padding: 0;
+      border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer; }
+    .qr-open:hover { border-color: var(--brass); color: var(--ink); }
+    .qr-open svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+    .qr-open .dots { fill: currentColor; stroke: none; }
+  }
+  .qr-card:popover-open { display: grid; justify-items: center; gap: .2rem; width: min(21rem, calc(100vw - 2rem)); padding: 1.5rem 1.5rem 1.3rem;
+    border: 0; border-radius: 18px; background: var(--ink); color: var(--deep); text-align: center; box-shadow: 0 30px 80px rgb(0 0 0 / .6); }
+  .qr-card::backdrop { background: rgb(5 11 9 / .72); }
+  .qr-card .qr { display: block; width: 100%; margin-bottom: .7rem; }
+  .qr-card .qr svg { display: block; width: 100%; height: auto; }
+  .qr-for { font-weight: 500; font-size: 1.15rem; line-height: 1.3; }
+  .qr-how { font-size: .95rem; line-height: 1.4; color: #3d4a43; text-wrap: balance; }
 }
 
 /* ── the shelf of posters: the demo's films, as the app shows them ── */
