@@ -7,5 +7,6 @@
   {"name": "LG TV", "icon": "tv", "store": null, "where": "LG Content Store"},
   {"name": "Samsung TV", "icon": "tv", "store": null, "where": "Samsung Smart TV apps"},
   {"name": "Mac", "icon": "laptop", "store": null, "where": "Download"},
-  {"name": "Windows", "icon": "desktop", "store": null, "where": "Download"}
+  {"name": "Windows", "icon": "desktop", "store": null, "where": "Download"},
+  {"name": "Linux", "icon": "terminal", "store": null, "where": "Download"}
 ]
