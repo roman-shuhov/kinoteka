@@ -16,6 +16,7 @@
 ### Fixed
 
 - **No more "Getting trailers, extras and music: 0 of 0 titles".** After its films, a fetch goes on to the series, studios and people they belong to, and to videos of them, which can take long and counts no titles; the line over the films said "0 of 0" all that while. It now shows only while titles are left to count, and Settings says what the run is doing instead (`phase` is `collections` or `collection_media` then).
+- **Leaving from an LG television asked twice.** Back on the television pages' first page asked *Leave Kinoteka?*, and then the set asked *Do you want to exit the app?* as well (seen on webOS 23 in LG's webOS Cloud Test Lab). On an LG set the pages now leave at once and the set's own question is the only one; Samsung sets and browsers still ask in the page.
 
 ## 0.4.1
 
