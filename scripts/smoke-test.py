@@ -1328,8 +1328,9 @@ def main():
 
         print("The pages for a television's browser")
         st, hd, tv_page = dl("GET", "/tv")
+        # The page names each script by what is in it (`?v=` and the start of its hash), so a proxy's cache cannot pair a new page with old scripts.
         check("/tv leads to the television pages, with the web client's rules on what a page may load",
-              st == 200 and b'src="js/main.js"' in tv_page and "script-src 'self'" in (hd.get("Content-Security-Policy") or ""), f"{st} {tv_page[:120]}")
+              st == 200 and re.search(rb'src="js/main\.js\?v=[0-9a-f]{12}"', tv_page) and "script-src 'self'" in (hd.get("Content-Security-Policy") or ""), f"{st} {tv_page[:120]}")
         named = [u.decode() for u in re.findall(rb'(?:src|href)="([^"]+)"', tv_page)]
         parts = [urllib.parse.urljoin("/tv/", u) for u in named]
         named_css = [u.decode() for u in re.findall(rb'url\("([^"]+)"\)', dl("GET", "/tv/tv.css")[2])]
