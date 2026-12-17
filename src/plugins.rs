@@ -204,7 +204,7 @@ impl PluginHost {
             out.push(Plugin {
                 name: h.name.unwrap_or_else(|| id.clone()),
                 description: h.description,
-                path: entry.to_string_lossy().into_owned(),
+                path: crate::util::path_str(&entry),
                 events: h.events,
                 action: h.action,
                 kinds: h.kinds,

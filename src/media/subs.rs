@@ -144,7 +144,7 @@ pub async fn sidecar_vtt(cfg: &Config, path: &Path) -> Result<Vec<u8>> {
             tokio::fs::create_dir_all(parent).await?;
         }
         tokio::fs::write(&utf8, text.as_bytes()).await?;
-        let result = ffmpeg_to_vtt(cfg, &["-i", &utf8.to_string_lossy()], Duration::from_secs(60)).await;
+        let result = ffmpeg_to_vtt(cfg, &["-i", &crate::util::path_str(&utf8)], Duration::from_secs(60)).await;
         let _ = tokio::fs::remove_file(&utf8).await;
         result?
     };

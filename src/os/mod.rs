@@ -8,6 +8,16 @@
 //! | `ask_to_stop` | SIGTERM: the program ends in its own time | the same as `kill`: a program without a window has no gentler way |
 //! | `pause`, `resume` | SIGSTOP, SIGCONT | NtSuspendProcess, NtResumeProcess |
 //! | `end_with_us` | nothing: each program asks the kernel itself (PR_SET_PDEATHSIG) | one job object for the server and all it starts |
+//! | `random` | `/dev/urandom` | BCryptGenRandom, the system's own generator |
+//! | `real_path` | `realpath` | the same, without the `\\?\` Windows puts in front (`C:\Films`, `\\nas\video`) |
+//! | `drives` | none: everything hangs under `/` | the letters there are (`C:`, `D:`) |
+//! | `routes` | not asked: `access` reads `/proc/net` itself | GetAdaptersAddresses: the gateways and the networks an adapter is on |
+//!
+//! **A path as text** (`path_text`, which `util::path_str` is) has "/" between its parts on both systems:
+//! `C:/Films/Alien (1979)/Alien.mkv`, `//nas/video/Alien.mkv`. Windows and every program it runs take a path so, and
+//! the library keeps, compares and shows paths as text, cutting them at "/". So: a path becomes text only through
+//! `path_text`, and a real path is asked for only through `real_path` (never `std::fs::canonicalize`, whose
+//! `\\?\C:\…` on Windows takes no "/" and is taken by few programs).
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -17,6 +27,40 @@ mod imp;
 mod imp;
 
 pub use imp::*;
+
+/// A path as text, the one way it is kept, compared and shown: with "/" between its parts, on Windows too.
+pub fn path_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        windows_text(&text)
+    } else {
+        text.into_owned()
+    }
+}
+
+/// A Windows path as every program writes it: `C:\Films` for `\\?\C:\Films`, `\\nas\video` for
+/// `\\?\UNC\nas\video`. `None` for what stays as it is: a path without `\\?\`, or one that only `\\?\` can say
+/// (a volume without a letter).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_plain(text: &str) -> Option<String> {
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let rest = text.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.to_string())
+}
+
+/// `path_text` for a Windows path: plain, and "/" for every "\".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_text(text: &str) -> String {
+    match windows_plain(text) {
+        Some(plain) => plain.replace('\\', "/"),
+        // What only `\\?\` can say is left alone: with "/" in it, it would name nothing.
+        None if text.starts_with(r"\\?\") => text.to_string(),
+        None => text.replace('\\', "/"),
+    }
+}
 
 /// A moment by the machine's own clock: year, month, day, hour and minute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +89,62 @@ mod tests {
         assert_eq!(disk_space(std::path::Path::new("no/such/folder/anywhere")), None);
         assert!(memory_mb().is_some_and(|mb| mb > 16));
         assert!(own_memory().is_some_and(|bytes| bytes > 100_000));
+        // The ways out of this network, where Windows is asked for them: each is an address of its own.
+        #[cfg(windows)]
+        {
+            let (gateways, networks) = routes();
+            assert!(gateways.iter().all(|g| !g.is_unspecified() && !g.is_loopback()), "{gateways:?}");
+            assert!(networks.iter().all(|(_, length)| *length <= 128), "{networks:?}");
+        }
+    }
+
+    #[test]
+    fn a_windows_path_as_text_has_slashes_and_no_question_mark() {
+        for (path, text) in [
+            (r"C:\Films\Alien (1979)\Alien.mkv", "C:/Films/Alien (1979)/Alien.mkv"),
+            (r"\\?\C:\Films\Alien.mkv", "C:/Films/Alien.mkv"),
+            (r"\\?\UNC\nas\video\Alien.mkv", "//nas/video/Alien.mkv"),
+            (r"\\nas\video", "//nas/video"),
+            // What a folder from the library and a name joined to it make on Windows.
+            (r"C:/Films\Alien\Alien.mkv", "C:/Films/Alien/Alien.mkv"),
+            (r"C:\", "C:/"),
+            (r"\\?\Volume{4c1b02c1-d990-11dc-99ae-806e6f6e6963}\Films", r"\\?\Volume{4c1b02c1-d990-11dc-99ae-806e6f6e6963}\Films"),
+        ] {
+            assert_eq!(windows_text(path), text, "{path}");
+        }
+        assert_eq!(windows_plain(r"\\?\C:\Films").as_deref(), Some(r"C:\Films"));
+        assert_eq!(windows_plain(r"\\?\UNC\nas\video").as_deref(), Some(r"\\nas\video"));
+        assert_eq!(windows_plain(r"C:\Films"), None);
+    }
+
+    #[test]
+    fn a_real_path_is_one_the_library_can_keep() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("Films/Alien (1979)")).unwrap();
+        std::fs::write(tmp.path().join("Films/Alien (1979)/Alien.mkv"), b"x").unwrap();
+        let root = real_path(&tmp.path().join("Films")).unwrap();
+        let text = path_text(&root);
+        assert!(root.is_absolute() && !text.contains('\\') && !text.contains('?'), "{text}");
+        // The same folder asked for in another way is the same text; a file under it is that text and its own parts.
+        assert_eq!(path_text(&real_path(&tmp.path().join("Films/Alien (1979)/..")).unwrap()), text);
+        let file = real_path(&root.join("Alien (1979)").join("Alien.mkv")).unwrap();
+        assert_eq!(path_text(&file), format!("{text}/Alien (1979)/Alien.mkv"));
+        // And the text opens the file again.
+        assert_eq!(std::fs::read(format!("{text}/Alien (1979)/Alien.mkv")).unwrap(), b"x");
+        assert!(real_path(&tmp.path().join("no such folder")).is_err());
+        #[cfg(windows)]
+        assert!(drives().iter().any(|d| text.starts_with(d.as_str())), "{text} is on none of {:?}", drives());
+        #[cfg(unix)]
+        assert!(drives().is_empty());
+    }
+
+    #[test]
+    fn random_bytes_are_given_and_differ() {
+        let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+        random(&mut a).expect("random bytes");
+        random(&mut b).expect("random bytes");
+        assert!(a != b && a != [0u8; 32]);
+        random(&mut []).expect("none asked for, none refused");
     }
 
     #[test]

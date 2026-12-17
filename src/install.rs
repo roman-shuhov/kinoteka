@@ -387,6 +387,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_unit() {
         let unit = unit_text(&options(None), &["render", "video"]);
@@ -429,6 +430,7 @@ mod tests {
     /// packaging/kinoteka.service is the unit `kinoteka install` writes, kept
     /// in the repository for people who package the server themselves.
     /// Refresh it with: KINOTEKA_WRITE_PACKAGING=1 cargo test the_packaged_unit
+    #[cfg(unix)]
     #[test]
     fn the_packaged_unit() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/kinoteka.service");

@@ -90,7 +90,7 @@ fn clean_paths(paths: &[String]) -> Result<Vec<String>> {
         if let Some(why) = crate::util::folder_problem(path) {
             return Err(AppError::bad(why));
         }
-        let canon = std::fs::canonicalize(path).map(|c| c.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string());
+        let canon = crate::util::path_str(&crate::os::real_path(path).unwrap_or_else(|_| path.to_path_buf()));
         if !out.contains(&canon) {
             out.push(canon);
         }
@@ -234,6 +234,22 @@ pub async fn scan_status(State(app): State<AppState>) -> Json<Value> {
     Json(json!({ "scans": app.scanner.status() }))
 }
 
+/// The folder a drive is, however the drive was asked for: "C:/" for "C:", and for "/C:", which is what the page
+/// makes of a drive picked from the computer's list ("/", a "/" and the drive's name). "/C:/Films" is "C:/Films".
+/// Anything else is given back as it came.
+fn drive_folder(asked: &str) -> String {
+    let is_drive = |text: &str| text.len() >= 2 && text.as_bytes()[0].is_ascii_alphabetic() && text.as_bytes()[1] == b':';
+    let path = match asked.strip_prefix(['/', '\\']) {
+        Some(rest) if is_drive(rest) => rest,
+        _ => asked,
+    };
+    if is_drive(path) && path.len() == 2 {
+        format!("{path}/")
+    } else {
+        path.to_string()
+    }
+}
+
 #[derive(Deserialize)]
 pub struct BrowseQuery {
     path: Option<String>,
@@ -243,6 +259,12 @@ pub struct BrowseQuery {
 /// phone. Only directory names are exposed, never file contents.
 pub async fn browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>> {
     let path = q.path.filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "/".to_string());
+    // Windows has no one folder that holds everything: there "/" is the computer, and what is in it are its drives.
+    let drives = crate::os::drives();
+    if !drives.is_empty() && path.trim_matches(['/', '\\']).is_empty() {
+        return Ok(Json(json!({ "path": "/", "parent": null, "dirs": drives, "media_files": 0, "kind": null })));
+    }
+    let path = if drives.is_empty() { path } else { drive_folder(&path) };
     let dir = std::path::PathBuf::from(&path);
     if !dir.is_absolute() {
         return Err(AppError::bad("path must be absolute"));
@@ -270,9 +292,13 @@ pub async fn browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>> {
         dirs.sort_by_key(|d| d.to_lowercase());
         Ok((dirs, media))
     })?;
+    // The folder by its real path, which is how a library keeps it, however it was asked for: through a link, with
+    // ".." in it, or on Windows in other letters than it is written in.
+    let dir = crate::os::real_path(&dir).unwrap_or(dir);
     Ok(Json(json!({
-        "path": dir.to_string_lossy(),
-        "parent": dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        "path": crate::util::path_str(&dir),
+        // Above a drive or a share is the computer.
+        "parent": dir.parent().map(crate::util::path_str).or_else(|| (!drives.is_empty()).then(|| "/".to_string())),
         "dirs": dirs,
         "media_files": media_files,
         // What this folder probably holds, should it be picked as a library folder.
@@ -359,4 +385,28 @@ pub fn library_brief(conn: &rusqlite::Connection, id: i64) -> Value {
         Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)? }))
     })
     .unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_is_its_own_top_folder_however_it_is_asked_for() {
+        for (asked, folder) in [
+            ("C:", "C:/"),
+            ("/C:", "C:/"),
+            ("/d:", "d:/"),
+            ("/C:/Films", "C:/Films"),
+            ("C:/Films", "C:/Films"),
+            (r"C:\Films", r"C:\Films"),
+            (r"\C:", "C:/"),
+            // Not drives: a share, a Unix path, and a name with a colon further in.
+            ("//nas/video", "//nas/video"),
+            ("/mnt/films", "/mnt/films"),
+            ("/Films: the best", "/Films: the best"),
+        ] {
+            assert_eq!(drive_folder(asked), folder, "{asked}");
+        }
+    }
 }

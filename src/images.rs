@@ -220,7 +220,7 @@ impl Images {
                 tracing::debug!("{}: {e:#}; trying ffmpeg", src.display());
                 let dst = base.with_extension("jpg");
                 let vf = format!("scale='min({width},iw)':-2");
-                self.run_ffmpeg(&["-i", &src.to_string_lossy(), "-frames:v", "1", "-vf", &vf, "-q:v", "3"], &dst).await?;
+                self.run_ffmpeg(&["-i", &crate::util::path_str(src), "-frames:v", "1", "-vf", &vf, "-q:v", "3"], &dst).await?;
                 dst
             }
         };
@@ -298,7 +298,7 @@ impl Images {
                 if hdr {
                     vf.push_str(",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p");
                 }
-                let src = video.to_string_lossy();
+                let src = crate::util::path_str(video);
                 let mut made = false;
                 if let Some(at) = self.best_moment(&src, duration).await {
                     // The key frame that was looked at, by the same quick seek.

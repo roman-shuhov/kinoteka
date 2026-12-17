@@ -305,6 +305,17 @@ mod tests {
         move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn where_the_data_goes_by_default_on_windows() {
+        let local = env_of(&[("LOCALAPPDATA", r"C:\Users\roma\AppData\Local")]);
+        assert_eq!(default_dir(&local, false, false), PathBuf::from(r"C:\Users\roma\AppData\Local\Kinoteka"));
+        // A library is never silently left behind: a ./data from an earlier run is used again.
+        assert_eq!(default_dir(&local, true, false), PathBuf::from("./data"));
+        assert_eq!(default_dir(&env_of(&[]), false, false), PathBuf::from("./data"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn where_the_data_goes_by_default() {
         let home = env_of(&[("HOME", "/home/roma")]);

@@ -142,9 +142,9 @@ pub fn ensure_library(app: &App) -> Result<(i64, PathBuf)> {
     let dir = folder(app);
     std::fs::create_dir_all(&dir)
         .map_err(|e| AppError::unavailable(format!("the folder for recordings, {}, cannot be made: {e}", dir.display())))?;
-    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    let dir = crate::os::real_path(&dir).unwrap_or(dir);
     let c = app.db.get()?;
-    let shown = dir.to_string_lossy().into_owned();
+    let shown = crate::util::path_str(&dir);
     if let Some(id) = library_id(&app.db, &c) {
         // The owner chose another folder since: the library shows that one too, and keeps what it had.
         let paths: String = c.query_row("SELECT paths FROM libraries WHERE id=?1", [id], |r| r.get(0))?;
@@ -284,7 +284,7 @@ pub fn list(app: &App) -> Result<Value> {
     Ok(json!({
         "recordings": recordings,
         "library": library_id(&app.db, &c),
-        "folder": dir.to_string_lossy(),
+        "folder": crate::util::path_str(&dir),
         "free_bytes": crate::util::free_space(if dir.exists() { &dir } else { &app.cfg.data_dir }),
         "lead": lead,
         "tail": tail,
@@ -387,7 +387,10 @@ pub fn remove(app: &App, id: i64) -> Result<()> {
         "recorded" => {
             if let Some(path) = path.map(PathBuf::from) {
                 // Only ever a file under the recordings' own folder: what the row names is not taken on trust.
-                let inside = folder(app).canonicalize().ok().zip(path.canonicalize().ok()).is_some_and(|(dir, file)| file.starts_with(dir));
+                let inside = crate::os::real_path(&folder(app))
+                    .ok()
+                    .zip(crate::os::real_path(&path).ok())
+                    .is_some_and(|(dir, file)| file.starts_with(dir));
                 if inside {
                     std::fs::remove_file(&path)
                         .map_err(|e| AppError::unavailable(format!("the recording's file could not be deleted: {e}")))?;
@@ -431,7 +434,7 @@ pub fn record_args(input: &Input, seconds: i64, piece: &Path) -> Vec<String> {
         ]
         .map(String::from),
     );
-    a.push(piece.to_string_lossy().into_owned());
+    a.push(crate::util::path_str(piece));
     a
 }
 
@@ -440,8 +443,8 @@ pub fn record_args(input: &Input, seconds: i64, piece: &Path) -> Vec<String> {
 pub fn join_args(pieces: &[PathBuf], list: &Path, rec_title: &str, description: Option<&str>, start: i64, out: &Path) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-fflags", "+genpts"].map(String::from).to_vec();
     match pieces {
-        [only] => a.extend(["-i".to_string(), only.to_string_lossy().into_owned()]),
-        _ => a.extend(["-f", "concat", "-safe", "0", "-i", &list.to_string_lossy()].map(String::from)),
+        [only] => a.extend(["-i".to_string(), crate::util::path_str(only)]),
+        _ => a.extend(["-f", "concat", "-safe", "0", "-i", &crate::util::path_str(list)].map(String::from)),
     }
     a.extend(["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"].map(String::from));
     let day = crate::util::day_of(start);
@@ -451,7 +454,7 @@ pub fn join_args(pieces: &[PathBuf], list: &Path, rec_title: &str, description: 
     if let Some(description) = description.filter(|d| !d.is_empty()) {
         a.extend(["-metadata".to_string(), format!("description={description}")]);
     }
-    a.extend(["-f".to_string(), "matroska".to_string(), out.to_string_lossy().into_owned()]);
+    a.extend(["-f".to_string(), "matroska".to_string(), crate::util::path_str(out)]);
     a
 }
 
@@ -587,12 +590,12 @@ async fn save(app: Arc<App>, rec: Recording, dir: PathBuf, why_short: Option<Str
             let _ = crate::api::blocking(|| -> Result<()> {
                 app.db.get()?.execute(
                     "UPDATE live_recordings SET state='recorded', path=?2, size=?3, duration=?4, note=?5, finished_at=?6 WHERE id=?1",
-                    params![rec.id, path.to_string_lossy(), size as i64, duration, note, now()],
+                    params![rec.id, crate::util::path_str(&path), size as i64, duration, note, now()],
                 )?;
                 Ok(())
             });
             tracing::info!("live television: recorded \"{}\" from {} ({} MB)", rec.title, rec.channel_name, size / 1024 / 1024);
-            app.events.emit("recording.finished", json!({ "id": rec.id, "title": rec.title, "channel": rec.channel_name, "path": path.to_string_lossy(), "seconds": duration }));
+            app.events.emit("recording.finished", json!({ "id": rec.id, "title": rec.title, "channel": rec.channel_name, "path": crate::util::path_str(&path), "seconds": duration }));
             if let Some(library) = crate::api::blocking(|| app.db.get().ok().and_then(|c| library_id(&app.db, &c))) {
                 app.scanner.request(library);
             }

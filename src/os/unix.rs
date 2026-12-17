@@ -1,7 +1,7 @@
 //! The Unix half of `os`: Linux first, and whatever else is a Unix where `/proc` is missing answers "not known".
 
 use super::Local;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Whether the server runs as root.
 pub fn is_root() -> bool {
@@ -21,6 +21,22 @@ fn signal(pid: u32, signal: libc::c_int) {
     unsafe {
         libc::kill(pid as libc::pid_t, signal);
     }
+}
+
+/// The real path of what `path` names: links followed, nothing relative left.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+/// The drives there are to look into, by their letters. None here: every disk hangs somewhere under `/`.
+pub fn drives() -> Vec<String> {
+    Vec::new()
+}
+
+/// Fills `buf` with random bytes from the system.
+pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buf)
 }
 
 /// Stops a program at once.

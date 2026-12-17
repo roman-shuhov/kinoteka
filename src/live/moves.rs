@@ -364,7 +364,8 @@ pub fn ask(app: &Arc<App>, id: i64, shelf: Shelf, library: Option<i64>) -> Resul
         .filter(|p| p.is_file())
         .ok_or_else(|| AppError::not_found("the recording's file is not where it was written"))?;
     // Only ever a file under the recordings' own folder: what the row names is not taken on trust.
-    let inside = dvr::folder(app).canonicalize().ok().zip(from.canonicalize().ok()).is_some_and(|(dir, file)| file.starts_with(dir));
+    let inside =
+        crate::os::real_path(&dvr::folder(app)).ok().zip(crate::os::real_path(&from).ok()).is_some_and(|(dir, file)| file.starts_with(dir));
     if !inside {
         return Err(AppError::bad("the recording's file is not in the folder recordings are kept in"));
     }
@@ -399,10 +400,11 @@ pub fn ask(app: &Arc<App>, id: i64, shelf: Shelf, library: Option<i64>) -> Resul
             Ok(()) => {
                 let _ = c.execute(
                     "UPDATE live_recordings SET state='moved', path=?2, item_id=NULL WHERE id=?1",
-                    params![id, to.path.to_string_lossy()],
+                    params![id, crate::util::path_str(&to.path)],
                 );
                 tracing::info!("live television: recording {id} was moved to {}", to.path.display());
-                app.events.emit("recording.moved", json!({ "id": id, "title": title, "library": name, "path": to.path.to_string_lossy() }));
+                app.events
+                    .emit("recording.moved", json!({ "id": id, "title": title, "library": name, "path": crate::util::path_str(&to.path) }));
                 app.scanner.request(library);
                 if let Some(recorded) = dvr::library_id(&app.db, &c) {
                     app.scanner.request(recorded);

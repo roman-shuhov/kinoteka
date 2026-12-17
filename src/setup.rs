@@ -207,8 +207,8 @@ pub fn suggestions(roots: &[PathBuf], mounted: Option<&Path>, skip: &[PathBuf], 
     }
     impl Search<'_> {
         fn offer(&mut self, dir: &Path, kind: Option<&'static str>, unsure: &'static str) {
-            let Ok(real) = std::fs::canonicalize(dir) else { return };
-            let path = real.to_string_lossy().to_string();
+            let Ok(real) = crate::os::real_path(dir) else { return };
+            let path = crate::util::path_str(&real);
             // Not the server's own data, and nothing that overlaps a library or an earlier suggestion.
             let overlaps = |other: &str| real.starts_with(other) || Path::new(other).starts_with(&real);
             if self.skip.iter().any(|s| real.starts_with(s))
@@ -274,10 +274,24 @@ pub fn suggestions(roots: &[PathBuf], mounted: Option<&Path>, skip: &[PathBuf], 
 }
 
 pub fn default_roots() -> Vec<PathBuf> {
+    let drives = crate::os::drives();
+    if !drives.is_empty() {
+        return windows_roots(&drives, &|key| std::env::var(key).ok());
+    }
     // /home covers ~/Videos and ~/Pictures of every user whose home the server
     // may look into: the search goes two levels down from each root, and
     // folders it is not allowed to open are passed over silently.
     ["/media", "/mnt", "/srv", "/home", "/volume1", "/share", "/storage"].iter().map(PathBuf::from).collect()
+}
+
+/// Where films are looked for on Windows: the user's own folder and the shared one (Videos and Pictures are in
+/// both), then every drive but the one Windows itself is on, whose top is Windows' own folders.
+fn windows_roots(drives: &[String], env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let set = |key: &str| env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let system = set("SystemDrive").unwrap_or_else(|| "C:".to_string());
+    let mut roots: Vec<PathBuf> = ["USERPROFILE", "PUBLIC"].iter().filter_map(|key| set(key)).map(PathBuf::from).collect();
+    roots.extend(drives.iter().filter(|d| !d.eq_ignore_ascii_case(&system)).map(|d| PathBuf::from(format!("{d}/"))));
+    roots
 }
 
 /// The address other devices at home reach this machine at: the one it is bound to, or else its main
@@ -623,6 +637,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn on_windows_films_are_looked_for_at_home_and_on_the_other_drives() {
+        let env = |key: &str| match key {
+            "USERPROFILE" => Some(r"C:\Users\roma".to_string()),
+            "PUBLIC" => Some(r"C:\Users\Public".to_string()),
+            "SystemDrive" => Some("C:".to_string()),
+            _ => None,
+        };
+        let drives = ["C:".to_string(), "D:".to_string(), "Z:".to_string()];
+        let roots = windows_roots(&drives, &env);
+        assert_eq!(roots, [r"C:\Users\roma", r"C:\Users\Public", "D:/", "Z:/"].map(PathBuf::from));
+        // A machine that says nothing of itself: the drives, without the one Windows is on by custom.
+        assert_eq!(windows_roots(&drives, &|_| None), ["D:/", "Z:/"].map(PathBuf::from));
+    }
+
+    #[test]
     fn folder_names() {
         for (name, kind) in [("Movies", "movies"), ("films", "movies"), ("TV Shows", "shows"), ("tv-shows", "shows"), ("Series", "shows")] {
             assert_eq!(kind_for_name(name), Some(kind), "{name}");
@@ -642,7 +671,7 @@ mod tests {
     #[test]
     fn finds_media_folders_in_the_usual_places() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = tmp.path().canonicalize().unwrap();
+        let r = crate::os::real_path(tmp.path()).unwrap();
         for f in [
             "media/movies/A (2000)/a.mkv",
             "media/shows/B/b.mkv",
@@ -657,8 +686,8 @@ mod tests {
         }
         std::fs::create_dir_all(r.join("media/photos")).unwrap(); // an empty mount point
         let roots = [r.join("media"), r.join("mnt"), r.clone(), r.join("missing")];
-        let got = suggestions(&roots, None, &[r.join("data")], &[r.join("media/shows").to_string_lossy().to_string()]);
-        let seen: Vec<(String, &str)> = got.iter().map(|s| (s.path.replace(&*r.to_string_lossy(), ""), s.kind)).collect();
+        let got = suggestions(&roots, None, &[r.join("data")], &[crate::util::path_str(&r.join("media/shows"))]);
+        let seen: Vec<(String, &str)> = got.iter().map(|s| (s.path.replace(&crate::util::path_str(&r), ""), s.kind)).collect();
         // Movies first; the show folder is already a library; the empty photo folder and the data folder are left out.
         assert_eq!(seen, vec![("/media/movies".to_string(), "movies"), ("/mnt/disk1/Photos".to_string(), "photos")]);
         assert_eq!(got[0].entries, 1);
@@ -667,7 +696,7 @@ mod tests {
     #[test]
     fn what_was_mounted_into_a_container_is_suggested_whatever_its_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = tmp.path().canonicalize().unwrap();
+        let r = crate::os::real_path(tmp.path()).unwrap();
         for f in [
             "media/kino/Stalker (1979)/Stalker.mkv",
             "media/kino/Stalker (1979)/poster.jpg",
@@ -691,7 +720,7 @@ mod tests {
         }
         let roots = [r.join("media"), r.join("mnt")];
         let got = suggestions(&roots, Some(&r.join("media")), &[], &[]);
-        let seen: Vec<(String, &str)> = got.iter().map(|s| (s.path.replace(&*r.to_string_lossy(), ""), s.kind)).collect();
+        let seen: Vec<(String, &str)> = got.iter().map(|s| (s.path.replace(&crate::util::path_str(&r), ""), s.kind)).collect();
         // Named folders by their name, the others by what is in them; /mnt keeps the name rule.
         assert_eq!(
             seen,
@@ -705,13 +734,16 @@ mod tests {
         );
         // Outside a container nothing changes: only names count.
         let plain = suggestions(&roots, None, &[], &[]);
-        assert_eq!(plain.iter().map(|s| s.path.replace(&*r.to_string_lossy(), "")).collect::<Vec<_>>(), vec!["/media/Movies".to_string()]);
+        assert_eq!(
+            plain.iter().map(|s| s.path.replace(&crate::util::path_str(&r), "")).collect::<Vec<_>>(),
+            vec!["/media/Movies".to_string()]
+        );
     }
 
     #[test]
     fn a_share_that_holds_libraries_is_offered_piece_by_piece() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = tmp.path().canonicalize().unwrap();
+        let r = crate::os::real_path(tmp.path()).unwrap();
         for f in [
             // A NAS share mounted on the machine, three levels below /mnt.
             "mnt/nas/video/Movies/Heat (1995)/Heat (1995).mkv",
@@ -734,7 +766,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"x").unwrap();
         }
-        let short = |got: &[Suggestion]| got.iter().map(|s| (s.path.replace(&*r.to_string_lossy(), ""), s.kind)).collect::<Vec<_>>();
+        let short = |got: &[Suggestion]| got.iter().map(|s| (s.path.replace(&crate::util::path_str(&r), ""), s.kind)).collect::<Vec<_>>();
 
         // Looking around a machine: what is named is offered, the share itself is not, snapshots are ignored.
         let around = suggestions(&[r.join("mnt"), r.join("home")], None, &[], &[]);
@@ -760,10 +792,10 @@ mod tests {
         );
 
         // What is already a library is not offered again, and neither is a folder around or inside it.
-        let movies = r.join("media/video/Movies").to_string_lossy().to_string();
+        let movies = crate::util::path_str(&r.join("media/video/Movies"));
         let rest = suggestions(&[r.join("media")], Some(&r.join("media")), &[], &[movies]);
         assert_eq!(short(&rest), vec![("/media/video/Concerts".to_string(), "movies"), ("/media/video/TV Shows".to_string(), "shows")]);
-        let whole = r.join("media/video").to_string_lossy().to_string();
+        let whole = crate::util::path_str(&r.join("media/video"));
         assert!(suggestions(&[r.join("media")], Some(&r.join("media")), &[], &[whole]).is_empty());
     }
 

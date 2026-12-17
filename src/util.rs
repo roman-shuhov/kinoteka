@@ -1,7 +1,6 @@
 //! Small helpers shared across modules.
 
 use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,8 +13,9 @@ pub fn mtime_of(meta: &std::fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// A path as text, the one way it is kept, compared and shown: "/" between its parts on every system (see `os`).
 pub fn path_str(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    crate::os::path_text(p)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -33,7 +33,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Random bytes from the OS, hex encoded. Used for session ids.
 pub fn random_hex(n: usize) -> String {
     let mut buf = vec![0u8; n];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
+    if crate::os::random(&mut buf).is_err() {
         // Extremely unlikely; fall back to something unique enough for an id.
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         return sha256_hex(format!("{t}-{}", std::process::id()).as_bytes())[..n * 2].to_string();
@@ -43,7 +43,7 @@ pub fn random_hex(n: usize) -> String {
 
 pub fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
     let mut buf = [0u8; N];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    crate::os::random(&mut buf)?;
     Ok(buf)
 }
 

@@ -144,6 +144,7 @@ fn is_global_v6(a: &Ipv6Addr) -> bool {
 }
 
 /// `/proc/net/route`: the IPv4 default gateways.
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_v4_routes(text: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
     for line in text.lines().skip(1) {
@@ -166,6 +167,7 @@ fn parse_v4_routes(text: &str) -> Vec<IpAddr> {
 }
 
 /// `/proc/net/ipv6_route`: default gateways and directly connected global prefixes.
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_v6_routes(text: &str) -> (Vec<IpAddr>, Vec<Net>) {
     let (mut gateways, mut onlink) = (Vec::new(), Vec::new());
     for line in text.lines() {
@@ -196,6 +198,21 @@ fn parse_v6_routes(text: &str) -> (Vec<IpAddr>, Vec<Net>) {
     (gateways, onlink)
 }
 
+/// What Windows says of its routes: the gateways, and the public IPv6 networks an adapter is on.
+#[cfg(windows)]
+fn discover() -> LocalNet {
+    let (gateways, networks) = crate::os::routes();
+    LocalNet {
+        gateways,
+        onlink_v6: networks
+            .into_iter()
+            .filter(|(net, len)| (48..=64).contains(len) && is_global_v6(net))
+            .map(|(net, len)| Net::new(IpAddr::V6(net), len))
+            .collect(),
+    }
+}
+
+#[cfg(not(windows))]
 fn discover() -> LocalNet {
     let mut local = LocalNet::default();
     if let Ok(text) = std::fs::read_to_string("/proc/net/route") {

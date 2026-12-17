@@ -12,6 +12,7 @@
 - **Genres are one button in the bar over the films.** The row of genres under the sorting is gone: a **Genres** button stands in the same row, says which genres are chosen and is lit while any is. Pressed, it opens the list under the bar, where any number can be chosen; pressed again, it folds it away.
 - **Trailers someone is waiting for do not wait.** Downloads still come one at a time, those someone chose before those of a run over the library; but the trailer of a film looked at on the calendar, and the first trailer of a film just pinned, go before every other and come down beside the download that is under way.
 - A genre's count is what choosing it lists: a film the library has twice is counted once.
+- The folder picker shows a folder by its real path, which is how a library keeps it: a folder reached through a link is shown where it really is.
 
 ### Fixed
 

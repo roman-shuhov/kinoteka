@@ -109,7 +109,7 @@ fn inside(path: &str) -> bool {
 
 impl Demo {
     pub fn load(folder: &Path, media: Option<String>) -> Result<Demo> {
-        let folder = folder.canonicalize().with_context(|| format!("the demo folder {} cannot be opened", folder.display()))?;
+        let folder = crate::os::real_path(folder).with_context(|| format!("the demo folder {} cannot be opened", folder.display()))?;
         let text = std::fs::read_to_string(folder.join(PLAN))
             .with_context(|| format!("the demo folder {} has no readable {PLAN}", folder.display()))?;
         let plan: Plan = serde_json::from_str(&text).with_context(|| format!("{PLAN} in {} cannot be read", folder.display()))?;

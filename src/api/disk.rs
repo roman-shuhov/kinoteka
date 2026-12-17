@@ -41,9 +41,14 @@ struct Plan {
     cannot: Option<String>,
 }
 
+/// Whether a path climbs out of where it is ("..") anywhere along it. On Windows a "\\" divides a path as a "/" does.
+fn climbs(path: &str, windows: bool) -> bool {
+    path.split(|c| c == '/' || (windows && c == '\\')).any(|part| part == "..")
+}
+
 /// Whether `path` lies inside one of the library's folders (and is not one of them).
 fn inside(path: &str, roots: &[String]) -> bool {
-    !path.split('/').any(|part| part == "..")
+    !climbs(path, cfg!(windows))
         && roots.iter().any(|root| {
             let root = root.trim_end_matches('/');
             !root.is_empty() && path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
@@ -86,7 +91,7 @@ fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {
         }
         files.push(Doomed { size: known_size.unwrap_or(meta.len()), path, what });
     };
-    let notes_beside = |path: &str| FsPath::new(path).with_extension("nfo").to_string_lossy().into_owned();
+    let notes_beside = |path: &str| crate::util::path_str(&FsPath::new(path).with_extension("nfo"));
     for item_id in &items {
         let (kind, path): (String, String) =
             conn.query_row("SELECT kind, path FROM items WHERE id=?1", [item_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -120,7 +125,7 @@ fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {
                 _ => None,
             };
             if let Some(name) = name {
-                add(FsPath::new(&path).join(name).to_string_lossy().into_owned(), "notes", None);
+                add(crate::util::path_str(&FsPath::new(&path).join(name)), "notes", None);
             }
         }
     }
@@ -176,7 +181,7 @@ pub async fn disk_delete(State(app): State<AppState>, Path(id): Path<i64>) -> Re
                     bytes += f.size;
                     // Its folder, and those above it as far as the library's own, may be empty now.
                     let mut up = FsPath::new(&f.path).parent();
-                    while let Some(dir) = up.filter(|d| inside(&d.to_string_lossy(), &p.library.paths)) {
+                    while let Some(dir) = up.filter(|d| inside(&crate::util::path_str(d), &p.library.paths)) {
                         folders.insert(dir.to_path_buf());
                         up = dir.parent();
                     }
@@ -268,6 +273,12 @@ mod tests {
             assert!(!inside(outside, &roots), "{outside}");
         }
         assert!(!inside("/anything", &[]) && !inside("/anything", &["".to_string(), "/".to_string()]));
+        // On Windows, where a library's folder is a drive's or a share's, and "\\" climbs as "/" does.
+        let roots = ["C:/Films".to_string(), "//nas/video".to_string(), "D:/".to_string()];
+        assert!(inside("C:/Films/Heat (1995)/Heat.mkv", &roots) && inside("//nas/video/Heat.mkv", &roots) && inside("D:/Heat.mkv", &roots));
+        assert!(!inside("C:/Films", &roots) && !inside("C:/Windows/win.ini", &roots) && !inside("D:/", &roots));
+        assert!(climbs(r"C:/Films/..\..\Windows/win.ini", true) && climbs("C:/Films/../x", true) && !climbs("C:/Films/Heat..mkv", true));
+        assert!(!climbs(r"/media/films/odd\..\name.mkv", false));
     }
 
     #[test]

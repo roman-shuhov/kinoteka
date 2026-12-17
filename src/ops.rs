@@ -324,12 +324,7 @@ pub fn disks(places: &[(String, PathBuf)]) -> Vec<Disk> {
         let space = device.as_ref().and_then(|_| crate::util::disk_space(path));
         out.push((
             device,
-            Disk {
-                path: path.to_string_lossy().into_owned(),
-                holds: vec![what.clone()],
-                total: space.map(|s| s.0),
-                free: space.map(|s| s.1),
-            },
+            Disk { path: crate::util::path_str(path), holds: vec![what.clone()], total: space.map(|s| s.0), free: space.map(|s| s.1) },
         ));
     }
     out.into_iter().map(|(_, d)| d).collect()
@@ -491,7 +486,10 @@ mod tests {
         std::fs::write(a.join("f"), vec![0u8; 5000]).unwrap();
         let told = disks(&[("data".into(), a.clone()), ("Movies".into(), b), ("Gone".into(), tmp.path().join("nowhere"))]);
         assert_eq!(told.len(), 2);
-        assert_eq!((told[0].path.as_str(), told[0].holds.clone()), (a.to_str().unwrap(), vec!["data".to_string(), "Movies".to_string()]));
+        assert_eq!(
+            (told[0].path.as_str(), told[0].holds.clone()),
+            (crate::util::path_str(&a).as_str(), vec!["data".to_string(), "Movies".to_string()])
+        );
         assert!(told[0].total.is_some_and(|t| t > 0) && told[0].free.is_some_and(|f| f <= told[0].total.unwrap()));
         // A folder that cannot be reached is told too, without numbers: a share that is offline is worth a line.
         assert_eq!((told[1].holds.clone(), told[1].total, told[1].free), (vec!["Gone".to_string()], None, None));

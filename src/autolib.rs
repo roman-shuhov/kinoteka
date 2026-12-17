@@ -174,8 +174,8 @@ pub fn look(libraries: &[Library], scanned: Option<(i64, &[String])>, left_alone
     }
     for parent in parents {
         for dir in crate::setup::subfolders(&parent) {
-            let Ok(real) = std::fs::canonicalize(&dir) else { continue };
-            let path = real.to_string_lossy().into_owned();
+            let Ok(real) = crate::os::real_path(&dir) else { continue };
+            let path = crate::util::path_str(&real);
             if taken.iter().any(|t| overlaps(&real, t)) || left(&path) || found.iter().any(|f| overlaps(&real, Path::new(&f.path))) {
                 continue;
             }
@@ -369,12 +369,12 @@ mod tests {
     }
 
     fn lib(id: i64, kind: &str, path: &Path) -> Library {
-        Library { id, kind: kind.into(), paths: vec![fs::canonicalize(path).unwrap().to_string_lossy().into_owned()] }
+        Library { id, kind: kind.into(), paths: vec![crate::util::path_str(&crate::os::real_path(path).unwrap())] }
     }
 
     fn paths(found: &[Found], root: &Path) -> Vec<(String, Option<i64>)> {
-        let root = fs::canonicalize(root).unwrap();
-        found.iter().map(|f| (Path::new(&f.path).strip_prefix(&root).unwrap().to_string_lossy().into_owned(), f.among)).collect()
+        let root = crate::os::real_path(root).unwrap();
+        found.iter().map(|f| (crate::util::path_str(Path::new(&f.path).strip_prefix(&root).unwrap()), f.among)).collect()
     }
 
     #[test]
@@ -419,7 +419,7 @@ mod tests {
         // Once they are libraries, nothing more is found; nor is a folder the owner took a library away from.
         let with = [libraries[0].clone(), lib(2, "shows", &r.join("TW Shows")), lib(3, "shows", &r.join("Сериалы"))];
         assert_eq!(look(&with, None, &[]), []);
-        let left = vec![fs::canonicalize(r.join("TW Shows")).unwrap().to_string_lossy().into_owned()];
+        let left = vec![crate::util::path_str(&crate::os::real_path(&r.join("TW Shows")).unwrap())];
         assert_eq!(paths(&look(&libraries, None, &left), &r), [("Сериалы".to_string(), None)]);
         // A library that is a whole disk has nothing beside it to look at.
         assert_eq!(look(&[Library { id: 1, kind: "movies".into(), paths: vec!["/".into()] }], None, &[]), []);
@@ -439,7 +439,7 @@ mod tests {
         touch(&r, &files);
         let films = lib(1, "movies", &r);
         let root = PathBuf::from(&films.paths[0]);
-        let known: Vec<String> = files.iter().map(|f| root.join(f).to_string_lossy().into_owned()).collect();
+        let known: Vec<String> = files.iter().map(|f| crate::util::path_str(&root.join(f))).collect();
         let found = look(std::slice::from_ref(&films), Some((1, &known)), &[]);
         assert_eq!(found, [Found { path: films.paths[0].clone(), among: Some(1) }]);
         // A scan of another library is no time to look among these films; and with a library of shows on the
@@ -455,7 +455,7 @@ mod tests {
             ["Kill Bill/Kill Bill Vol. 1 (2003).mkv", "Kill Bill/Kill Bill Vol. 2 (2004).mkv", "Odd/Film.S01E01.mkv", "Odd/Film.mkv"];
         touch(&plain, &files);
         let films = lib(1, "movies", &plain);
-        let known: Vec<String> = files.iter().map(|f| Path::new(&films.paths[0]).join(f).to_string_lossy().into_owned()).collect();
+        let known: Vec<String> = files.iter().map(|f| crate::util::path_str(&Path::new(&films.paths[0]).join(f))).collect();
         assert_eq!(look(std::slice::from_ref(&films), Some((1, &known)), &[]), []);
     }
 
@@ -486,7 +486,7 @@ mod tests {
                 [serde_json::to_string(&films.paths).unwrap()],
             )
             .unwrap();
-        let real = |name: &str| fs::canonicalize(r.join(name)).unwrap().to_string_lossy().into_owned();
+        let real = |name: &str| crate::util::path_str(&crate::os::real_path(&r.join(name)).unwrap());
         let (tv, anime) = (real("TV"), real("Anime"));
         let stored = |id: i64| -> (String, String, Vec<String>) {
             let (kind, name, paths): (String, String, String) = db

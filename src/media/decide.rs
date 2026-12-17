@@ -563,7 +563,7 @@ impl TranscodeSpec {
                 "mpegts",
                 "-segment_start_number",
                 &start_seg.to_string(),
-                &out_dir.join("seg-%d.ts").to_string_lossy(),
+                &crate::util::path_str(&out_dir.join("seg-%d.ts")),
             ]
             .map(String::from),
         );
@@ -604,7 +604,7 @@ impl TranscodeSpec {
         } else if here > 0 {
             push(&["-itsoffset", &seconds(-here)]);
         }
-        push(&["-i", &self.path.to_string_lossy()]);
+        push(&["-i", &crate::util::path_str(&self.path)]);
         push(&["-map", &format!("0:{}", self.video_index)]);
         if let Some(ord) = self.audio_ord {
             push(&["-map", &format!("0:a:{ord}")]);
@@ -634,12 +634,12 @@ impl TranscodeSpec {
             "-segment_format_options",
             &format!("output_ts_offset={}", seconds(here - plan.origin + COPY_BASE)),
             "-segment_list",
-            &out_dir.join(COPY_LIST).to_string_lossy(),
+            &crate::util::path_str(&out_dir.join(COPY_LIST)),
             "-segment_list_type",
             "csv",
             "-segment_start_number",
             &n.to_string(),
-            &out_dir.join("seg-%d.ts").to_string_lossy(),
+            &crate::util::path_str(&out_dir.join("seg-%d.ts")),
         ]);
         a
     }
@@ -670,7 +670,7 @@ impl TranscodeSpec {
         if start > 0.0 {
             push(&["-ss", &format!("{start:.6}")]);
         }
-        push(&["-i", &self.path.to_string_lossy()]);
+        push(&["-i", &crate::util::path_str(&self.path)]);
         push(&["-map", &format!("0:{}", self.video_index)]);
         if let Some(ord) = self.audio_ord {
             push(&["-map", &format!("0:a:{ord}")]);

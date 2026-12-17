@@ -464,7 +464,7 @@ fn serve(args: ServeArgs) -> Result<()> {
     if let Some(note) = datadir::enter(&chosen, true)? {
         tracing::info!("{note}");
     }
-    let data_dir = std::fs::canonicalize(&chosen)?;
+    let data_dir = os::real_path(&chosen).with_context(|| format!("the data folder {} cannot be opened", chosen.display()))?;
     let net_policy = access::NetPolicy::from_args(&args.home_nets, &args.trusted_proxies)?;
     let env_or = |key: &str, default: &str| std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string());
     let demo = args.demo.as_deref().map(|folder| demo::Demo::load(folder, args.demo_media.clone())).transpose()?;

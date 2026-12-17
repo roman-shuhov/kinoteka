@@ -76,8 +76,8 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
             "id": app.db.setting("server.id"),
             "started_at": app.started_at,
             "offline": app.cfg.offline,
-            "data_dir": app.cfg.data_dir.to_string_lossy(),
-            "plugins_dir": app.cfg.plugins_dir().to_string_lossy(),
+            "data_dir": crate::util::path_str(&app.cfg.data_dir),
+            "plugins_dir": crate::util::path_str(&app.cfg.plugins_dir()),
             "tools": tools,
             "hardware_transcoding": tools.vaapi_device.is_some() && app.db.setting_or("transcode.hwaccel", "auto") != "off",
             "fetch_enabled": !app.cfg.offline && (app.cfg.tmdb_key.is_some() || app.db.setting("tmdb.api_key").is_some_and(|k| !k.trim().is_empty())),
@@ -202,7 +202,7 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 }
                 "live.recordings_dir" => {
                     // Where recordings are written: the folder that was chosen, else the one in the data folder.
-                    m.insert(key.to_string(), json!(crate::live::dvr::folder(&app).to_string_lossy()));
+                    m.insert(key.to_string(), json!(crate::util::path_str(&crate::live::dvr::folder(&app))));
                 }
                 "live.record_early_seconds" | "live.record_late_seconds" => {
                     // As a number, and the one in force where none was chosen.
@@ -302,7 +302,7 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                         .and_then(|_| std::fs::write(dir.join(".kinoteka-can-write"), b""))
                         .and_then(|_| std::fs::remove_file(dir.join(".kinoteka-can-write")))
                         .map_err(|e| AppError::bad(format!("the server cannot write to \"{text}\" ({e})")))?;
-                    std::fs::canonicalize(dir).map(|d| d.to_string_lossy().into_owned()).unwrap_or(text)
+                    crate::util::path_str(&crate::os::real_path(dir).unwrap_or_else(|_| dir.to_path_buf()))
                 }
                 // Empty: back to a minute early and three late.
                 "live.record_early_seconds" | "live.record_late_seconds" if text.is_empty() => text,
@@ -388,7 +388,7 @@ pub async fn connect_qr(State(app): State<AppState>, headers: axum::http::Header
 
 pub async fn plugins(State(app): State<AppState>) -> Json<Value> {
     let (list, runs) = blocking(|| (app.plugins.discover(), app.plugins.recent_runs()));
-    Json(json!({ "plugins": list, "runs": runs, "dir": app.cfg.plugins_dir().to_string_lossy() }))
+    Json(json!({ "plugins": list, "runs": runs, "dir": crate::util::path_str(&app.cfg.plugins_dir()) }))
 }
 
 #[derive(Deserialize)]

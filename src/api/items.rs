@@ -318,7 +318,7 @@ pub fn add_image(app: &AppState, conn: &Connection, item: i64, kind: &str, sourc
     }
     conn.execute(
         "INSERT INTO images(item_id, kind, source, prio, path, mtime, selected) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![item, kind, source, prio, path.to_string_lossy(), now(), select as i64],
+        params![item, kind, source, prio, crate::util::path_str(&path), now(), select as i64],
     )?;
     Ok(conn.last_insert_rowid())
 }

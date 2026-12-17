@@ -271,7 +271,7 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
         args.extend(["-f".into(), "matroska".into()]);
     }
     args.extend(["-metadata".into(), format!("title={title}")]);
-    args.extend(["-progress".into(), "pipe:1".into(), "-nostats".into(), part.to_string_lossy().to_string()]);
+    args.extend(["-progress".into(), "pipe:1".into(), "-nostats".into(), crate::util::path_str(&part)]);
     let started = tokio::process::Command::new(&app.cfg.ffmpeg)
         .args(&args)
         .stdin(Stdio::null())
@@ -379,11 +379,11 @@ pub async fn keep_saving(app: Arc<App>) {
                     c.query_row("SELECT library_id FROM portal_saves WHERE id=?1", [id], |r| r.get(0)).optional().ok().flatten().flatten();
                 let _ = c.execute(
                     "UPDATE portal_saves SET state='placed', progress=1, bytes=?2, path=?3, finished_at=?4 WHERE id=?1",
-                    params![id, size as i64, path.to_string_lossy(), now()],
+                    params![id, size as i64, crate::util::path_str(&path), now()],
                 );
                 tracing::info!("portal: saved film {id} as {}", path.display());
                 let title: String = c.query_row("SELECT title FROM portal_saves WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default();
-                app.events.emit("portal.saved", json!({ "id": id, "title": title, "path": path.to_string_lossy() }));
+                app.events.emit("portal.saved", json!({ "id": id, "title": title, "path": crate::util::path_str(&path) }));
                 if let Some(library) = library {
                     app.scanner.request(library);
                 }

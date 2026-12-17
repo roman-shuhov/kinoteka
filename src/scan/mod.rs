@@ -356,7 +356,7 @@ impl Scanner {
             }
             let errors = walk::take_read_errors();
             if let Some(first) = &errors.first_odd_name {
-                odd_names.push((p.clone(), errors.odd_names, first.to_string_lossy().into_owned()));
+                odd_names.push((p.clone(), errors.odd_names, crate::util::path_str(first)));
             }
             if let Some((place, why)) = &errors.first {
                 let more = if errors.count > 1 { format!(", and {} more", errors.count - 1) } else { String::new() };

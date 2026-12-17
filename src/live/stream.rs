@@ -230,8 +230,8 @@ pub fn args(input: &Input, plan: &Plan, dir: &Path, use_hw: bool, again: bool) -
         "-hls_segment_type",
         "mpegts",
         "-hls_segment_filename",
-        &dir.join("seg-%d.ts").to_string_lossy(),
-        &dir.join("index.m3u8").to_string_lossy(),
+        &crate::util::path_str(&dir.join("seg-%d.ts")),
+        &crate::util::path_str(&dir.join("index.m3u8")),
     ]));
     a
 }

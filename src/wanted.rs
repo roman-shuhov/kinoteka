@@ -192,7 +192,7 @@ fn move_media(app: &AppState, pinned: i64, film: i64) -> Result<bool> {
         let new = dir.join(old.file_name().unwrap_or_default());
         let moved = std::fs::rename(old, &new).is_ok() || (std::fs::copy(old, &new).is_ok() && std::fs::remove_file(old).is_ok());
         if moved {
-            c.execute("UPDATE files SET item_id=?1, path=?2 WHERE id=?3", params![film, new.to_string_lossy(), id])?;
+            c.execute("UPDATE files SET item_id=?1, path=?2 WHERE id=?3", params![film, crate::util::path_str(&new), id])?;
         } else {
             // Where it is, it stays: the film plays it from there, and the pin's folder is kept for it.
             c.execute("UPDATE files SET item_id=?1 WHERE id=?2", params![film, id])?;

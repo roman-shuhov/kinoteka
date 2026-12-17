@@ -1,11 +1,19 @@
 //! The Windows half of `os`.
 
 use super::Local;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_SAME_DEVICE, FILETIME, HANDLE};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_NOT_SAME_DEVICE, FILETIME, HANDLE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS};
+use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives};
 use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -47,6 +55,112 @@ pub fn is_root() -> bool {
 /// The name of the user the server runs as, for messages.
 pub fn user() -> String {
     std::env::var("USERNAME").ok().filter(|name| !name.is_empty()).unwrap_or_else(|| "the server's user".into())
+}
+
+/// The real path of what `path` names: links and mapped drives followed, nothing relative left, and written as
+/// every program writes it (`C:\Films`, `\\nas\video`): Windows answers with `\\?\` in front, where "/" divides
+/// nothing and which few other programs take.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(match real.to_str().and_then(super::windows_plain) {
+        Some(plain) => PathBuf::from(plain),
+        None => real,
+    })
+}
+
+/// The drives there are to look into, by their letters: `C:`, `D:`.
+pub fn drives() -> Vec<String> {
+    // SAFETY: no arguments; a bit for each letter there is.
+    let letters = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|i| letters & (1 << i) != 0).map(|i| format!("{}:", (b'A' + i) as char)).collect()
+}
+
+/// The address in one of Windows' socket addresses, if it is an IP address.
+fn ip_of(address: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    if address.lpSockaddr.is_null() {
+        return None;
+    }
+    // SAFETY: Windows gave the pointer with the list it is read from, which is still held; the family says which
+    // of the two shapes it has, and each is read only when the address is as long as that shape.
+    unsafe {
+        match (*address.lpSockaddr).sa_family {
+            AF_INET if address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN>() => {
+                let v4 = &*(address.lpSockaddr as *const SOCKADDR_IN);
+                Some(IpAddr::V4(Ipv4Addr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes())))
+            }
+            AF_INET6 if address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN6>() => {
+                let v6 = &*(address.lpSockaddr as *const SOCKADDR_IN6);
+                Some(IpAddr::V6(Ipv6Addr::from(v6.sin6_addr.u.Byte)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The gateways this machine sends through to reach other networks, and the IPv6 networks its adapters are on
+/// (address and length), for telling home from outside. Empty where Windows does not say.
+pub fn routes() -> (Vec<IpAddr>, Vec<(Ipv6Addr, u8)>) {
+    let (mut gateways, mut networks) = (Vec::new(), Vec::new());
+    let flags =
+        GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..4 {
+        // Whole u64s, so that what Windows writes there lies as its structures need.
+        let mut list = vec![0u64; (size as usize).div_ceil(8)];
+        // SAFETY: the buffer is ours and `size` bytes long; Windows writes the list into it, or says how long it must be.
+        let status = unsafe {
+            GetAdaptersAddresses(AF_UNSPEC as u32, flags, std::ptr::null(), list.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size)
+        };
+        if status == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if status != 0 {
+            break;
+        }
+        let mut adapter = list.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !adapter.is_null() {
+            // SAFETY: each pointer in the list points into `list`, which lives until the end of this block.
+            let a = unsafe { &*adapter };
+            if a.OperStatus == IfOperStatusUp && a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                let mut next = a.FirstGatewayAddress;
+                while !next.is_null() {
+                    // SAFETY: as above.
+                    let gateway = unsafe { &*next };
+                    if let Some(ip) = ip_of(&gateway.Address).filter(|ip| !ip.is_unspecified() && !gateways.contains(ip)) {
+                        gateways.push(ip);
+                    }
+                    next = gateway.Next;
+                }
+                let mut next = a.FirstPrefix;
+                while !next.is_null() {
+                    // SAFETY: as above.
+                    let prefix = unsafe { &*next };
+                    if let (Some(IpAddr::V6(net)), Ok(length)) = (ip_of(&prefix.Address), u8::try_from(prefix.PrefixLength)) {
+                        if !networks.contains(&(net, length)) {
+                            networks.push((net, length));
+                        }
+                    }
+                    next = prefix.Next;
+                }
+            }
+            adapter = a.Next;
+        }
+        break;
+    }
+    (gateways, networks)
+}
+
+/// Fills `buf` with random bytes from the system.
+pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
+    for part in buf.chunks_mut(u32::MAX as usize) {
+        // SAFETY: the buffer is ours and as long as said; no algorithm handle goes with the system's own generator.
+        let status =
+            unsafe { BCryptGenRandom(std::ptr::null_mut(), part.as_mut_ptr(), part.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status != 0 {
+            return Err(std::io::Error::other(format!("Windows gave no random bytes (status {status:#x})")));
+        }
+    }
+    Ok(())
 }
 
 /// Stops a program at once.
@@ -121,7 +235,7 @@ pub fn memory_mb() -> Option<u64> {
     unsafe {
         let mut status: MEMORYSTATUSEX = std::mem::zeroed();
         status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut status) != 0).then(|| status.ullTotalPhys / (1024 * 1024))
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullTotalPhys / (1024 * 1024))
     }
 }
 

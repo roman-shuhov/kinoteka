@@ -867,7 +867,7 @@ pub(crate) fn fetch_into(app: &AppState, id: i64, tmdb_id: i64, asked_language: 
             if let Some(bytes) = &cr.photo {
                 let path = people_dir.join(format!("{pid}.jpg"));
                 if std::fs::write(&path, bytes).is_ok() {
-                    tx.execute("UPDATE people SET image=?1 WHERE id=?2", params![path.to_string_lossy(), pid])?;
+                    tx.execute("UPDATE people SET image=?1 WHERE id=?2", params![crate::util::path_str(&path), pid])?;
                 }
             }
         }

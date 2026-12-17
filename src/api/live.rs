@@ -37,7 +37,7 @@ pub async fn sources(State(app): State<AppState>) -> Result<Json<Value>> {
             "enabled": !app.cfg.offline,
             "sources": live::sources_json(&app)?,
             "streams": streams,
-            "recordings_folder": folder.to_string_lossy(),
+            "recordings_folder": crate::util::path_str(&folder),
             "free_bytes": crate::util::free_space(if folder.exists() { &folder } else { &app.cfg.data_dir }),
         }))
     })?;

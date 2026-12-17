@@ -225,7 +225,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new(cfg: Config, db: Arc<Db>) -> Updater {
-        let exe = std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_else(|_| PathBuf::from("kinoteka"));
+        let exe = std::env::current_exe().and_then(|exe| crate::os::real_path(&exe)).unwrap_or_else(|_| PathBuf::from("kinoteka"));
         Updater { cfg, db, exe, state: Mutex::new(UpdateState::default()) }
     }
 

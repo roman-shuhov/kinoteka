@@ -716,7 +716,7 @@ mod tests {
         let mut found = Vec::new();
         let mut roots_ok = Vec::new();
         for p in &lib.paths {
-            if readable.iter().any(|r| r.to_string_lossy() == *p) {
+            if readable.iter().any(|r| crate::util::path_str(r) == *p) {
                 crate::scan::walk::walk_movies(Path::new(p), &mut found);
                 roots_ok.push(p.clone());
             }
@@ -741,7 +741,7 @@ mod tests {
             std::fs::write(dir.join(name).join(format!("{name}.mkv")), b"not really a film").unwrap();
         }
         let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
-        let both = serde_json::to_string(&[a.to_string_lossy(), b.to_string_lossy()]).unwrap();
+        let both = serde_json::to_string(&[crate::util::path_str(&a), crate::util::path_str(&b)]).unwrap();
         db.get()
             .unwrap()
             .execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', ?1, 0)", [&both])
@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(pulled, 1);
 
         // Taking the offline folder out of the library is how its films are dropped.
-        let only_a = serde_json::to_string(&[a.to_string_lossy()]).unwrap();
+        let only_a = serde_json::to_string(&[crate::util::path_str(&a)]).unwrap();
         db.get().unwrap().execute("UPDATE libraries SET paths=?1 WHERE id=1", [&only_a]).unwrap();
         scan(&db, &[&a]);
         assert!(films(&db).is_empty());
@@ -790,7 +790,7 @@ mod tests {
             std::fs::write(saga.join(name), b"not really a film").unwrap();
         }
         let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
-        let paths = serde_json::to_string(&[lib.to_string_lossy()]).unwrap();
+        let paths = serde_json::to_string(&[crate::util::path_str(&lib)]).unwrap();
         db.get()
             .unwrap()
             .execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', ?1, 0)", [&paths])
@@ -895,7 +895,7 @@ mod tests {
             std::fs::write(lib.join(name), b"not really a film").unwrap();
         }
         let db = crate::db::Db::open(&tmp.path().join("kinoteka.db")).unwrap();
-        let paths = serde_json::to_string(&[lib.to_string_lossy()]).unwrap();
+        let paths = serde_json::to_string(&[crate::util::path_str(&lib)]).unwrap();
         db.get()
             .unwrap()
             .execute("INSERT INTO libraries(name, kind, paths, created_at) VALUES ('Movies', 'movies', ?1, 0)", [&paths])
