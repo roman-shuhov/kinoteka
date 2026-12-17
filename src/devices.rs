@@ -66,6 +66,8 @@ fn clean_name(name: &str, platform: &str) -> String {
     match platform {
         "ios" => "iPhone",
         "ipados" => "iPad",
+        "macos" => "Mac",
+        "windows" => "Windows PC",
         "tvos" => "Apple TV",
         "android" => "Android phone",
         "androidtv" => "Android TV",

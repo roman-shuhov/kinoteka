@@ -716,6 +716,7 @@ export default {
   'Apps pair by themselves the first time they open at home. The first phone or tablet may watch away from home at once; allow any other here.': 'Приложения сопрягаются сами, когда впервые открываются дома. Первому телефону или планшету можно смотреть вне дома сразу; остальным разрешите здесь.',
   'LG TV': 'Телевизор LG',
   'Samsung TV': 'Телевизор Samsung',
+  'Windows PC': 'Компьютер с Windows',
   'Television': 'Телевизор',
   'No app has paired yet. An app pairs by itself the first time it opens on the home network.': 'Ни одно приложение ещё не сопряжено. Приложение сопрягается само, когда впервые открывается в домашней сети.',
   'Point a phone’s camera at the code to open Kinoteka there, or type the address.': 'Наведите камеру телефона на код, чтобы открыть там Kinoteka, или введите адрес.',
