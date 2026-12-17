@@ -947,7 +947,7 @@ function liveSection(ctx, data, groups, settings) {
     data.sources.length ? [groupList, hiddenSingles, recording, fetching] : null);
 }
 
-const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', macos: 'Mac', windows: 'Windows PC', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku', webos: 'LG TV', tizen: 'Samsung TV', tv: 'Television' };
+const PLATFORMS = { ios: 'iPhone', ipados: 'iPad', macos: 'Mac', windows: 'Windows PC', linux: 'Linux PC', tvos: 'Apple TV', android: 'Android', androidtv: 'Android TV', roku: 'Roku', webos: 'LG TV', tizen: 'Samsung TV', tv: 'Television' };
 
 /** Asks for a new name for a paired app or a television, and saves it. */
 async function renameDevice(ctx, d) {
