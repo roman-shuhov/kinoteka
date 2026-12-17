@@ -388,10 +388,13 @@ pub struct GenreQuery {
 pub async fn genres(State(app): State<AppState>, Query(q): Query<GenreQuery>) -> Result<Json<Value>> {
     let list = blocking(|| -> Result<Vec<Value>> {
         let c = app.db.get()?;
-        let mut stmt = c.prepare(
+        // Counted as a list by that genre shows them: a film the library has twice is one film.
+        let single = if q.library.is_some() { model::not_a_copy_in_library("i") } else { model::not_a_copy("i") };
+        let mut stmt = c.prepare(&format!(
             "SELECT g.name, COUNT(*) FROM genres g JOIN items i ON i.id=g.item_id
-             WHERE (?1 IS NULL OR i.library_id=?1) AND (?2 IS NULL OR i.kind=?2) AND i.hidden=0 GROUP BY g.name ORDER BY g.name",
-        )?;
+             WHERE (?1 IS NULL OR i.library_id=?1) AND (?2 IS NULL OR i.kind=?2) AND i.hidden=0 AND {single}
+             GROUP BY g.name ORDER BY g.name"
+        ))?;
         let rows = stmt.query_map(params![q.library, q.kind.as_deref().filter(|k| !k.is_empty())], |r| {
             Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? }))
         })?;

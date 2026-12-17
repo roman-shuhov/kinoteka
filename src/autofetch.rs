@@ -43,7 +43,10 @@ pub struct Scope {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Status {
     pub running: bool,
-    /// `details` while titles are looked up and fetched, `media` while their trailers, extras and music are downloaded.
+    /// What the run is busy with. `details` while titles are looked up and fetched (`done` of `total`), and `media`
+    /// while their trailers, extras and music are downloaded (`media_done` of `media_total`): only these two count
+    /// titles, and only while some are left. `collections` while the series, studios and people the films belong to
+    /// are fetched, and `collection_media` while videos and music of studios and people are looked for.
     pub phase: &'static str,
     pub total: usize,
     pub done: usize,
@@ -66,6 +69,19 @@ pub struct Status {
     /// Files this run downloaded, and downloads that failed.
     pub downloaded: usize,
     pub download_failed: usize,
+}
+
+impl Status {
+    /// The titles the run is through with and the titles it takes on, in the part it is busy with; none of none in
+    /// the parts that count no titles. A line that says how far a run is has something to say while the first is
+    /// less than the second.
+    pub fn counted(&self) -> (usize, usize) {
+        match self.phase {
+            "details" => (self.done, self.total),
+            "media" => (self.media_done, self.media_total),
+            _ => (0, 0),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -348,6 +364,8 @@ impl AutoFetch {
             }
             errors_in_a_row = 0;
         }
+        // The titles are through; what follows counts none of them, and says so.
+        self.between("collections");
         // The sets their films are in, for the pages of the series: those fetched before sets were too.
         crate::sets::catch_up(app);
         // The studios, directors and actors with collections of their own, with their logos and faces: before the
@@ -358,8 +376,18 @@ impl AutoFetch {
             self.media_pass(app, &kinds, scope.media)?;
         }
         // Their videos after the titles' own, so that they do not keep the titles' waiting.
-        crate::subjects::catch_up_videos(app, &self.stop);
+        if !kinds.is_empty() {
+            self.between("collection_media");
+            crate::subjects::catch_up_videos(app, &self.stop);
+        }
         Ok(())
+    }
+
+    /// The run is on to a part that counts no titles: the series, studios and people, or their videos.
+    fn between(&self, phase: &'static str) {
+        let mut s = self.status.lock().unwrap();
+        s.phase = phase;
+        s.current = None;
     }
 
     /// The second part of a run: for every title that is known to TMDB, the
@@ -375,6 +403,10 @@ impl AutoFetch {
             let c = app.db.get()?;
             titles_wanting_media(&c, kinds, again)?
         };
+        if work.is_empty() {
+            // No title wants any: the run does not say it is getting media of none of none.
+            return Ok(());
+        }
         {
             let mut s = self.status.lock().unwrap();
             s.phase = "media";
@@ -869,6 +901,16 @@ fn names_language(meta_lang: &str, names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_counts_titles_only_in_the_parts_that_have_them() {
+        let run = Status { running: true, phase: "details", done: 3, total: 40, media_done: 1, media_total: 9, ..Default::default() };
+        assert_eq!(run.counted(), (3, 40));
+        assert_eq!(Status { phase: "media", ..run.clone() }.counted(), (1, 9));
+        // Busy with the series, studios and people, or their videos: the titles are through, and none are counted.
+        assert_eq!(Status { phase: "collections", ..run.clone() }.counted(), (0, 0));
+        assert_eq!(Status { phase: "collection_media", ..run }.counted(), (0, 0));
+    }
 
     #[test]
     fn a_russian_name_spelled_in_latin_letters_is_taken_only_when_it_is_the_same_name() {

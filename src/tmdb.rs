@@ -237,6 +237,20 @@ impl Tmdb {
         self.get("/search/movie", &[("query", words), ("include_adult", "false"), ("language", &self.lang), ("page", &page)])
     }
 
+    /// A film for a look at it, in one answer: its own fields, who made it and plays in it, its trailers (in the
+    /// language asked in, then English), how it is rated where, and its texts in other languages.
+    pub fn film_at_a_glance(&self, id: i64) -> Result<Value> {
+        let langs = self.with_english();
+        self.get(
+            &format!("/movie/{id}"),
+            &[
+                ("language", &self.lang),
+                ("append_to_response", "credits,videos,release_dates,translations"),
+                ("include_video_language", &langs),
+            ],
+        )
+    }
+
     /// A film's own fields alone: what studios made it, with TMDB's ids for them.
     pub fn movie(&self, id: i64) -> Result<Value> {
         self.get(&format!("/movie/{id}"), &[("language", &self.lang)])

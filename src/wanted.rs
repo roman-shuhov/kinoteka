@@ -54,12 +54,22 @@ pub fn pin(app: &AppState, tmdb: i64, title: &str, date: Option<&str>) -> Result
     if let Some(film) = fold(app)?.into_iter().find(|(pinned, _)| *pinned == item).map(|(_, film)| film) {
         return Ok(json!({ "item": film, "created": false }));
     }
-    let (media_queued, media_note) = fetch_media(app, item);
-    Ok(json!({ "item": item, "created": true, "fetch_note": fetch_note, "media_queued": media_queued, "media_note": media_note }))
+    // The trailer pulled for a look at the film on the calendar is the pin's own: there at once, or as soon as it is down.
+    let trailer_there = app.pull.adopt_look(tmdb, item).unwrap_or_else(|e| {
+        tracing::warn!("the trailer pulled for a look at film {tmdb} could not be kept for its pin: {}", e.message());
+        false
+    });
+    let (media_queued, media_note) = fetch_media(app, item, !trailer_there);
+    Ok(json!({
+        "item": item, "created": true, "fetch_note": fetch_note, "media_queued": media_queued, "media_note": media_note,
+        "trailer_there": trailer_there,
+    }))
 }
 
-/// A pin's trailers, extras and theme music: what a pin is for, whatever Settings say a fetch also gets.
-fn fetch_media(app: &AppState, item: i64) -> (usize, Option<String>) {
+/// A pin's trailers, extras and theme music: what a pin is for, whatever Settings say a fetch also gets. Its first
+/// trailer is wanted at once (`trailer_at_once`: unless the pin has one from a look at the film, or has it coming): it
+/// does not wait for the rest, nor for whatever else is being downloaded.
+fn fetch_media(app: &AppState, item: i64, trailer_at_once: bool) -> (usize, Option<String>) {
     if app.cfg.offline {
         return (0, Some("the server runs in offline mode, so nothing is fetched from the internet".into()));
     }
@@ -68,7 +78,12 @@ fn fetch_media(app: &AppState, item: i64) -> (usize, Option<String>) {
     }
     let kinds: Vec<String> = crate::pull::MEDIA_KINDS.iter().map(|k| k.to_string()).collect();
     match app.pull.wanted_of(item, &kinds).and_then(|wanted| app.pull.enqueue_as(item, wanted, false)) {
-        Ok(jobs) => (jobs.len(), None),
+        Ok(jobs) => {
+            if let Some(trailer) = jobs.iter().find(|j| trailer_at_once && j.extra_type == "trailer") {
+                app.pull.at_once(trailer.id);
+            }
+            (jobs.len(), None)
+        }
         Err(e) => (0, Some(e.message())),
     }
 }

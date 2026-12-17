@@ -2,9 +2,11 @@
 // a month's weeks and a week's days. Each part of the ring says how many films came out then (TMDB's count, rough)
 // and how many of them are in the library; a year, a month, a week or a day lists its films, the library's first and TMDB's
 // best known after them, dimmed, in the order chosen: best known, rating, date or title. Films still to come are in it too.
+// A film the library does not have opens in a window at a press: what TMDB tells of it, its trailer (pulled the
+// moment the window opens), and Pin.
 
 import { api } from './api.js';
-import { h, icon, posterCard, dialog, toast, wantedBadge } from './ui.js';
+import { h, icon, posterCard, dialog, toast, run, fmt, wantedBadge } from './ui.js';
 import { t, tn, tServer, language } from './i18n.js';
 import { online } from './portal.js';
 
@@ -622,10 +624,149 @@ function filmCard(f) {
   const body = [art, h('div', { class: 'title' }, f.title), h('div', { class: 'sub' }, [when, f.original_title && f.original_title !== f.title ? f.original_title : null].filter(Boolean).join(' · '))];
   if (f.item) return h('a', { class: `card${pinned ? ' wanted' : ''}`, href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
   const there = onlineOf.get(f.tmdb);
-  const ghost = h('div', { class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb) }, ...body);
-  // A film to pin, unless the provider's library has it: that one opens Online, where it can be saved for real.
+  // A film the library does not have: a press looks at it (what TMDB tells of it, its trailer, and Pin).
+  const ghost = h('div', {
+    class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb),
+    tabindex: '0', role: 'button', 'aria-haspopup': 'dialog',
+  }, ...body);
+  // A film to pin at one press, unless the provider's library has it: that one opens Online, where it can be saved for real.
   if (canPin) ghost.prepend(pinButton(f));
-  return there ? onlineCard(ghost, there) : ghost;
+  if (there) return onlineCard(ghost, there);
+  const look = () => lookAt(f, (item, pinned) => {
+    // Pinned from the window: its card is the pinned film's from here on (or the library's own, where it had the film).
+    Object.assign(f, { item, pinned });
+    ghost.replaceWith(filmCard(f));
+  });
+  ghost.addEventListener('click', look);
+  ghost.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === ghost) {
+      e.preventDefault();
+      look();
+    }
+  });
+  return ghost;
+}
+
+/**
+ * A look at a film the library does not have, in a window over the calendar: what TMDB tells of it (its story, the
+ * day it comes out, its length, score and rating, its director and the first of its cast) and its trailer, which the
+ * server starts pulling the moment the window opens and which plays here once it is down; and Pin, which keeps the
+ * film among yours with that trailer. `f` is the film as the calendar lists it: shown at once, and filled in when the
+ * server has asked TMDB. `onPinned(item, pinned)` runs when the film was pinned from here; `pinned` is false where
+ * the library turned out to have the film itself.
+ */
+function lookAt(f, onPinned) {
+  let info = null;      // what the server tells of the film, once it has
+  let item = null;      // its title in the library, once it is pinned (or where the library has it after all)
+  let failed = null;    // why the server could not tell of it
+  let timer = 0;
+  let closed = false;
+  const stage = h('div', { class: 'look-stage', hidden: true });
+  const picture = h('img', { alt: '' });
+  const said = h('span', {});
+  const bar = h('i', {});
+  const waiting = [h('div', { class: 'look-status' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), said)), h('div', { class: 'bar' }, bar)];
+  const note = h('p', { class: 'look-note', hidden: true });
+  const about = h('div', { class: 'look-about' });
+  const left = h('span', { class: 'left look-pinned', hidden: true });
+  const pin = h('button', { class: 'btn primary', type: 'button', hidden: true }, icon('pushpin'), t('Pin'));
+  const page = h('button', { class: 'btn primary', type: 'button', hidden: true }, t('Open its page'));
+  const coming = () => Boolean(info && info.trailer && ['queued', 'running'].includes(info.trailer.state));
+
+  const draw = () => {
+    const d = info || f;
+    const tr = (info && info.trailer) || { state: 'none' };
+    // The trailer once it is down; until then the film's backdrop (or its poster), with how far the trailer is.
+    const back = info ? info.backdrop || info.poster : null;
+    if (tr.state === 'ready' && tr.url) {
+      if (!stage.querySelector('video')) {
+        stage.replaceChildren(h('video', { src: tr.url, controls: true, playsinline: true, preload: 'metadata', poster: info.backdrop || false, 'aria-label': tr.name || t('Trailer') }));
+      }
+      stage.classList.remove('waiting');
+      stage.hidden = false;
+    } else if (!stage.querySelector('video')) {
+      const busy = coming() && !item;
+      if (back && picture.getAttribute('src') !== back) picture.src = back;
+      said.textContent = tr.state === 'running' && tr.percent >= 1 ? t('Getting the trailer: {0}%', Math.round(tr.percent)) : t('Getting the trailer…');
+      bar.style.width = `${tr.state === 'running' ? Math.min(100, tr.percent) : 0}%`;
+      stage.replaceChildren(...[back ? picture : null, ...(busy ? waiting : [])].filter(Boolean));
+      stage.classList.toggle('waiting', busy);
+      stage.hidden = !back && !busy;
+    }
+    const why = failed ? tServer(failed)
+      : item && coming() ? t('Its trailer will be on its page as soon as it is down.')
+        : tr.state === 'failed' ? t('The trailer could not be fetched: {0}', tServer(tr.why || ''))
+          : tr.state === 'none' && tr.why ? tServer(tr.why)
+            : info && tr.state === 'none' && info.can_pin && !info.item ? t('TMDB lists no trailer of this film yet.') : '';
+    note.textContent = why;
+    note.hidden = !why;
+
+    const when = d.date ? dates({ day: 'numeric', month: 'short', year: 'numeric' }).format(parse(d.date)) : null;
+    const pairs = [[d.date && d.date > todayIso() ? t('Comes out') : t('Out'), when], [t('Length'), d.runtime ? fmt.duration(d.runtime * 60) : null], [t('Rated'), d.certification],
+      [t('Score'), d.rating ? d.rating.toFixed(1) : null], [t('Director'), (d.directors || []).join(', ')]].filter(([, v]) => v);
+    about.replaceChildren(...[
+      d.original_title && d.original_title !== d.title ? h('p', { class: 'look-original' }, d.original_title) : null,
+      d.tagline ? h('p', { class: 'tagline' }, d.tagline) : null,
+      pairs.length ? h('dl', { class: 'facts' }, pairs.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))) : null,
+      d.overview ? h('p', { class: 'overview' }, d.overview) : null,
+      d.genres && d.genres.length ? h('div', { class: 'chips' }, d.genres.map((g) => h('span', { class: 'chip' }, g))) : null,
+      d.cast && d.cast.length ? h('div', { class: 'look-cast' }, d.cast.map((p) => h('div', { class: 'person' },
+        h('div', { class: 'face' }, p.picture ? h('img', { src: p.picture, alt: '', loading: 'lazy' }) : (p.name[0] || '')),
+        h('div', { class: 'name' }, p.name), p.character ? h('div', { class: 'role' }, p.character) : null))) : null,
+    ].filter(Boolean));
+
+    const theirs = item || (info && info.item) || null;
+    left.hidden = !item;
+    page.hidden = !theirs;
+    pin.hidden = Boolean(theirs) || !(info ? info.can_pin : canPin);
+  };
+
+  const ask = async () => {
+    try {
+      info = await api.get(`/calendar/films/${f.tmdb}`);
+      failed = null;
+    } catch (e) {
+      // What the calendar knew of it stays; it can still be pinned.
+      if (!info) failed = e.message;
+    }
+    if (closed) return;
+    draw();
+    if (coming() && !item) timer = setTimeout(ask, 1200);
+  };
+
+  return dialog(f.title, (close) => {
+    pin.addEventListener('click', () => run(pin, async () => {
+      const d = info || f;
+      const res = await api.post('/calendar/wanted', { tmdb: f.tmdb, title: d.title || f.title, date: d.date || f.date });
+      item = res.item;
+      clearTimeout(timer);
+      // A film the library had all along under another name is that film: nothing was pinned.
+      const made = res.created !== false;
+      left.replaceChildren(icon('pushpin'), made ? t('Pinned: it is among your films now') : t('Your library has this film already'));
+      draw();
+      onPinned(item, made);
+      page.focus();
+    }));
+    page.addEventListener('click', () => {
+      const to = item || (info && info.item);
+      close();
+      location.hash = `#/item/${to}`;
+    });
+    draw();
+    ask();
+    return {
+      body: h('div', { class: 'look' }, stage, note, about),
+      footer: [left, h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Close')), pin, page],
+      onClose: () => {
+        closed = true;
+        clearTimeout(timer);
+        const video = stage.querySelector('video');
+        if (video) video.pause();
+        // Nobody looks any more: a trailer that still waits for its turn is not pulled. A pinned film's comes all the same.
+        if (!item && coming()) api.del(`/calendar/films/${f.tmdb}/trailer`).catch(() => {});
+      },
+    };
+  });
 }
 
 /**

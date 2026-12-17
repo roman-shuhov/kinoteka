@@ -386,7 +386,8 @@ pub async fn auto_status(State(app): State<AppState>) -> Result<Json<Value>> {
 /// library pages show meanwhile. Open to whoever may watch; it names no title.
 pub async fn auto_progress(State(app): State<AppState>) -> Json<Value> {
     let run = app.autofetch.status();
-    let (done, total) = if run.phase == "media" { (run.media_done, run.media_total) } else { (run.done, run.total) };
+    // Titles are counted while their details or their media come; the rest of a run counts nothing.
+    let (done, total) = run.counted();
     Json(json!({ "running": run.running, "phase": run.phase, "done": done, "total": total }))
 }
 

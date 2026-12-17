@@ -259,6 +259,8 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/search/suggest"
         | "/calendar/counts"
         | "/calendar/films"
+        | "/calendar/films/{tmdb}"
+        | "/calendar/films/{tmdb}/trailer"
         | "/calendar/picture"
         | "/calendar/people"
         | "/calendar/key"
@@ -284,6 +286,8 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         // watch pins one and unpins it, an app included (which only ever watches). Only pins can be unpinned.
         "/calendar/wanted" if *method == Method::POST => Need::Viewer,
         "/calendar/wanted/{item}" if *method == Method::DELETE => Need::Viewer,
+        // Whoever looked at a film of the calendar says when they look away, so that its trailer is not pulled for nobody.
+        "/calendar/films/{tmdb}/trailer" if *method == Method::DELETE => Need::Viewer,
         // Live television: whoever may watch sees the channels and their guide, tunes in, and keeps favourites.
         // Playlists, hiding channels and recording change what the server holds and fetches, and need an admin.
         "/live"
@@ -687,6 +691,8 @@ pub fn router(state: AppState) -> Router {
         .route("/collections", get(items::collections).post(items::create_collection))
         .route("/calendar/counts", get(calendar::counts))
         .route("/calendar/films", get(calendar::films))
+        .route("/calendar/films/{tmdb}", get(calendar::film))
+        .route("/calendar/films/{tmdb}/trailer", get(calendar::film_trailer).delete(calendar::drop_trailer))
         .route("/calendar/picture", get(calendar::picture))
         .route("/calendar/people", get(calendar::people))
         .route("/calendar/key", get(calendar::key))
@@ -865,6 +871,11 @@ mod tests {
         assert_eq!(need_of(Method::POST, "/calendar/wanted"), Need::Viewer);
         assert_eq!(need_of(Method::DELETE, "/calendar/wanted/{item}"), Need::Viewer);
         assert_eq!(need_of(Method::GET, "/calendar/wanted"), Need::Admin);
+        // A look at a film before it is pinned, and its trailer: for whoever watches, as the calendar is.
+        assert_eq!(need_of(Method::GET, "/calendar/films/{tmdb}"), Need::Viewer);
+        assert_eq!(need_of(Method::GET, "/calendar/films/{tmdb}/trailer"), Need::Viewer);
+        assert_eq!(need_of(Method::DELETE, "/calendar/films/{tmdb}/trailer"), Need::Viewer);
+        assert_eq!(need_of(Method::POST, "/calendar/films/{tmdb}"), Need::Admin);
     }
 
     #[test]

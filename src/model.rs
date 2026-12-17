@@ -379,6 +379,7 @@ pub struct ItemQuery {
     pub root: Option<i64>,
     pub collection: Option<i64>,
     pub person: Option<i64>,
+    /// A genre by its name, or several with `|` between them: the titles that are of any of them.
     pub genre: Option<String>,
     pub q: Option<String>,
     pub year: Option<i32>,
@@ -407,6 +408,17 @@ pub struct ItemPage {
     pub limit: i64,
     /// Each series of films is in the list once: the item that carries `series` stands for all of them.
     pub grouped: bool,
+}
+
+/// The genres a list is asked for: one name, or several with `|` between them, each once.
+pub fn genres_asked(text: Option<&str>) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for name in text.unwrap_or("").split('|').map(str::trim).filter(|g| !g.is_empty()) {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// The WHERE clause a query asks for, its values, and whether a series of films is to be listed once.
@@ -441,9 +453,10 @@ fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
         wh.push("i.id IN (SELECT item_id FROM credits WHERE person_id=?)".into());
         args.push(v.into());
     }
-    if let Some(v) = q.genre.as_deref().filter(|g| !g.is_empty()) {
-        wh.push("i.id IN (SELECT item_id FROM genres WHERE name=?)".into());
-        args.push(v.to_string().into());
+    let genres = genres_asked(q.genre.as_deref());
+    if !genres.is_empty() {
+        wh.push(format!("i.id IN (SELECT item_id FROM genres WHERE name IN ({}))", crate::db::placeholders(genres.len())));
+        args.extend(genres.iter().map(|g| Value::from(g.to_string())));
     }
     if let Some(v) = q.year {
         wh.push("i.year=?".into());
@@ -478,7 +491,7 @@ fn item_filter(q: &ItemQuery) -> (String, Vec<Value>, bool) {
         || q.person.is_some()
         || q.year.is_some()
         || q.unplayed.is_some()
-        || q.genre.as_deref().is_some_and(|g| !g.is_empty())
+        || !genres.is_empty()
         || q.q.as_deref().is_some_and(|t| !t.trim().is_empty());
     let grouped = q.group.as_deref() == Some("series") && !narrowed;
     if grouped {
@@ -941,6 +954,16 @@ mod tests {
         assert_eq!(titles(&c, "сару"), ["Терминатор 2: Судный день"]);
         assert_eq!(titles(&c, "фантастика"), ["Матрица"]);
         assert_eq!(titles(&c, "коллекция"), ["Терминатор 2: Судный день"]);
+        // A list by genre: one of them, or any of several.
+        let of = |genre: &str| {
+            let q = ItemQuery { kind: Some("movie".into()), genre: Some(genre.into()), sort: Some("year".into()), ..Default::default() };
+            query_items(&c, &q).unwrap().items.into_iter().map(|i| i.title).collect::<Vec<_>>()
+        };
+        assert_eq!(of("Боевик"), ["Терминатор 2: Судный день"]);
+        assert_eq!(of("Боевик|Фантастика"), ["Терминатор 2: Судный день", "Матрица"]);
+        assert_eq!(of(" Фантастика | Комедия |Фантастика"), ["Матрица"]);
+        assert!(of("Комедия").is_empty());
+        assert_eq!(genres_asked(Some("|")), Vec::<&str>::new());
         // Every word must turn up, each anywhere.
         assert_eq!(titles(&c, "андерсона 1999"), ["Матрица"]);
         assert!(titles(&c, "андерсона 1991").is_empty());

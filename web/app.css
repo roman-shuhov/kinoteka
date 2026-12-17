@@ -598,6 +598,15 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .pill:hover { color: var(--ink); background: var(--raise); }
 .pill[aria-pressed="true"] { background: var(--brass); border-color: var(--brass); color: var(--brass-ink); }
 .pill[aria-pressed="true"] svg + .pill-label + svg { width: 1rem; height: 1rem; stroke-width: 2.4; }
+/* The genres: one pill that says which are chosen, lit while any is, and opens the list of them under the bar. */
+.pill.on { background: var(--brass); border-color: var(--brass); color: var(--brass-ink); }
+.pill.genres .pill-label { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+.pill.genres .chev { display: inline-flex; margin: 0 -.2rem 0 -.1rem; }
+.pill.genres .chev svg { width: 1rem; height: 1rem; stroke-width: 2.2; transition: transform .15s; }
+.pill.genres[aria-expanded="true"] .chev svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .pill.genres .chev svg { transition: none; } }
+.genre-list { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .75rem; }
+.genre-list .chip-btn:last-child { margin-right: 0; }
 .pill.lucky { border-color: var(--brass); color: var(--brass); }
 .pill.lucky:hover { background: var(--brass); color: var(--brass-ink); }
 .pill[disabled] { opacity: .55; }
@@ -615,7 +624,8 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 @media (max-width: 760px) {
   .card .title { font-size: .875rem; -webkit-line-clamp: 4; }
   .pills .pill { padding: .35rem .65rem; }
-  .pills .pill:not([aria-pressed="true"]) .pill-label { display: none; }
+  .pills .pill:not([aria-pressed="true"]):not(.on) .pill-label { display: none; }
+  .pill.genres .pill-label { max-width: 9rem; }
   .seg.kinds { flex: 1 1 100%; }
   .seg.kinds button { flex: 1; justify-content: center; }
   .search { flex-basis: 10rem; }
@@ -1161,6 +1171,30 @@ label.check input { margin-top: .2rem; accent-color: var(--brass); }
 .card.ghost:hover .pin-film, .card.ghost:focus-within .pin-film, .card.ghost .pin-film:focus-visible, .card.ghost .pin-film[disabled] { opacity: 1; }
 @media (hover: none) { .card.ghost .pin-film { opacity: 1; } }
 .card.ghost .pin-film svg { width: .95rem; height: .95rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+.card.ghost[role="button"] { cursor: pointer; }
+.card.ghost[role="button"]:focus-visible { outline: 3px solid var(--brass); outline-offset: 3px; border-radius: 10px; }
+/* A look at a film of the calendar, in a window: its trailer (its backdrop while the trailer comes down, with how far
+   it is), then what TMDB tells of it. */
+.look-stage { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--deep); }
+.look-stage img, .look-stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.look-stage video { object-fit: contain; background: #000; }
+.look-stage.waiting img { filter: brightness(.5); }
+.look-status { position: absolute; left: .7rem; bottom: .9rem; }
+.look-status .status { padding: .3rem .85rem .3rem .65rem; border-radius: 999px; background: rgb(8 20 16 / .88); border: 1px solid var(--line); color: var(--ink); font-size: .9375rem; }
+.look-stage .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgb(241 233 214 / .14); }
+.look-stage .bar i { display: block; height: 100%; width: 0; background: var(--brass); transition: width .5s linear; }
+@media (prefers-reduced-motion: reduce) { .look-stage .bar i { transition: none; } }
+.look-note { margin-top: .55rem; color: var(--ink-3); font-size: .875rem; }
+.look-about { margin-top: .9rem; }
+.look-original { color: var(--ink-3); }
+.look .tagline { color: var(--ink-2); font-size: 1.0625rem; }
+.look .facts { margin-top: .5rem; }
+.look .overview { margin-top: .8rem; max-width: 68ch; }
+.look-cast { display: flex; flex-wrap: wrap; gap: .9rem .55rem; margin-top: 1.2rem; }
+.look-cast .person { width: 4.5rem; }
+.look-pinned { display: inline-flex; align-items: center; gap: .45rem; color: var(--brass); font-weight: 500; }
+.look-pinned svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 /* A guest pass just made: its QR code over its link. */
 .pass-qr svg { display: block; width: min(260px, 70vw); height: auto; margin: 0 auto 14px; border-radius: 12px; }

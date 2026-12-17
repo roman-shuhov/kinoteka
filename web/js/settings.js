@@ -578,6 +578,17 @@ export const AUTO_FETCH_HINT = t('On, each film and show is looked up after a sc
 
 const MEDIA_HINT = t('Whatever is ticked is downloaded for a title each time it is fetched: by the switch above, by Fetch all, at one click on a card, or by hand. The files come from YouTube through yt-dlp and stay on this server.');
 
+/**
+ * What a run is busy with, in a line. Titles are counted while their details or their media come; the rest of a run
+ * (the series, studios and people of the films, then videos of them) counts none, and says what it is instead.
+ */
+function runLine(r, now) {
+  if (r.phase === 'collections') return t('Fetching the series, studios and people of your films');
+  if (r.phase === 'collection_media') return t('Looking for videos and music of studios and people');
+  if (r.phase === 'media') return t`Getting trailers, extras and music: ${r.media_done} of ${r.media_total} titles${now}`;
+  return r.total ? t`Fetching details: ${r.done} of ${r.total}${now}` : t('Looking for titles to fetch');
+}
+
 /** Where fetching on its own stands, kept up to date while a run is going. */
 function fetchRun(ctx) {
   const box = h('div', { class: 'fetch-run' });
@@ -595,9 +606,9 @@ function fetchRun(ctx) {
     if (r.running) {
       const now = r.current ? t`, now “${r.current}”` : '';
       const d = f.media.downloading;
-      parts.push(h('p', { class: 'status busy' }, h('span', { class: 'dot' }),
-        r.phase === 'media' ? t`Getting trailers, extras and music: ${r.media_done} of ${r.media_total} titles${now}` : t`Fetching details: ${r.done} of ${r.total}${now}`),
+      parts.push(h('p', { class: 'status busy' }, h('span', { class: 'dot' }), runLine(r, now)),
         r.phase === 'media' && d ? h('p', { class: 'hint' }, `${d.name}, ${Math.round(d.percent)}%`) : null,
+        r.phase === 'collection_media' && d ? h('p', { class: 'hint' }, `${d.title}: ${d.name}, ${Math.round(d.percent)}%`) : null,
         h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: act('/fetch/stop') }, t('Stop'))));
     } else {
       if (r.finished_at && (r.total || r.media_total || r.error)) {

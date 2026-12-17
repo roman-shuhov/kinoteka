@@ -31,31 +31,36 @@ function scanBanner(libraries) {
 }
 
 /**
- * A line that says a run is going, while it is: details being fetched, or
- * trailers, extras and music coming down. While details arrive, a page that
- * is cheap to draw again (`redraw`) follows along, so posters appear as they
- * come; otherwise only the line counts, and the page is drawn again when the
- * run moves on or ends.
+ * A line that says how far a run is, while it has titles left to count: details being fetched, or trailers, extras
+ * and music coming down. A run is also busy with the series, studios and people of the films and with their videos,
+ * which count no titles and which no page waits for: the line is away then (it never says "0 of 0"), and comes back
+ * if titles are counted again. While details arrive, a page that is cheap to draw again (`redraw`) follows along, so
+ * posters appear as they come; otherwise only the line counts, and the page is drawn again when the titles are
+ * through.
  */
 async function fetchBanner(ctx, redraw) {
   let p;
   try { p = await api.get('/fetch/progress'); } catch { return null; }
   if (!p.running) return null;
-  const phase = p.phase;
+  const counting = () => p.running && p.done < p.total;
   const text = h('span', {});
+  const line = h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
   const say = () => {
+    line.hidden = !counting();
     text.textContent = p.phase === 'media' ? t`Getting trailers, extras and music: ${p.done} of ${p.total} titles` : t`Fetching details: ${p.done} of ${p.total}`;
   };
   say();
   const again = () => ctx.later(async () => {
-    if (redraw && phase !== 'media') { ctx.refresh(); return; }
+    const was = counting() && p.phase;
+    if (redraw && was === 'details') { ctx.refresh(); return; }
     try { p = await api.get('/fetch/progress'); } catch { return; }
-    if (!p.running || p.phase !== phase) { ctx.refresh(); return; }
+    // The titles that were counted are through: the page shows what came for them.
+    if (was && (!counting() || p.phase !== was)) { ctx.refresh(); return; }
     say();
-    again();
+    if (p.running) again();
   }, 3000);
   again();
-  return h('div', { class: 'banner' }, h('span', { class: 'status busy' }, h('span', { class: 'dot' }), text));
+  return line;
 }
 
 /** Where fetching stands, for whoever may start it; nothing for anyone else. */
@@ -199,7 +204,8 @@ export async function homeView(ctx) {
   const banner = scanBanner(data.libraries);
   if (banner) {
     page.append(banner);
-    if (!fetching) ctx.later(() => ctx.refresh(), 3000);
+    // Whatever a fetch is doing meanwhile: the scan's own line keeps counting.
+    ctx.later(() => ctx.refresh(), 3000);
   }
   if (fetching) page.append(fetching);
   const offer = fetchOffer(ctx, fetchInfo);

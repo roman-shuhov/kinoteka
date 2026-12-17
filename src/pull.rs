@@ -12,6 +12,13 @@
 //! The pages of studios, directors and actors get their theme, trailers of the
 //! films the library lacks, and interviews and documentaries the same way;
 //! those found by a search on YouTube, through `yt-dlp` too.
+//!
+//! One download runs at a time, and what someone chose goes before what a run
+//! over the library queued. Two things do not wait even for the download that
+//! is under way, and come down beside it: the trailer of a film someone is
+//! looking at on the release calendar (a *look*: kept in the cache folder, and
+//! the pinned title's own once the film is pinned), and the first trailer of a
+//! film just pinned.
 
 use crate::config::{Config, VERSION};
 use crate::db::Db;
@@ -28,12 +35,17 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Longest a single download may take before it is stopped.
 const JOB_TIMEOUT: Duration = Duration::from_secs(40 * 60);
 const MAX_HEIGHT: u32 = 1080;
+/// How many trailers pulled for a look are kept at most, and for how long: a look is for now, and the cache is no library.
+const LOOKS_KEPT: usize = 8;
+const LOOK_KEPT_FOR: Duration = Duration::from_secs(6 * 3600);
+/// Seconds before a look whose download failed is tried again.
+const LOOK_AGAIN_AFTER: i64 = 120;
 
 fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -377,16 +389,45 @@ pub struct Job {
     pub state: &'static str,
     /// Queued by a run over the whole library, not by someone choosing it for this title. Such a job waits for the chosen ones.
     pub auto: bool,
+    /// Wanted at once: the trailer of a film someone is looking at, or has just pinned. It goes before every other
+    /// job and does not wait for the download that is under way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
     pub percent: f32,
     pub error: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
 }
 
-/// Whose turn it is among the jobs that wait: one someone chose for a title
-/// before any of a run over the library, and within each kind the one queued first.
-fn next_in_line(jobs: &[Job]) -> Option<usize> {
-    jobs.iter().enumerate().filter(|(_, j)| j.state == "queued").min_by_key(|(_, j)| (j.auto, j.id)).map(|(n, _)| n)
+/// Whose turn it is among the jobs that wait: one wanted at once before any other, then one someone chose for a
+/// title before any of a run over the library, and within each kind the one queued first. `only_now` is the turn
+/// of the worker that is kept free for what is wanted at once: it takes nothing else.
+fn next_in_line(jobs: &[Job], only_now: bool) -> Option<usize> {
+    jobs.iter()
+        .enumerate()
+        .filter(|(_, j)| j.state == "queued" && (j.now || !only_now))
+        .min_by_key(|(_, j)| (!j.now, j.auto, j.id))
+        .map(|(n, _)| n)
+}
+
+/// Where the look at a film's trailer stands (see `PullManager::look_at`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Look {
+    /// `queued`, `running`, `ready` or `failed`
+    pub state: &'static str,
+    pub percent: f32,
+    /// What TMDB calls the trailer, and where it comes from (`youtube:<id>`).
+    pub name: String,
+    pub key: String,
+    pub error: Option<String>,
+}
+
+/// A trailer pulled for a look, as it is kept in the cache folder.
+struct Looked {
+    key: String,
+    name: String,
+    path: PathBuf,
+    at: Instant,
 }
 
 pub struct Wanted {
@@ -402,9 +443,11 @@ pub struct PullManager {
     events: Events,
     jobs: Mutex<Vec<Job>>,
     next_id: AtomicU64,
-    /// One signal for every job queued; which job is next is decided when the worker is free.
-    queue: Mutex<mpsc::Sender<()>>,
+    /// Told whenever a job is queued or becomes wanted at once: a worker that waits then looks whether it is one for it.
+    queued: Condvar,
     listings: Mutex<HashMap<i64, (Instant, Arc<Listing>)>>,
+    /// The trailers pulled for a look that are there, by TMDB's id of the film. Taken before `jobs` wherever both are.
+    looks: Mutex<HashMap<i64, Looked>>,
 }
 
 struct ItemInfo {
@@ -417,31 +460,31 @@ struct ItemInfo {
 
 impl PullManager {
     pub fn start(cfg: Config, db: Arc<Db>, events: Events) -> Arc<PullManager> {
-        let (tx, rx) = mpsc::channel::<()>();
-        // Half-finished downloads from before a restart are of no use.
+        // Half-finished downloads from before a restart are of no use, and nobody remembers what was looked at.
         let _ = std::fs::remove_dir_all(cfg.cache_dir().join("pull"));
+        let _ = std::fs::remove_dir_all(cfg.cache_dir().join("looks"));
         let mgr = Arc::new(PullManager {
             cfg,
             db,
             events,
             jobs: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
-            queue: Mutex::new(tx),
+            queued: Condvar::new(),
             listings: Mutex::new(HashMap::new()),
+            looks: Mutex::new(HashMap::new()),
         });
-        let worker = mgr.clone();
-        // One download at a time: polite to the far end and to the home connection.
-        std::thread::Builder::new()
-            .name("pull".into())
-            .spawn(move || {
-                for () in rx {
-                    // A job that was stopped before its turn left its signal behind: then there is nothing to take.
-                    if let Some(job) = worker.take_next() {
-                        worker.run(job);
-                    }
-                }
-            })
-            .expect("pull thread");
+        // One download at a time: polite to the far end and to the home connection. A second worker is kept free for
+        // what is wanted at once, a trailer someone is waiting for: that comes down beside whatever is under way.
+        for (name, only_now) in [("pull", false), ("pull-now", true)] {
+            let worker = mgr.clone();
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || loop {
+                    let job = worker.take_next(only_now);
+                    worker.run(job);
+                })
+                .expect("pull thread");
+        }
         mgr
     }
 
@@ -603,16 +646,26 @@ impl PullManager {
                 extra_type: w.extra_type,
                 state: "queued",
                 auto,
+                now: false,
                 percent: 0.0,
                 error: None,
                 created_at: now(),
                 finished_at: None,
             };
-            let _ = self.queue.lock().unwrap().send(());
             added.push(job.clone());
             jobs.push(job);
         }
+        self.queued.notify_all();
         Ok(added)
+    }
+
+    /// A job that still waits is wanted at once: it goes before every other, beside the download that is under way.
+    pub fn at_once(&self, id: u64) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(j) = jobs.iter_mut().find(|j| j.id == id && j.state == "queued") {
+            j.now = true;
+            self.queued.notify_all();
+        }
     }
 
     /// Queues the theme of a set of films (`youtube:<id>`), unless it is queued or there already.
@@ -649,13 +702,14 @@ impl PullManager {
             extra_type: "theme".into(),
             state: "queued",
             auto,
+            now: false,
             percent: 0.0,
             error: None,
             created_at: now(),
             finished_at: None,
         };
-        let _ = self.queue.lock().unwrap().send(());
         jobs.push(job.clone());
+        self.queued.notify_all();
         Ok(Some(job))
     }
 
@@ -711,13 +765,14 @@ impl PullManager {
             extra_type: what.to_string(),
             state: "queued",
             auto,
+            now: false,
             percent: 0.0,
             error: None,
             created_at: now(),
             finished_at: None,
         };
-        let _ = self.queue.lock().unwrap().send(());
         jobs.push(job.clone());
+        self.queued.notify_all();
         Ok(Some(job))
     }
 
@@ -732,13 +787,22 @@ impl PullManager {
         }
     }
 
-    /// The job whose turn it is, marked as running: one someone chose before
-    /// any of a run over the library, each kind in the order it was queued.
-    fn take_next(&self) -> Option<Job> {
+    /// Waits for the job whose turn it is and gives it, marked as running (see `next_in_line`).
+    fn take_next(&self, only_now: bool) -> Job {
         let mut jobs = self.jobs.lock().unwrap();
-        let next = next_in_line(&jobs)?;
-        jobs[next].state = "running";
-        Some(jobs[next].clone())
+        loop {
+            if let Some(next) = next_in_line(&jobs, only_now) {
+                jobs[next].state = "running";
+                return jobs[next].clone();
+            }
+            jobs = self.queued.wait(jobs).unwrap();
+        }
+    }
+
+    /// A job as it is now. A look at a film's trailer becomes the pinned film's own download when the film is pinned
+    /// while it comes down: the worker that took it finds that out here.
+    fn as_now(&self, job: &Job) -> Job {
+        self.jobs.lock().unwrap().iter().find(|j| j.id == job.id).cloned().unwrap_or_else(|| job.clone())
     }
 
     /// A title that is gone (a pin taken away, or gone into its film): what waits for it leaves the queue and what
@@ -766,6 +830,7 @@ impl PullManager {
         let id = job.id;
         let result = self.download(&job);
         let _ = std::fs::remove_dir_all(self.work_dir(id));
+        let job = self.as_now(&job);
         match result {
             Ok(()) => {
                 tracing::info!("pulled {} \"{}\" for {}", job.what, job.name, job.item_title);
@@ -774,7 +839,8 @@ impl PullManager {
                     j.percent = 100.0;
                     j.finished_at = Some(now());
                 });
-                if job.set_tmdb.is_none() && job.subject.is_none() {
+                // A title's own: not a set's or a page's, and not a look at a film the library does not have.
+                if job.item_id > 0 && job.set_tmdb.is_none() && job.subject.is_none() {
                     let payload = self.db.get().map(|c| crate::api::items::item_event(&c, job.item_id)).unwrap_or(Value::Null);
                     self.events.emit("item.updated", payload);
                 }
@@ -899,9 +965,32 @@ impl PullManager {
             .ok_or_else(|| AppError::unavailable("the download finished but produced no file"))?;
         let ext = crate::scan::names::ext_of(&produced);
         let safe_key = job.key.replace(':', "-");
-        // A page's video plays as it is on every screen: H.264 and AAC in MP4, converted here once if it came otherwise.
-        let produced = if job.what == "subject-video" { self.plain_mp4(&produced, &work)? } else { produced };
-        let ext = if job.what == "subject-video" { "mp4".to_string() } else { ext };
+        // A page's video, and a trailer pulled for a look, play as they are on every screen: H.264 and AAC in MP4,
+        // converted here once if they came otherwise.
+        let plain = matches!(job.what, "subject-video" | "look");
+        let produced = if plain { self.plain_mp4(&produced, &work)? } else { produced };
+        let ext = if plain { "mp4".to_string() } else { ext };
+        // A look is kept, or is the pinned film's own by now: nobody pins the film between the one and the other
+        // (`adopt_look` waits here, and then finds the trailer kept).
+        let mut looks = (job.what == "look").then(|| self.looks.lock().unwrap());
+        let job = &self.as_now(job);
+        if let ("look", Some(tmdb), Some(looks)) = (job.what, job.film, looks.as_mut()) {
+            let dir = self.cfg.cache_dir().join("looks");
+            std::fs::create_dir_all(&dir)?;
+            let dest = dir.join(format!("{tmdb}-{safe_key}.{ext}"));
+            if std::fs::rename(&produced, &dest).is_err() {
+                std::fs::copy(&produced, &dest)?;
+            }
+            if let Some(old) =
+                looks.insert(tmdb, Looked { key: job.key.clone(), name: job.name.clone(), path: dest.clone(), at: Instant::now() })
+            {
+                if old.path != dest {
+                    let _ = std::fs::remove_file(old.path);
+                }
+            }
+            keep_few(looks);
+            return Ok(());
+        }
         let dir = match (&job.subject, job.set_tmdb) {
             (Some((kind, tmdb)), _) => crate::subjects::folder(&self.cfg, kind, *tmdb),
             (None, Some(set)) => crate::sets::folder(&self.cfg, set),
@@ -918,8 +1007,99 @@ impl PullManager {
         match (&job.subject, job.set_tmdb) {
             (Some((kind, tmdb)), _) => self.record_subject(kind, *tmdb, job, &dest),
             (None, Some(set)) => self.record_set_theme(set, job, &dest),
-            (None, None) => self.record(job, &dest),
+            (None, None) => self.record(job.item_id, job.what == "theme", &job.extra_type, &job.name, &job.key, &dest),
         }
+    }
+
+    /// Where the look at the trailer of a film the library does not have stands; where no trailer of it is there or
+    /// on its way, its download is started: ahead of every other, beside whatever is coming down (see the module's
+    /// first lines). A download that failed is tried again after two minutes. `video` is the trailer, as TMDB lists it.
+    pub fn look_at(&self, tmdb: i64, title: &str, video: &VideoRef) -> Result<Look> {
+        if self.cfg.offline {
+            return Err(AppError::Forbidden("the server runs in offline mode, so nothing is fetched from the internet".into()));
+        }
+        if source_url(&video.key).is_none() {
+            return Err(AppError::bad(format!("\"{}\" is not something that can be pulled", video.key)));
+        }
+        let looks = self.looks.lock().unwrap();
+        if let Some(l) = looks.get(&tmdb).filter(|l| l.path.is_file()) {
+            return Ok(Look { state: "ready", percent: 100.0, name: l.name.clone(), key: l.key.clone(), error: None });
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(j) = jobs.iter().rev().find(|j| j.what == "look" && j.film == Some(tmdb)) {
+            let again = j.finished_at.is_some_and(|at| j.state != "failed" || now() - at >= LOOK_AGAIN_AFTER);
+            if !again {
+                return Ok(Look { state: j.state, percent: j.percent, name: j.name.clone(), key: j.key.clone(), error: j.error.clone() });
+            }
+        }
+        jobs.push(Job {
+            id: self.next_id.fetch_add(1, Ordering::SeqCst),
+            item_id: 0,
+            item_title: title.to_string(),
+            set_tmdb: None,
+            subject: None,
+            film: Some(tmdb),
+            what: "look",
+            key: video.key.clone(),
+            name: video.name.clone(),
+            extra_type: "trailer".into(),
+            state: "queued",
+            auto: false,
+            now: true,
+            percent: 0.0,
+            error: None,
+            created_at: now(),
+            finished_at: None,
+        });
+        self.queued.notify_all();
+        Ok(Look { state: "queued", percent: 0.0, name: video.name.clone(), key: video.key.clone(), error: None })
+    }
+
+    /// The trailer pulled for a look at a film, once it is there.
+    pub fn look_file(&self, tmdb: i64) -> Option<PathBuf> {
+        self.looks.lock().unwrap().get(&tmdb).map(|l| l.path.clone()).filter(|p| p.is_file())
+    }
+
+    /// Nobody looks at the film any more: its trailer, where it still waits for its turn, is not pulled. One that is
+    /// coming down is left to finish, and is there for the next look. Gives how many waited.
+    pub fn look_away(&self, tmdb: i64) -> usize {
+        let waiting: Vec<u64> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|j| j.what == "look" && j.film == Some(tmdb) && j.state == "queued")
+            .map(|j| j.id)
+            .collect();
+        self.cancel(&waiting)
+    }
+
+    /// A film that was looked at is pinned as `item`: the trailer pulled for the look is the pinned title's own from
+    /// here on, there at once and not pulled a second time (the look keeps its copy, which may be playing). One
+    /// still on its way arrives as the title's. Gives whether there was one.
+    pub fn adopt_look(&self, tmdb: i64, item: i64) -> Result<bool> {
+        let looks = self.looks.lock().unwrap();
+        if let Some(l) = looks.get(&tmdb).filter(|l| l.path.is_file()) {
+            let dir = self.cfg.meta_dir().join("items").join(item.to_string()).join("extras");
+            std::fs::create_dir_all(&dir)?;
+            let dest = dir.join(format!("{}.mp4", l.key.replace(':', "-")));
+            if !dest.exists() && std::fs::hard_link(&l.path, &dest).is_err() {
+                std::fs::copy(&l.path, &dest)?; // the cache may live on another disk
+            }
+            self.record(item, false, "trailer", &l.name, &l.key, &dest)?;
+            return Ok(true);
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        let on_its_way = jobs.iter_mut().find(|j| j.what == "look" && j.film == Some(tmdb) && j.finished_at.is_none());
+        Ok(match on_its_way {
+            Some(j) => {
+                j.what = "video";
+                j.item_id = item;
+                j.film = None;
+                true
+            }
+            None => false,
+        })
     }
 
     /// The video as H.264 with AAC in MP4: as it came when it was so already, else converted once.
@@ -995,18 +1175,16 @@ impl PullManager {
         Ok(())
     }
 
-    /// Adds the downloaded file to the title, analysed and ready to play.
-    fn record(&self, job: &Job, path: &Path) -> Result<()> {
+    /// Adds the downloaded file to the title, analysed and ready to play: its theme, or an extra of the kind and
+    /// name given, come from `key`.
+    fn record(&self, item: i64, theme: bool, extra_type: &str, name: &str, key: &str, path: &Path) -> Result<()> {
         let meta = std::fs::metadata(path)?;
         let probe = probe_file(&self.cfg.ffprobe, path).ok().and_then(|p| serde_json::to_string(&p).ok());
-        let (role, extra_type, label) = if job.what == "theme" {
-            ("music", "theme", "Theme".to_string())
-        } else {
-            ("extra", job.extra_type.as_str(), job.name.clone())
-        };
+        let (role, extra_type, label) =
+            if theme { ("music", "theme", "Theme".to_string()) } else { ("extra", extra_type, name.to_string()) };
         let c = self.db.get()?;
         // The title may have been removed while the download ran.
-        if c.query_row("SELECT 1 FROM items WHERE id=?1", [job.item_id], |_| Ok(())).optional()?.is_none() {
+        if c.query_row("SELECT 1 FROM items WHERE id=?1", [item], |_| Ok(())).optional()?.is_none() {
             let _ = std::fs::remove_file(path);
             return Err(AppError::not_found("the title was removed while its download ran"));
         }
@@ -1015,7 +1193,7 @@ impl PullManager {
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
              ON CONFLICT(path) DO UPDATE SET item_id=excluded.item_id, size=excluded.size, mtime=excluded.mtime, role=excluded.role,
                extra_type=excluded.extra_type, label=excluded.label, probed=1, probe=excluded.probe, origin=excluded.origin",
-            params![job.item_id, path_str(path), meta.len() as i64, mtime_of(&meta), role, extra_type, label, probe, job.key],
+            params![item, path_str(path), meta.len() as i64, mtime_of(&meta), role, extra_type, label, probe, key],
         )?;
         Ok(())
     }
@@ -1033,6 +1211,20 @@ impl PullManager {
         c.execute("DELETE FROM files WHERE id=?1", [file_id])?;
         let _ = std::fs::remove_file(&path);
         Ok(item)
+    }
+}
+
+/// Keeps the newest few looks, and none for long; the files of the others go.
+fn keep_few(looks: &mut HashMap<i64, Looked>) {
+    let mut gone: Vec<i64> =
+        looks.iter().filter(|(_, l)| l.at.elapsed() > LOOK_KEPT_FOR || !l.path.is_file()).map(|(film, _)| *film).collect();
+    let mut newest: Vec<(i64, Instant)> = looks.iter().filter(|(film, _)| !gone.contains(film)).map(|(film, l)| (*film, l.at)).collect();
+    newest.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    gone.extend(newest.into_iter().skip(LOOKS_KEPT).map(|(film, _)| film));
+    for film in gone {
+        if let Some(l) = looks.remove(&film) {
+            let _ = std::fs::remove_file(l.path);
+        }
     }
 }
 
@@ -1130,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_download_someone_chose_goes_before_a_run_over_the_library() {
+    fn a_download_someone_chose_goes_before_a_run_over_the_library_and_one_wanted_at_once_before_both() {
         let job = |id: u64, auto: bool, state: &'static str| Job {
             id,
             item_id: 1,
@@ -1144,14 +1336,22 @@ mod tests {
             extra_type: "trailer".into(),
             state,
             auto,
+            now: false,
             percent: 0.0,
             error: None,
             created_at: 0,
             finished_at: None,
         };
-        let turn = |jobs: &[Job]| next_in_line(jobs).map(|n| jobs[n].id);
+        let turn = |jobs: &[Job]| next_in_line(jobs, false).map(|n| jobs[n].id);
+        let at_once = |jobs: &[Job]| next_in_line(jobs, true).map(|n| jobs[n].id);
         let mut jobs =
             vec![job(1, true, "running"), job(2, true, "queued"), job(3, true, "queued"), job(4, false, "queued"), job(5, false, "queued")];
+        assert_eq!(at_once(&jobs), None, "the worker kept free takes nothing that can wait");
+        // A trailer someone is waiting for, queued last: first for either worker, though a download is under way.
+        jobs.push(Job { now: true, ..job(6, false, "queued") });
+        assert_eq!((turn(&jobs), at_once(&jobs)), (Some(6), Some(6)));
+        jobs[5].state = "running";
+        assert_eq!(at_once(&jobs), None);
         assert_eq!(turn(&jobs), Some(4), "chosen for a title: next, though it was queued last");
         jobs[3].state = "done";
         assert_eq!(turn(&jobs), Some(5));
@@ -1161,6 +1361,27 @@ mod tests {
         assert_eq!(turn(&jobs), Some(3));
         jobs[2].state = "running";
         assert_eq!(turn(&jobs), None);
+    }
+
+    #[test]
+    fn the_newest_few_looks_are_kept_and_the_files_of_the_others_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut looks = HashMap::new();
+        let started = Instant::now();
+        for film in 0..(LOOKS_KEPT as i64 + 3) {
+            let path = dir.path().join(format!("{film}.mp4"));
+            std::fs::write(&path, b"trailer").unwrap();
+            // Each a little newer than the one before.
+            let at = started + Duration::from_millis(film as u64);
+            looks.insert(film, Looked { key: format!("youtube:{film:011}"), name: "Trailer".into(), path, at });
+        }
+        // One whose file is gone is no look any more.
+        std::fs::remove_file(dir.path().join("5.mp4")).unwrap();
+        keep_few(&mut looks);
+        let mut kept: Vec<i64> = looks.keys().copied().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, vec![2, 3, 4, 6, 7, 8, 9, 10], "the eight newest that are there");
+        assert!(!dir.path().join("0.mp4").exists() && !dir.path().join("1.mp4").exists() && dir.path().join("10.mp4").exists());
     }
 
     #[test]

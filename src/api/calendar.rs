@@ -1,6 +1,9 @@
 //! The release calendar: how many films came out, or are still to come, in a stretch of time (TMDB's count, rough
 //! for long stretches, and the library's own, exact), and which ones. TMDB is asked only while someone looks at the
 //! calendar, never offline, and what it answers is kept a while.
+//!
+//! A film the library does not have can be looked at before it is pinned (`film`): what TMDB tells about it, and its
+//! trailer, which the server starts pulling the moment the film is looked at (`pull::PullManager::look_at`).
 
 use super::{blocking, AppState};
 use crate::auth::Who;
@@ -8,7 +11,7 @@ use crate::error::{AppError, Result};
 use crate::model;
 use crate::tmdb::Tmdb;
 use crate::util::now;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use rusqlite::{params, Connection};
@@ -570,23 +573,188 @@ pub async fn people(State(app): State<AppState>, Query(q): Query<PeopleQuery>) -
     Ok(Json(json!({ "people": mine.into_iter().chain(theirs).collect::<Vec<_>>(), "tmdb_note": note })))
 }
 
+/// What a look at a film shows of TMDB's answer about it (`Tmdb::film_at_a_glance`): its names, its story and
+/// tagline (the English ones where the language asked in has none), the day it comes out, its length, genres, score
+/// and rating, its poster and backdrop, who directed it and the first of its cast.
+fn glance(details: &Value) -> Value {
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let english = crate::tmdb::english(details);
+    let or_english = |field: &str| text(&details[field]).or_else(|| english.and_then(|e| text(&e[field])));
+    let picture = |v: &Value, size: &str| {
+        v.as_str()
+            .filter(|p| crate::tmdb::valid_image_path(p) && !p.ends_with(".svg"))
+            .map(|p| format!("/api/v1/calendar/picture?path={}&size={size}", crate::util::url_encode(p)))
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let directors: Vec<String> = list(&details["credits"]["crew"])
+        .iter()
+        .filter(|c| c["job"].as_str() == Some("Director"))
+        .filter_map(|c| text(&c["name"]))
+        .take(3)
+        .collect();
+    let cast: Vec<Value> = list(&details["credits"]["cast"])
+        .iter()
+        .filter_map(|c| {
+            Some(json!({ "name": text(&c["name"])?, "character": text(&c["character"]), "picture": picture(&c["profile_path"], "w185") }))
+        })
+        .take(8)
+        .collect();
+    let title = text(&details["title"]).or_else(|| text(&details["original_title"]));
+    json!({
+        "tmdb": details["id"].as_i64(),
+        "original_title": text(&details["original_title"]).filter(|o| Some(o) != title.as_ref()),
+        "title": title,
+        "tagline": or_english("tagline"),
+        "overview": or_english("overview"),
+        "date": text(&details["release_date"]),
+        "runtime": details["runtime"].as_i64().filter(|minutes| *minutes > 0),
+        "genres": list(&details["genres"]).iter().filter_map(|g| text(&g["name"])).collect::<Vec<_>>(),
+        "rating": details["vote_average"].as_f64().filter(|r| *r > 0.0),
+        "votes": details["vote_count"].as_i64().unwrap_or(0),
+        "certification": crate::tmdb::movie_certification(details),
+        "poster": picture(&details["poster_path"], "w342"),
+        "backdrop": picture(&details["backdrop_path"], "w780"),
+        "directors": directors,
+        "cast": cast,
+    })
+}
+
+/// What is said of a film rated for older than the adult PIN lets through, in place of its trailer.
+const ASKS_FOR_PIN: &str = "This film asks for the PIN: pin it, and its trailer plays from its page.";
+
+/// TMDB's answer about one film (`Tmdb::film_at_a_glance`) in a language, kept for a day. Blocking.
+fn film_details(app: &AppState, tmdb: i64, lang: &str) -> Result<Value> {
+    let key = format!("film:{tmdb}:{lang}");
+    if let Some(v) = kept(&key) {
+        return Ok(v);
+    }
+    let v = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(lang).film_at_a_glance(tmdb)?;
+    keep(key, "9999-12-31", v.clone());
+    Ok(v)
+}
+
+/// Whether a film the library does not have is rated for older than the adult PIN lets through (`limit`: its age, or
+/// none while no PIN is set). Nothing of such a film plays before it is pinned: pinned, its page asks for the PIN.
+fn rated_past(limit: Option<u8>, details: &Value) -> bool {
+    limit.is_some_and(|limit| crate::pin::locks(limit, crate::tmdb::movie_certification(details).as_deref(), false, None, false))
+}
+
+/// `GET /calendar/films/{tmdb}`: one film TMDB knows, for a look at it before it is pinned. What TMDB tells about it
+/// (see `glance`); `item` and `pinned` where the library has it, or has it pinned, already; `can_pin`; and its
+/// `trailer`, which the server starts pulling the moment the film is asked for, for whoever may pin: `state` is
+/// `queued`, `running` (with `percent`), `ready` (with `url`, the trailer itself), `failed` (with `why`), or `none`
+/// where TMDB lists no trailer, nothing can be pulled or the film is rated for older than the adult PIN lets through
+/// (`why` says so), or the library has the film. Asked again, it says how far the trailer is; TMDB's answer is kept
+/// for a day.
+pub async fn film(State(app): State<AppState>, Extension(who): Extension<Who>, Path(tmdb): Path<i64>) -> Result<Json<Value>> {
+    let downloader = app.probed_tools().await.ytdlp.is_some();
+    let may_pin = !app.cfg.offline && !who.is_guest();
+    let out = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let lang = language(&app);
+        let details = film_details(&app, tmdb, &lang)?;
+        let mut out = glance(&details);
+        // The library's own title of it, where it has the film or has it pinned; the film itself before its pin.
+        let mine: Option<(i64, bool)> = {
+            let c = app.db.get()?;
+            let found = c.query_row(
+                &format!(
+                    "SELECT i.id, i.wanted FROM items i WHERE i.kind='movie' AND i.hidden=0 AND {} AND i.tmdb_id=?1 ORDER BY i.wanted, i.id LIMIT 1",
+                    model::not_a_copy("i")
+                ),
+                [tmdb],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            match found {
+                Ok(row) => Some(row),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        out["item"] = json!(mine.map(|(item, _)| item));
+        out["pinned"] = json!(mine.is_some_and(|(_, pinned)| pinned));
+        out["can_pin"] = json!(may_pin);
+        // Its trailer: the best TMDB lists, as a pin would get first. Pulled for whoever may pin a film the library lacks.
+        let trailer = crate::pull::video_refs(&details["videos"], &lang).into_iter().find(|v| v.extra_type == "trailer");
+        // A film rated for older than the adult PIN lets through plays nothing here: once pinned, its page asks for the PIN.
+        let asks_for_pin = rated_past(crate::pin::limit(), &details);
+        out["trailer"] = match trailer {
+            Some(_) if may_pin && mine.is_none() && asks_for_pin => {
+                json!({ "state": "none", "why": ASKS_FOR_PIN })
+            }
+            Some(video) if may_pin && mine.is_none() && downloader => {
+                let title = out["title"].as_str().unwrap_or_default().to_string();
+                match app.pull.look_at(tmdb, &title, &video) {
+                    Ok(look) => json!({
+                        "state": look.state, "percent": look.percent, "name": look.name, "why": look.error,
+                        "url": (look.state == "ready").then(|| format!("/api/v1/calendar/films/{tmdb}/trailer?v={}", crate::util::url_encode(&look.key))),
+                    }),
+                    Err(e) => json!({ "state": "none", "why": e.message() }),
+                }
+            }
+            Some(_) if may_pin && mine.is_none() => json!({ "state": "none", "why": "yt-dlp is not installed on the server, so no videos can be pulled" }),
+            _ => json!({ "state": "none" }),
+        };
+        Ok(out)
+    })
+    .await??;
+    Ok(Json(out))
+}
+
+/// `GET /calendar/films/{tmdb}/trailer`: the trailer pulled for a look at the film, once its `state` is `ready`.
+/// Refused (403) for a film rated for older than the adult PIN lets through, as `film` would not offer it: a PIN may
+/// have been set, or its age lowered, since the trailer came down.
+pub async fn film_trailer(State(app): State<AppState>, Path(tmdb): Path<i64>, req: Request) -> Result<Response> {
+    let path = app.pull.look_file(tmdb).ok_or_else(|| AppError::not_found("no trailer of this film is here; ask for the film first"))?;
+    if let Some(limit) = crate::pin::limit() {
+        let app = app.clone();
+        let locked = tokio::task::spawn_blocking(move || -> Result<bool> {
+            Ok(rated_past(Some(limit), &film_details(&app, tmdb, &language(&app))?))
+        })
+        .await??;
+        if locked {
+            return Err(AppError::Forbidden(ASKS_FOR_PIN.into()));
+        }
+    }
+    Ok(super::play::serve_path(&path, Some("video/mp4"), req, "private, max-age=600").await)
+}
+
+/// `DELETE /calendar/films/{tmdb}/trailer`: nobody looks at the film any more. Its trailer is not pulled where it
+/// still waited for its turn; one that is coming down is left to finish, and is there for the next look.
+pub async fn drop_trailer(State(app): State<AppState>, Extension(who): Extension<Who>, Path(tmdb): Path<i64>) -> Result<Json<Value>> {
+    who.not_a_guest()?;
+    Ok(Json(json!({ "ok": true, "stopped": app.pull.look_away(tmdb) })))
+}
+
 #[derive(Deserialize)]
 pub struct PictureQuery {
     path: String,
+    /// TMDB's name for how wide: `w185` (a card's poster, a face) unless `w342` (a poster looked at) or `w780` (a backdrop).
+    #[serde(default)]
+    size: Option<String>,
 }
 
-/// A poster of a film the calendar lists, from TMDB through the server, kept in the cache folder once fetched.
+/// A picture of a film the calendar lists (its poster, its backdrop, a face of its cast), from TMDB through the
+/// server, kept in the cache folder once fetched.
 pub async fn picture(State(app): State<AppState>, Query(q): Query<PictureQuery>) -> Result<Response> {
     if !crate::tmdb::valid_image_path(&q.path) || q.path.ends_with(".svg") {
         return Err(AppError::bad("not a picture TMDB names"));
     }
-    let file = app.cfg.cache_dir().join("calendar").join(q.path.trim_start_matches('/'));
+    let size = match q.size.as_deref() {
+        None | Some("") | Some("w185") => "w185",
+        Some("w342") => "w342",
+        Some("w780") => "w780",
+        Some(_) => return Err(AppError::bad("size is w185, w342 or w780")),
+    };
+    // The small ones where they always were; the others beside them, by size.
+    let folder = app.cfg.cache_dir().join("calendar");
+    let folder = if size == "w185" { folder } else { folder.join(size) };
+    let file = folder.join(q.path.trim_start_matches('/'));
     let mime = if q.path.ends_with(".png") { "image/png" } else { "image/jpeg" };
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         if let Ok(bytes) = std::fs::read(&file) {
             return Ok(bytes);
         }
-        let bytes = Tmdb::from_settings(&app.cfg, &app.db)?.image(&q.path, "w185")?;
+        let bytes = Tmdb::from_settings(&app.cfg, &app.db)?.image(&q.path, size)?;
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -600,6 +768,56 @@ pub async fn picture(State(app): State<AppState>, Query(q): Query<PictureQuery>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_at_a_film_shows_what_tmdb_tells_of_it() {
+        let details = json!({
+            "id": 77, "title": "Фильм", "original_title": "The Film", "overview": "", "tagline": " ", "release_date": "2027-03-05",
+            "runtime": 132, "vote_average": 7.44, "vote_count": 210, "poster_path": "/p.jpg", "backdrop_path": "/../b.jpg",
+            "genres": [{ "id": 18, "name": "драма" }, { "id": 53, "name": "триллер" }],
+            "credits": {
+                "cast": [{ "name": "First One", "character": "Her", "profile_path": "/f.jpg" }, { "name": "", "character": "Nobody" },
+                         { "name": "Second One", "character": "", "profile_path": null }],
+                "crew": [{ "name": "An Editor", "job": "Editor" }, { "name": "The Director", "job": "Director" }],
+            },
+            "release_dates": { "results": [{ "iso_3166_1": "US", "release_dates": [{ "certification": "PG-13" }] }] },
+            "translations": { "translations": [{ "iso_639_1": "en", "iso_3166_1": "US", "data": { "overview": "In English.", "tagline": "A line." } }] },
+        });
+        let g = glance(&details);
+        assert_eq!((g["tmdb"].as_i64(), g["title"].as_str(), g["original_title"].as_str()), (Some(77), Some("Фильм"), Some("The Film")));
+        // No story in the language asked in: the English one, rather than none.
+        assert_eq!((g["overview"].as_str(), g["tagline"].as_str()), (Some("In English."), Some("A line.")));
+        assert_eq!(
+            (g["date"].as_str(), g["runtime"].as_i64(), g["certification"].as_str()),
+            (Some("2027-03-05"), Some(132), Some("PG-13"))
+        );
+        assert_eq!(g["genres"], json!(["драма", "триллер"]));
+        assert_eq!(g["directors"], json!(["The Director"]));
+        assert_eq!(g["cast"].as_array().unwrap().len(), 2, "one without a name is nobody");
+        assert_eq!(
+            g["cast"][0],
+            json!({ "name": "First One", "character": "Her", "picture": "/api/v1/calendar/picture?path=/f.jpg&size=w185" })
+        );
+        assert_eq!(g["cast"][1]["picture"], Value::Null);
+        assert_eq!(g["poster"].as_str(), Some("/api/v1/calendar/picture?path=/p.jpg&size=w342"));
+        assert_eq!(g["backdrop"], Value::Null, "a path TMDB would not name is no picture");
+        // A film TMDB says little of: nothing made up.
+        let bare = glance(&json!({ "id": 5, "original_title": "Only This", "runtime": 0, "vote_average": 0.0 }));
+        assert_eq!((bare["title"].as_str(), bare["original_title"].as_str()), (Some("Only This"), None));
+        assert!(bare["runtime"].is_null() && bare["rating"].is_null() && bare["overview"].is_null() && bare["cast"] == json!([]));
+    }
+
+    #[test]
+    fn a_film_rated_past_the_adult_pin_plays_no_trailer_before_it_is_pinned() {
+        let rated = |certification: &str| json!({ "release_dates": { "results": [{ "iso_3166_1": "US", "release_dates": [{ "certification": certification }] }] } });
+        // No PIN: nothing is held back, whatever the film is rated.
+        assert!(!rated_past(None, &rated("NC-17")));
+        // A PIN for anything past twelve: a film for thirteen and up asks for it, one for ten and up does not.
+        assert!(rated_past(Some(12), &rated("PG-13")) && rated_past(Some(12), &rated("R")));
+        assert!(!rated_past(Some(12), &rated("PG")) && !rated_past(Some(13), &rated("PG-13")));
+        // A film nobody has rated yet, as most are before they come out, is not held back.
+        assert!(!rated_past(Some(0), &rated("")) && !rated_past(Some(0), &json!({ "id": 5 })));
+    }
 
     #[test]
     fn stretches_are_read_and_checked() {

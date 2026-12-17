@@ -299,12 +299,22 @@ def tmdb_answer(path, query):
         return {"results": [brief(kind, ident, t, lang) for (kind, ident), t in CATALOG.items()
                             if kind == parts[1] and text and any(fits(n) for n in t["names"]) and (not year or year == t["date"][:4])]}
     if parts[0] == "movie" and len(parts) == 2 and parts[1] == str(PINNED["id"]):
-        return {"id": PINNED["id"], "title": PINNED[lang], "original_title": PINNED["en"], "release_date": PINNED["date"],
-                "overview": "Он ещё не вышел." if lang == "ru" else "It is not out yet.", "tagline": None,
-                "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg", "backdrop_path": "/pinned-backdrop.jpg",
-                "genres": [{"id": 18, "name": "драма" if lang == "ru" else "Drama"}], "imdb_id": None, "external_ids": {},
-                "production_companies": [], "credits": {"cast": [], "crew": []}, "images": {"backdrops": [], "logos": []},
-                "release_dates": {"results": []}, "belongs_to_collection": None}
+        d = {"id": PINNED["id"], "title": PINNED[lang], "original_title": PINNED["en"], "release_date": PINNED["date"],
+             "overview": "Он ещё не вышел." if lang == "ru" else "It is not out yet.", "tagline": None,
+             "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg", "backdrop_path": "/pinned-backdrop.jpg",
+             "genres": [{"id": 18, "name": "драма" if lang == "ru" else "Drama"}], "imdb_id": None, "external_ids": {},
+             "production_companies": [], "credits": {"cast": [], "crew": []}, "images": {"backdrops": [], "logos": []},
+             "release_dates": {"results": []}, "belongs_to_collection": None}
+        if "videos" in one("append_to_response"):
+            # A look at the film before it is pinned asks for everything at once: its trailers, its length, who made it.
+            # (Only then: the pin's own people would otherwise turn up in the lists of people other checks count.)
+            # There it is rated, too, for thirteen and up: the title pinned from it stays unrated, as the checks of pins expect.
+            d.update({"runtime": 101, "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG-13"}]}]},
+                      "credits": {"cast": [{"id": 31, "name": "Marek Oleander", "character": "The One", "profile_path": "/face-31.jpg"}],
+                                  "crew": [{"id": 33, "name": "Somebody Else", "job": "Editor"}, {"id": 32, "name": "Ana Lumen", "job": "Director"}]},
+                      "videos": {"results": [{"site": "YouTube", "key": key, "type": kind_, "name": name, "official": True, "size": 1080, "iso_639_1": "en"}
+                                             for key, kind_, name in MORE_VIDEOS[PINNED["id"]]]}})
+        return d
     if len(parts) < 2 or not parts[1].isdigit() or (parts[0], int(parts[1])) not in CATALOG:
         return None
     kind, ident = parts[0], int(parts[1])
@@ -2289,13 +2299,16 @@ def main():
         f = fetch_done()
         run1 = f["run"]
         check("Fetch all then goes through every title and downloads its trailer and its theme song",
-              r.get("started") is True and run1["phase"] == "media" and run1["media_total"] >= 6 and run1["media_done"] == run1["media_total"]
+              r.get("started") is True and run1["phase"] == "collection_media" and run1["media_total"] >= 6 and run1["media_done"] == run1["media_total"]
               and run1["download_failed"] == 0 and run1["downloaded"] >= 4 and f["media"]["waiting"] == 0
               and media_of(hg1) == (["youtube:hg1TrailerA"], ["youtube:hg1ThemeAAA"]) and media_of(hg2) == (["youtube:hg2TrailerA"], [])
               and media_of(hg4) == (["youtube:hg4TrailerA"], []), str(run1) + str(media_of(hg1)) + str(media_of(hg4)))
         r = call("POST", "/fetch/run", {}, headers=home)
         f = fetch_done()
-        check("a second run finds nothing left to do", f["run"]["media_total"] == 0 and f["run"]["downloaded"] == 0, str(f["run"]))
+        p = call("GET", "/fetch/progress", headers=home)
+        check("a second run finds nothing left to do, and the line that says how far a run is has nothing to count",
+              f["run"]["media_total"] == 0 and f["run"]["downloaded"] == 0 and p["running"] is False and (p["done"], p["total"]) == (0, 0)
+              and p["phase"] in ("collections", "collection_media"), str(f["run"]) + str(p))
         # Every extra is asked for as well: the titles are gone through once more, and what is there is not downloaded twice.
         call("PUT", "/settings", {"fetch.media": ["trailer", "extras", "theme"]}, headers=home)
         waiting = call("GET", "/fetch", headers=home)["media"]["waiting"]
@@ -2620,9 +2633,65 @@ def main():
         check("pinning is refused to a stranger the server does not let in, and offered to whoever watches",
               call("POST", "/calendar/wanted", {"tmdb": PINNED["id"]}).get("http_error") in (401, 403)
               and call("GET", f"/calendar/films?from={PINNED['date']}&to={PINNED['date']}", headers=home).get("can_pin") is True)
+        # A look at the film before it is pinned: what TMDB tells of it, and its trailer, pulled the moment it is asked for.
+        glance_path = f"/calendar/films/{PINNED['id']}"
+        glance_first = call("GET", glance_path, headers=home)
+        glance = glance_first
+        for _ in range(200):
+            if (glance.get("trailer") or {}).get("state") not in ("queued", "running"):
+                break
+            time.sleep(0.2)
+            glance = call("GET", glance_path, headers=home)
+        glance_ru = glance.get("title") == PINNED["ru"]
+        glance_trailer = glance.get("trailer") or {}
+        glance_clip = (call("GET", glance_trailer["url"][len("/api/v1"):], headers={**home, "Range": "bytes=0-99"}, raw=True)
+                       if glance_trailer.get("url") else (0, {}, b""))
+        glance_jobs = [j for j in call("GET", "/pulls", headers=home)["jobs"] if j["what"] == "look"]
+        check("a film of the calendar is looked at before it is pinned: what TMDB tells of it, and its trailer pulled at once, ahead of every other download",
+              call("GET", glance_path).get("http_error") in (401, 403)
+              and (glance_first.get("trailer") or {}).get("state") in ("queued", "running", "ready")
+              and glance.get("title") == PINNED["ru" if glance_ru else "en"]
+              and glance.get("overview") == ("Он ещё не вышел." if glance_ru else "It is not out yet.")
+              and glance.get("date") == PINNED["date"] and glance.get("runtime") == 101 and glance.get("rating") == PINNED["rating"]
+              and glance.get("directors") == ["Ana Lumen"] and [c["name"] for c in glance.get("cast", [])] == ["Marek Oleander"]
+              and glance.get("item") is None and glance.get("pinned") is False and glance.get("can_pin") is True
+              and glance_trailer.get("state") == "ready" and glance_trailer.get("name") == "Teaser Trailer"
+              and glance_clip[0] == 206 and glance_clip[1].get("Content-Type") == "video/mp4" and len(glance_clip[2]) == 100
+              and len(glance_jobs) == 1 and glance_jobs[0]["state"] == "done" and glance_jobs[0].get("now") is True and glance_jobs[0]["auto"] is False,
+              str(glance)[:500] + str(glance_clip[0]) + str(glance_jobs))
+        glance_backdrop = call("GET", (glance.get("backdrop") or "/api/v1/nowhere")[len("/api/v1"):], headers=home, raw=True)
+        check("its pictures come larger than a card's, in the sizes there are",
+              glance_backdrop[0] == 200 and glance_backdrop[1].get("Content-Type") == "image/jpeg" and "size=w780" in (glance.get("backdrop") or "")
+              and call("GET", "/calendar/picture?path=/pinned-backdrop.jpg&size=original", headers=home).get("http_error") == 400
+              and any(p.startswith("/t/p/w780/pinned-backdrop.jpg") for p in StandIn.seen), str(glance_backdrop[0]) + str(glance.get("backdrop")))
+        glance_away = call("DELETE", glance_path + "/trailer", headers=home)
+        check("looking away stops only a trailer that still waited for its turn", glance_away == {"ok": True, "stopped": 0}
+              and call("GET", glance_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):], headers=home, raw=True)[0] == 200, str(glance_away))
+        # An adult PIN set while the film is looked at: rated for thirteen and up, it asks for a PIN that lets twelve through.
+        glance_url = glance_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):]
+        glance_pin = call("PUT", "/pin", {"pin": "2468", "age": 12}, headers=home)
+        glance_held = call("GET", glance_path, headers=home).get("trailer") or {}
+        glance_refused = call("GET", glance_url, headers=home, raw=True)[0]
+        call("PUT", "/pin", {"age": 13, "current": "2468"}, headers=home)
+        glance_let = call("GET", glance_path, headers=home).get("trailer") or {}
+        glance_let_clip = call("GET", glance_url, headers=home, raw=True)[0]
+        glance_unpin = call("DELETE", "/pin", {"pin": "2468"}, headers=home)
+        check("under an adult PIN, a film rated for older plays no trailer before it is pinned: neither offered nor handed out; one the PIN's age lets through plays",
+              glance.get("certification") == "PG-13" and glance_pin.get("on") is True
+              and glance_held.get("state") == "none" and "PIN" in (glance_held.get("why") or "") and not glance_held.get("url") and glance_refused == 403
+              and glance_let.get("state") == "ready" and glance_let_clip == 200 and glance_unpin.get("on") is False,
+              str(glance.get("certification")) + str(glance_pin) + str(glance_held) + str(glance_refused) + str(glance_let) + str(glance_let_clip))
         pinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
         pin_id = pinned.get("item")
         pin_page = call("GET", f"/items/{pin_id}", headers=home)
+        glance_after = call("GET", glance_path, headers=home)
+        glance_adopted = [f for f in pin_page.get("extras", []) if f.get("origin") == "youtube:pinTrailerA"]
+        check("pinned, the trailer it was looked at with is its own at once, and is not pulled a second time",
+              pinned.get("trailer_there") is True and len(glance_adopted) == 1
+              and glance_adopted[0].get("extra_type") == "trailer" and glance_adopted[0].get("label") == "Teaser Trailer"
+              and "youtube:pinTrailerA" not in [j["key"] for j in call("GET", f"/pulls?item={pin_id}", headers=home)["jobs"]]
+              and glance_after.get("item") == pin_id and glance_after.get("pinned") is True and (glance_after.get("trailer") or {}).get("state") == "none",
+              str(pinned) + str(pin_page.get("extras"))[:300] + str(glance_after)[:200])
         check("a film the library lacks is pinned from the calendar: a title in the first library of films, with TMDB's details and artwork, and no film",
               pinned.get("created") is True and pin_page.get("wanted") is True and pin_page.get("library_id") == movie_libs[0]
               and pin_page.get("title") == PINNED["en"] and pin_page.get("release_date") == PINNED["date"] and pin_page.get("rating") == PINNED["rating"]

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A look at a film on the release calendar.** A press on a film the library lacks opens a window: what TMDB tells of it (story, the day it comes out, length, score, rating, director, the first of its cast) and its trailer, which the server starts pulling the moment the window opens and which plays there as soon as it is down. **Pin** in the window keeps the film, and the trailer looked at is the pinned film's own at once (`GET /calendar/films/{tmdb}`, its `/trailer`, and `size=` for the calendar's pictures). Under an adult PIN, a film rated for older than its age plays no trailer in the window: pinned, its page asks for the PIN.
+- **Several genres at once.** `/items?genre=` takes several names with `|` between them and lists the titles of any of them.
+
+### Changed
+
+- **Genres are one button in the bar over the films.** The row of genres under the sorting is gone: a **Genres** button stands in the same row, says which genres are chosen and is lit while any is. Pressed, it opens the list under the bar, where any number can be chosen; pressed again, it folds it away.
+- **Trailers someone is waiting for do not wait.** Downloads still come one at a time, those someone chose before those of a run over the library; but the trailer of a film looked at on the calendar, and the first trailer of a film just pinned, go before every other and come down beside the download that is under way.
+- A genre's count is what choosing it lists: a film the library has twice is counted once.
+
+### Fixed
+
+- **No more "Getting trailers, extras and music: 0 of 0 titles".** After its films, a fetch goes on to the series, studios and people they belong to, and to videos of them, which can take long and counts no titles; the line over the films said "0 of 0" all that while. It now shows only while titles are left to count, and Settings says what the run is doing instead (`phase` is `collections` or `collection_media` then).
+
 ## 0.4.1
 
 The first release with programs to download: 0.4.0's tag was set before its version was, and nothing was built from it. All of 0.4.0 below comes with it.

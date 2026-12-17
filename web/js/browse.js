@@ -1,4 +1,4 @@
-// Browsing tiles: the bar over a grid (films or shows, the order, only unwatched, a genre), the dice that picks a
+// Browsing tiles: the bar over a grid (films or shows, the order, genres, only unwatched), the dice that picks a
 // title at random and starts it, and the folded "Continue watching" over the start page's tiles.
 
 import { api } from './api.js';
@@ -34,9 +34,25 @@ export const prefs = {
   set(key, value) { try { localStorage.setItem(`home.${key}`, value); } catch { /* storage unavailable */ } },
 };
 
+/** The genres a list is narrowed to, as its address has them: names with `|` between them. */
+export const genresOf = (text) => (text || '').split('|').map((g) => g.trim()).filter(Boolean);
+
+// The list of genres under the bar: whether it is open, and the genre pressed last. The page is drawn again at
+// every pick, so both are kept here: the list stays open, and the keyboard stays on the genre that was pressed.
+let genresOpen = false;
+let genrePressed = null;
+
+/** Runs `fn` once `el` is on the page: a bar is built before the page it belongs to is shown. */
+function onceShown(el, fn, tries = 240) {
+  if (el.isConnected) fn();
+  else if (tries > 0) requestAnimationFrame(() => onceShown(el, fn, tries - 1));
+}
+
 /**
- * The bar over a grid of tiles. Everything is one press: films or shows; the order (title, year, rating, date added;
- * pressed again it turns round); only what is not watched yet; the dice. A row of genres follows. `state` holds the
+ * The bar over a grid of tiles, in one row. Everything is one press: films or shows; the order (title, year, rating,
+ * date added; pressed again it turns round); the genres; only what is not watched yet; the dice. Genres are one
+ * button that says which are chosen: pressed, it opens the list of them under the bar, where any number can be
+ * chosen (the tiles are then the titles of any of them), and pressed again it folds the list away. `state` holds the
  * current values, `change(partial)` gets what changed.
  */
 export function filterBar(state, change, { kinds = [], genres = [], onLucky = null } = {}) {
@@ -59,19 +75,54 @@ export function filterBar(state, change, { kinds = [], genres = [], onLucky = nu
       () => change(on ? { order: order === 'asc' ? 'desc' : 'asc' } : { sort: key, order: defaultOrder(key) }),
       { after: on ? icon(order === 'asc' ? 'up' : 'down') : null, aria: on ? `${names[key][0]}, ${way}` : t`Sort by ${names[key][0].toLowerCase()}` });
   })));
+  // A genre the address names that the list does not have (none of its titles are left) can still be taken off.
+  const asked = genresOf(state.genre);
+  const every = [...genres, ...asked.filter((name) => !genres.some((g) => g.name === name)).map((name) => ({ name, count: 0 }))];
+  const chosen = every.filter((g) => asked.includes(g.name)).map((g) => g.name);
+  const list = every.length > 1 || chosen.length ? genreList(every, chosen, change) : null;
   bar.append(h('div', { class: 'pills' },
+    list ? list.button : null,
     pill(t('Unwatched'), 'unseen', !!state.unwatched, () => change({ unwatched: !state.unwatched }), { aria: t('Only what is not watched yet') }),
     onLucky ? pill(t('I’m lucky'), 'dice', false, (e) => onLucky(e.currentTarget), { cls: 'lucky', aria: t('I’m lucky: start something at random') }) : null));
-  const out = h('div', { class: 'filter-wrap' }, bar);
-  if (genres.length > 1) {
-    out.append(h('div', { class: 'genre-row', role: 'group', 'aria-label': t('Genre') },
-      h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(!state.genre), onclick: () => change({ genre: '' }) }, t('All genres')),
-      genres.map((g) => h('button', {
-        type: 'button', class: 'chip-btn', 'aria-pressed': String(state.genre === g.name),
-        onclick: () => change({ genre: state.genre === g.name ? '' : g.name }),
-      }, g.name, h('span', { class: 'n' }, String(g.count))))));
+  return h('div', { class: 'filter-wrap' }, bar, list ? list.panel : null);
+}
+
+/**
+ * The genres as one button of the bar and the list it opens under it. The button names what is chosen ("Genres",
+ * "Comedy", "Comedy, Family", "Comedy +2") and is lit while anything is; in the list every genre is a press on or
+ * off, and "All genres" takes them all off.
+ */
+function genreList(every, chosen, change) {
+  const set = (names, pressed) => {
+    genrePressed = pressed;
+    // In the order of the list, whatever order they were pressed in.
+    change({ genre: every.filter((g) => names.includes(g.name)).map((g) => g.name).join('|') });
+  };
+  const all = h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(!chosen.length), onclick: () => set([], '') }, t('All genres'));
+  const chips = every.map((g) => {
+    const on = chosen.includes(g.name);
+    return h('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(on), 'data-genre': g.name,
+      onclick: () => set(on ? chosen.filter((name) => name !== g.name) : [...chosen, g.name], g.name) },
+    g.name, g.count ? h('span', { class: 'n' }, String(g.count)) : null);
+  });
+  const panel = h('div', { class: 'genre-list', id: 'genre-list', role: 'group', 'aria-label': t('Genres'), hidden: !genresOpen }, all, chips);
+  const label = !chosen.length ? t('Genres') : chosen.length <= 2 ? chosen.join(', ') : `${chosen[0]} +${chosen.length - 1}`;
+  const said = chosen.length ? t('Genres: {0}', chosen.join(', ')) : t('Genres');
+  const button = h('button', {
+    type: 'button', class: `pill genres${chosen.length ? ' on' : ''}`, 'aria-expanded': String(genresOpen), 'aria-controls': 'genre-list', title: said, 'aria-label': said,
+    onclick: () => {
+      genresOpen = !genresOpen;
+      panel.hidden = !genresOpen;
+      button.setAttribute('aria-expanded', String(genresOpen));
+    },
+  }, icon('tag'), h('span', { class: 'pill-label' }, label), h('span', { class: 'chev' }, icon('chevron')));
+  if (genresOpen && genrePressed !== null) {
+    // Drawn again after a press: the keyboard is put back on the genre that was pressed.
+    const again = genrePressed ? chips.find((c) => c.dataset.genre === genrePressed) : all;
+    if (again) onceShown(again, () => again.focus({ preventScroll: true }));
   }
-  return out;
+  genrePressed = null;
+  return { button, panel };
 }
 
 /**
