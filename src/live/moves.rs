@@ -330,7 +330,7 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     match std::fs::rename(from, to) {
         Ok(()) => return Ok(()),
-        Err(e) if e.raw_os_error() != Some(libc::EXDEV) => return Err(e),
+        Err(e) if !crate::os::other_disk(&e) => return Err(e),
         Err(_) => {}
     }
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

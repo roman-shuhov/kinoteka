@@ -27,6 +27,7 @@ mod live;
 mod media;
 mod model;
 mod ops;
+mod os;
 mod outside;
 mod passes;
 mod pin;
@@ -223,19 +224,8 @@ fn read_password(prompt: &str) -> Result<String> {
     let read_hidden = |prompt: &str| -> Result<String> {
         eprint!("{prompt}");
         std::io::stderr().flush()?;
-        // SAFETY: plain termios calls on our own standard input.
-        let mut term: libc::termios = unsafe { std::mem::zeroed() };
-        let have = unsafe { libc::tcgetattr(0, &mut term) } == 0;
-        if have {
-            let mut quiet = term;
-            quiet.c_lflag &= !libc::ECHO;
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) };
-        }
         let mut line = String::new();
-        let read = std::io::stdin().lock().read_line(&mut line);
-        if have {
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &term) };
-        }
+        let read = os::without_echo(|| std::io::stdin().lock().read_line(&mut line));
         eprintln!();
         read?;
         Ok(line.trim_end_matches(['\r', '\n']).to_string())
@@ -250,9 +240,7 @@ fn read_password(prompt: &str) -> Result<String> {
 /// The data folder: the one that was asked for, or the default for this user.
 fn data_dir(args: &ServeArgs) -> PathBuf {
     args.data.clone().unwrap_or_else(|| {
-        // SAFETY: no arguments, no failure mode.
-        let root = unsafe { libc::geteuid() } == 0;
-        datadir::default_dir(&|key| std::env::var(key).ok(), std::path::Path::new("data/kinoteka.db").exists(), root)
+        datadir::default_dir(&|key| std::env::var(key).ok(), std::path::Path::new("data/kinoteka.db").exists(), os::is_root())
     })
 }
 
@@ -388,16 +376,14 @@ fn real_main() -> Result<()> {
     if !matches!(cli.command, None | Some(Command::Serve)) {
         // One-shot commands print to a terminal or a pipe: end quietly when
         // the reader goes away (`kinoteka user list | head`) instead of failing loudly.
-        // SAFETY: restores the default action for one signal, before any thread exists.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        os::quiet_pipes();
     }
     match cli.command {
         None | Some(Command::Serve) => serve(cli.serve),
         Some(Command::Keygen { out }) => {
             let (private, public) = update::keygen()?;
             std::fs::write(&out, format!("{private}\n")).with_context(|| format!("writing {}", out.display()))?;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
+            os::keep_private(&out)?;
             println!("Private key written to {} — keep it secret and offline.", out.display());
             println!("Public key (add this line to keys/release.pub before building):\n{public}");
             Ok(())
@@ -533,13 +519,14 @@ fn serve(args: ServeArgs) -> Result<()> {
         db.set_setting("server.name", &demo.plan.name)?;
     }
 
+    // Whatever the server starts from here on (ffmpeg, yt-dlp) ends when it does.
+    os::end_with_us();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let restart = runtime.block_on(run(cfg, db, net_policy))?;
     // Give streaming connections a moment, then drop everything.
     runtime.shutdown_timeout(Duration::from_secs(2));
     if let Some(exe) = restart {
-        use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+        let err = os::become_program(&exe);
         anyhow::bail!("could not restart into {}: {err}", exe.display());
     }
     Ok(())
@@ -782,10 +769,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     let shutdown = {
         let (app, restarting) = (app.clone(), restarting.clone());
         async move {
-            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => tracing::info!("stopping"),
-                _ = term.recv() => tracing::info!("stopping"),
+                _ = os::told_to_stop() => tracing::info!("stopping"),
                 _ = app.restart.notified() => restarting.store(true, Ordering::SeqCst),
             }
         }

@@ -1,0 +1,48 @@
+# The server on Windows, while its port there is being made. Builds it on a Windows machine, runs the tests of what
+# it asks of Windows itself, starts it and asks it a few things; then runs every other test, to show what else is
+# still different there. By hand only (Actions → Windows → Run workflow): it joins CI, and the releases get a
+# Windows program, once the whole server is known to work on Windows.
+name: Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked
+      - name: What it asks of Windows itself
+        run: cargo test --locked os::
+      - name: Start it and ask
+        run: |
+          set -euo pipefail
+          program=target/debug/kinoteka.exe
+          "$program" --version
+          data=$(mktemp -d)
+          # Without ffmpeg here the server says it cannot convert or analyse anything, and answers all the same.
+          "$program" --data "$data" --bind 127.0.0.1:18500 --offline > "$data.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 120); do curl -fsS http://127.0.0.1:18500/api/v1/ping > /dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18500/api/v1/ping || { cat "$data.log"; exit 1; }
+          echo
+          curl -fsS -o /dev/null -w "the web client: %{http_code}, %{size_download} bytes\n" http://127.0.0.1:18500/
+          curl -fsS -o /dev/null -w "its script: %{http_code}, %{size_download} bytes\n" http://127.0.0.1:18500/js/app.js
+          kill "$pid"
+          wait "$pid" || true
+          echo "--- what the server said"
+          cat "$data.log"
+      - name: Every other test, to see what else differs on Windows
+        continue-on-error: true
+        run: cargo test --locked 2>&1 | grep -E "^test .*FAILED|^test result|panicked at|^failures:|^    [a-z_:]+$" | head -150

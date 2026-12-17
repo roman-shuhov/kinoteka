@@ -312,17 +312,16 @@ pub struct Disk {
 
 /// The disks a list of folders is on, each once: folders on the same disk are told together.
 pub fn disks(places: &[(String, PathBuf)]) -> Vec<Disk> {
-    use std::os::unix::fs::MetadataExt;
-    let mut out: Vec<(Option<u64>, Disk)> = Vec::new();
+    let mut out: Vec<(Option<String>, Disk)> = Vec::new();
     for (what, path) in places {
-        let device = std::fs::metadata(path).ok().map(|m| m.dev());
+        let device = crate::os::disk_of(path);
         if let Some((_, disk)) = out.iter_mut().find(|(d, _)| device.is_some() && *d == device) {
             if !disk.holds.contains(what) {
                 disk.holds.push(what.clone());
             }
             continue;
         }
-        let space = device.and_then(|_| crate::util::disk_space(path));
+        let space = device.as_ref().and_then(|_| crate::util::disk_space(path));
         out.push((
             device,
             Disk {
@@ -338,17 +337,7 @@ pub fn disks(places: &[(String, PathBuf)]) -> Vec<Disk> {
 
 /// How busy the machine is and how much memory the server holds, where the system tells.
 pub fn machine() -> Value {
-    let load: Option<Vec<f64>> = std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .map(|s| s.split_whitespace().take(3).filter_map(|n| n.parse().ok()).collect())
-        .filter(|l: &Vec<f64>| l.len() == 3);
-    // SAFETY: no arguments but a constant, no failure mode but a negative answer.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let memory: Option<u64> = std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|s| s.split_whitespace().nth(1).and_then(|pages| pages.parse::<u64>().ok()))
-        .filter(|_| page > 0)
-        .map(|pages| pages * page as u64);
+    let (load, memory) = (crate::os::load(), crate::os::own_memory());
     json!({ "load": load, "cores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "memory": memory })
 }
 

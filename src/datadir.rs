@@ -15,10 +15,12 @@
 //! folder you made yourself keeps belonging to you.
 
 use anyhow::{bail, Context, Result};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The folder used when neither `--data` nor `KINOTEKA_DATA` says otherwise.
+#[cfg(unix)]
 pub fn default_dir(env: &dyn Fn(&str) -> Option<String>, existing_local: bool, root: bool) -> PathBuf {
     let set = |key: &str| env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     // systemd's StateDirectory=, possibly several separated by colons. A
@@ -42,7 +44,19 @@ pub fn default_dir(env: &dyn Fn(&str) -> Option<String>, existing_local: bool, r
     }
 }
 
+/// On Windows: a `./data` folder from an earlier run if there is one, else `Kinoteka` under the user's own
+/// application data (`%LOCALAPPDATA%`), which only that user may open.
+#[cfg(windows)]
+pub fn default_dir(env: &dyn Fn(&str) -> Option<String>, existing_local: bool, _root: bool) -> PathBuf {
+    let set = |key: &str| env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    match set("LOCALAPPDATA").filter(|_| !existing_local) {
+        Some(base) => Path::new(&base).join("Kinoteka"),
+        None => PathBuf::from("./data"),
+    }
+}
+
 /// `1000` or `1000:1000`. Root (`0`) means "stay as started".
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn parse_run_as(text: &str) -> Result<Option<(u32, u32)>> {
     let text = text.trim();
     if text.is_empty() {
@@ -60,6 +74,7 @@ pub fn parse_run_as(text: &str) -> Result<Option<(u32, u32)>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub enum Plan {
     /// Keep running as the user the server was started as.
     Stay,
@@ -70,6 +85,7 @@ pub enum Plan {
 
 /// Decides who the server runs as. `owner` is the data folder's owner, or
 /// `None` when it does not exist yet.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn plan(euid: u32, owner: Option<(u32, u32)>, run_as: Option<(u32, u32)>, user_namespace: bool) -> Plan {
     if euid != 0 {
         return Plan::Stay;
@@ -89,6 +105,7 @@ pub fn plan(euid: u32, owner: Option<(u32, u32)>, run_as: Option<(u32, u32)>, us
     }
 }
 
+#[cfg(unix)]
 fn in_user_namespace() -> bool {
     match std::fs::read_to_string("/proc/self/uid_map") {
         Ok(map) => {
@@ -100,19 +117,23 @@ fn in_user_namespace() -> bool {
 }
 
 /// Folders that are never given away, whatever `--data` says.
+#[cfg(unix)]
 const NOT_OURS: &[&str] = &[
     "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys",
     "/tmp", "/usr", "/var",
 ];
 
 /// A hand-over that must not happen, as opposed to one the storage cannot do.
+#[cfg(unix)]
 #[derive(Debug)]
 struct Refused(String);
+#[cfg(unix)]
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
+#[cfg(unix)]
 impl std::error::Error for Refused {}
 
 /// Gives the data folder to a user. This runs as root, so it is careful:
@@ -120,6 +141,7 @@ impl std::error::Error for Refused {}
 /// followed, and the contents are only touched when the folder is ours
 /// (it holds our database) — a folder with other things in it keeps them as
 /// they are.
+#[cfg(unix)]
 fn hand_over(dir: &Path, uid: u32, gid: u32) -> Result<()> {
     let dir = std::fs::canonicalize(dir).with_context(|| format!("resolving {}", dir.display()))?;
     if NOT_OURS.iter().any(|p| dir == Path::new(p)) {
@@ -139,6 +161,7 @@ fn hand_over(dir: &Path, uid: u32, gid: u32) -> Result<()> {
 }
 
 /// Gives up root for good.
+#[cfg(unix)]
 fn become_user(uid: u32, gid: u32, home: &Path) -> Result<()> {
     // SAFETY: plain libc calls on our own process, made before any thread is started.
     unsafe {
@@ -168,6 +191,28 @@ fn become_user(uid: u32, gid: u32, home: &Path) -> Result<()> {
 /// Makes the data folder ready and settles who the server runs as. With
 /// `create` off (the account commands) nothing is created. Returns a line
 /// for the log when the user changed.
+#[cfg(not(unix))]
+pub fn enter(dir: &Path, create: bool) -> Result<Option<String>> {
+    // The server runs as whoever started it, here: there is nobody to become and nothing to hand over.
+    if create {
+        std::fs::create_dir_all(dir).with_context(|| format!("could not create the data folder {}", dir.display()))?;
+        // Find out now, with a useful message, not later with a database error.
+        let probe = dir.join(format!(".kinoteka-write-test-{}", std::process::id()));
+        if let Err(e) = std::fs::write(&probe, b"") {
+            bail!(
+                "the data folder {} cannot be written to ({e}). Start the server as someone who may write there, or choose another folder with --data",
+                dir.display()
+            );
+        }
+        let _ = std::fs::remove_file(&probe);
+    }
+    Ok(None)
+}
+
+/// Makes the data folder ready and settles who the server runs as. With
+/// `create` off (the account commands) nothing is created. Returns a line
+/// for the log when the user changed.
+#[cfg(unix)]
 pub fn enter(dir: &Path, create: bool) -> Result<Option<String>> {
     // SAFETY: no arguments, no failure mode.
     let euid = unsafe { libc::geteuid() };

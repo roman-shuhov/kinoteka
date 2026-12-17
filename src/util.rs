@@ -290,11 +290,10 @@ pub fn url_encode(text: &str) -> String {
 
 /// The name of the user the server runs as, for messages ("kinoteka", or "user 1000" when it has no name here).
 pub fn whoami() -> String {
-    // SAFETY: no arguments, no failure mode.
-    let uid = unsafe { libc::geteuid() };
-    user_name(uid, &std::fs::read_to_string("/etc/passwd").unwrap_or_default())
+    crate::os::user()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn user_name(uid: u32, passwd: &str) -> String {
     passwd
         .lines()
@@ -307,33 +306,12 @@ pub fn user_name(uid: u32, passwd: &str) -> String {
 /// Docker and Podman both leave a marker; a container only sees what was mounted into it.
 /// The size of the disk that holds `path`, and the bytes this server can still write on it, where the system tells.
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `path` is a C string that outlives the call, and `stat` is a statvfs the call may write to.
-    let stat = unsafe {
-        let mut stat: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
-            return None;
-        }
-        stat
-    };
-    let block = stat.f_frsize as u64;
-    Some(((stat.f_blocks as u64).saturating_mul(block), (stat.f_bavail as u64).saturating_mul(block)))
+    crate::os::disk_space(path)
 }
 
 /// Bytes this server can still write on the disk that holds `path`, where the system tells.
 pub fn free_space(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `path` is a C string that outlives the call, and `stat` is a statvfs the call may write to.
-    let stat = unsafe {
-        let mut stat: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
-            return None;
-        }
-        stat
-    };
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    crate::os::disk_space(path).map(|(_, free)| free)
 }
 
 pub fn in_container() -> bool {
@@ -424,14 +402,9 @@ mod folder_tests {
 }
 
 /// The computer's memory in megabytes, or as much of it as this process is allowed (a container's limit), where
-/// Linux says; `None` elsewhere.
+/// the system says.
 pub fn memory_mb() -> Option<u64> {
-    let total = std::fs::read_to_string("/proc/meminfo")
-        .ok()?
-        .lines()
-        .find_map(|l| l.strip_prefix("MemTotal:"))
-        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
-        .map(|kb| kb / 1024)?;
+    let total = crate::os::memory_mb()?;
     // cgroup v2, then v1: "max" (or a huge number) where there is no limit.
     let limit = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
         .iter()

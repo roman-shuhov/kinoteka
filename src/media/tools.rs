@@ -307,18 +307,9 @@ fn encoder_cores(cores: usize) -> f64 {
     }
 }
 
-/// The CPU, by name: Linux says it differently on Intel, AMD and ARM machines.
+/// The CPU, by name.
 fn cpu_name() -> String {
-    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    let mut names: Vec<&str> = info
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .filter(|(k, _)| matches!(k.trim(), "model name" | "Model" | "Hardware" | "CPU part" | "cpu model"))
-        .map(|(_, v)| v.trim())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names.join(", ")
+    crate::os::cpu_name()
 }
 
 /// Seconds of CPU the encoder spends on the test, stopped once it has spent more than `budget`.
@@ -333,50 +324,32 @@ fn time_encoder(ffmpeg: &Path, budget: f64) -> Timed {
         .stderr(Stdio::null())
         .spawn();
     let Ok(child) = spawned else { return Timed::Failed };
-    let pid = child.id() as libc::pid_t;
+    let pid = child.id();
     let done = Arc::new(AtomicBool::new(false));
     let slow = Arc::new(AtomicBool::new(false));
     let (flag, too_slow) = (done.clone(), slow.clone());
     std::thread::spawn(move || {
         let started = Instant::now();
         while !flag.load(Ordering::SeqCst) {
-            let over = cpu_of(pid).is_some_and(|cpu| cpu > budget);
+            let over = crate::os::cpu_seconds(pid).is_some_and(|cpu| cpu > budget);
             if over || started.elapsed() > Duration::from_secs(120) {
                 too_slow.store(over, Ordering::SeqCst);
-                // SAFETY: signalling our own child process, which has not been waited for yet.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+                // Our own child, which has not been waited for yet.
+                crate::os::kill(pid);
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let mut status = 0;
-    // SAFETY: an all-zero rusage is a valid value for wait4 to fill in.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: waiting for our own child, with pointers to the two locals above.
-    let waited = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    let cpu = crate::os::wait_for_cpu(child);
     done.store(true, Ordering::SeqCst);
-    // Reaped above: dropping the handle closes it and waits for nothing.
-    drop(child);
     if slow.load(Ordering::SeqCst) {
         return Timed::TooSlow;
     }
-    if waited != pid || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
-        return Timed::Failed;
+    match cpu {
+        Some(seconds) => Timed::Took(seconds),
+        None => Timed::Failed,
     }
-    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-    Timed::Took(seconds(usage.ru_utime) + seconds(usage.ru_stime))
-}
-
-/// Seconds of CPU a process has used so far, all its threads together, as Linux counts them.
-fn cpu_of(pid: libc::pid_t) -> Option<f64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // After the program's name, in parentheses that may hold anything: utime and stime, the 12th and 13th fields.
-    let fields: Vec<&str> = stat.get(stat.rfind(')')? + 1..)?.split_whitespace().collect();
-    let ticks = fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?;
-    // SAFETY: no arguments, no failure mode beyond -1, which is caught below.
-    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    (per_second > 0.0).then(|| ticks / per_second)
 }
 
 #[cfg(test)]
@@ -415,9 +388,10 @@ mod speed_tests {
     }
 
     #[test]
-    fn a_process_s_cpu_time_is_read_from_proc() {
-        let mine = cpu_of(std::process::id() as libc::pid_t).expect("this process's own stat");
+    fn a_process_s_cpu_time_is_read() {
+        let mine = crate::os::cpu_seconds(std::process::id()).expect("this process's own time");
         assert!(mine >= 0.0);
-        assert_eq!(cpu_of(-1), None);
+        // No program has this number: Linux stops far below it, and Windows hands out multiples of four.
+        assert_eq!(crate::os::cpu_seconds(u32::MAX), None);
     }
 }

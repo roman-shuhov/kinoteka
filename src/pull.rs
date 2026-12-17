@@ -262,13 +262,13 @@ pub fn search(cfg: &Config, query: &str, max: usize) -> Result<Vec<Found>> {
         .spawn()
         .map_err(|e| AppError::unavailable(format!("yt-dlp could not be started ({e}); install it on the server to find videos")))?;
     let done = Arc::new(AtomicBool::new(false));
-    let (flag, pid) = (done.clone(), child.id() as i32);
+    let (flag, pid) = (done.clone(), child.id());
     std::thread::spawn(move || {
         let started = Instant::now();
         while !flag.load(Ordering::SeqCst) {
             if started.elapsed() > Duration::from_secs(90) {
-                // SAFETY: signalling our own child process.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+                // Our own child, not waited for yet.
+                crate::os::kill(pid);
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -914,13 +914,13 @@ impl PullManager {
 
         // Stop a download that hangs.
         let done = Arc::new(AtomicBool::new(false));
-        let (flag, pid) = (done.clone(), child.id() as i32);
+        let (flag, pid) = (done.clone(), child.id());
         std::thread::spawn(move || {
             let started = Instant::now();
             while !flag.load(Ordering::SeqCst) {
                 if started.elapsed() > JOB_TIMEOUT {
-                    // SAFETY: signalling our own child process.
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    // Our own child, not waited for yet.
+                    crate::os::kill(pid);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(500));

@@ -191,16 +191,10 @@ pub(crate) fn file_name(text: &str) -> String {
 
 /// A moment by the server's own clock, for a file's name: `2026-12-14 21.30`.
 pub(crate) fn local_stamp(at: i64) -> String {
-    // SAFETY: localtime_r writes only to the struct it is handed, and reads nothing of ours.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let secs = at as libc::time_t;
-        if libc::localtime_r(&secs, &mut tm).is_null() {
-            return crate::util::day_of(at);
-        }
-        tm
-    };
-    format!("{:04}-{:02}-{:02} {:02}.{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+    match crate::os::local_time(at) {
+        Some(t) => format!("{:04}-{:02}-{:02} {:02}.{:02}", t.year, t.month, t.day, t.hour, t.minute),
+        None => crate::util::day_of(at),
+    }
 }
 
 /// Where a recording ends up: a folder for its channel, and a file named for the programme and when it was on.
@@ -511,11 +505,8 @@ async fn all_at_once(all: Vec<impl std::future::Future<Output = ()> + Send + 'st
 
 async fn end_gently(mut child: Child) {
     if let Some(pid) = child.id() {
-        // SAFETY: plain kill(2) on a child process we own and have not reaped. Asked to stop, ffmpeg writes out
-        // what it still holds.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
+        // A child of ours that has not been waited for. Asked to stop, ffmpeg writes out what it still holds.
+        crate::os::ask_to_stop(pid);
     }
     if tokio::time::timeout(Duration::from_secs(4), child.wait()).await.is_err() {
         let _ = child.start_kill();

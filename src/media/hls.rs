@@ -201,11 +201,13 @@ fn reckon(most: u64, count: u32, made: u32, bytes: u64) -> u64 {
     (each * count).round() as u64
 }
 
-fn signal(child: &Child, sig: libc::c_int) {
+/// Halts the encoder where it is (`on`), or lets it go on: a child of ours that has not been waited for.
+fn pause(child: &Child, on: bool) {
     if let Some(pid) = child.id() {
-        // SAFETY: plain kill(2) on a child process we own and have not reaped.
-        unsafe {
-            libc::kill(pid as libc::pid_t, sig);
+        if on {
+            crate::os::pause(pid);
+        } else {
+            crate::os::resume(pid);
         }
     }
 }
@@ -477,7 +479,7 @@ impl Session {
                     self.restart(&mut run, mgr, n).await?;
                 } else if run.paused {
                     if let Some(child) = &run.child {
-                        signal(child, libc::SIGCONT);
+                        pause(child, false);
                     }
                     run.paused = false;
                 }
@@ -503,10 +505,10 @@ impl Session {
             } else if let Some(head) = run.head {
                 let ahead = head as i64 - last as i64;
                 if !run.paused && ahead > pace.ahead_max {
-                    signal(run.child.as_ref().unwrap(), libc::SIGSTOP);
+                    pause(run.child.as_ref().unwrap(), true);
                     run.paused = true;
                 } else if run.paused && ahead < pace.ahead_min {
-                    signal(run.child.as_ref().unwrap(), libc::SIGCONT);
+                    pause(run.child.as_ref().unwrap(), false);
                     run.paused = false;
                 }
             }

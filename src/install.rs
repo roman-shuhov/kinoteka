@@ -6,14 +6,18 @@
 //! until it answers. The data folder (`/var/lib/kinoteka`) is created by
 //! systemd itself through `StateDirectory=`.
 
-use anyhow::{bail, Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
 pub const UNIT_PATH: &str = "/etc/systemd/system/kinoteka.service";
 pub const ENV_PATH: &str = "/etc/kinoteka/kinoteka.env";
 /// So that `kinoteka setup` and `kinoteka user …` can be typed anywhere afterwards.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const LINK_PATH: &str = "/usr/local/bin/kinoteka";
 
 /// `NAME=value` lines of a systemd environment file. Quotes around a value are dropped.
@@ -46,6 +50,7 @@ pub fn service_env() -> Vec<(String, String)> {
     std::fs::read_to_string(ENV_PATH).map(|t| parse_env(&t)).unwrap_or_default()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct Options {
     /// The account the service runs as; created when missing.
     pub user: String,
@@ -60,6 +65,7 @@ pub struct Options {
 }
 
 /// The unit, written out in full so that it can be read and changed.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn unit_text(o: &Options, groups: &[&str]) -> String {
     let mut writable = vec![o.prefix.display().to_string()];
     if let Some(data) = &o.data {
@@ -93,6 +99,7 @@ pub fn unit_text(o: &Options, groups: &[&str]) -> String {
     unit
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn env_text(o: &Options) -> String {
     let mut env =
         String::from("# Settings for the Kinoteka service, one NAME=value per line.\n# After a change: systemctl restart kinoteka\n");
@@ -111,6 +118,7 @@ pub fn env_text(o: &Options) -> String {
 /// Whether a folder may be made the service user's: it is not there yet, is
 /// empty, or already holds what `expected` names. Anything else is somebody
 /// else's folder, and handing it over would take it away from them.
+#[cfg(unix)]
 fn ours_to_give(dir: &Path, expected: &[&str]) -> bool {
     match std::fs::read_dir(dir) {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -121,10 +129,12 @@ fn ours_to_give(dir: &Path, expected: &[&str]) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn group_exists(name: &str) -> bool {
     std::fs::read_to_string("/etc/group").is_ok_and(|g| g.lines().any(|l| l.split(':').next() == Some(name)))
 }
 
+#[cfg(unix)]
 fn user_ids(name: &str) -> Option<(u32, u32)> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
     let line = passwd.lines().find(|l| l.split(':').next() == Some(name))?;
@@ -132,10 +142,12 @@ fn user_ids(name: &str) -> Option<(u32, u32)> {
     Some((f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?))
 }
 
+#[cfg(unix)]
 struct Steps {
     dry_run: bool,
 }
 
+#[cfg(unix)]
 impl Steps {
     fn note(&self, text: &str) {
         println!("{} {text}", if self.dry_run { "would:" } else { "  ✓" });
@@ -154,9 +166,24 @@ impl Steps {
     }
 }
 
+/// What `install` and `uninstall` answer where there is no systemd to set the server up with.
+#[cfg(not(unix))]
+const NOT_HERE: &str = "`kinoteka install` sets the server up as a systemd service, which this system does not have. \
+                        On Windows the installer (install.ps1) makes it start with Windows; started by hand, kinoteka.exe runs until its window is closed";
+
+#[cfg(not(unix))]
+pub fn install(_o: &Options) -> Result<()> {
+    bail!(NOT_HERE)
+}
+
+#[cfg(not(unix))]
+pub fn uninstall(_prefix: &Path, _dry_run: bool) -> Result<()> {
+    bail!(NOT_HERE)
+}
+
+#[cfg(unix)]
 pub fn install(o: &Options) -> Result<()> {
-    // SAFETY: no arguments, no failure mode.
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = crate::os::is_root();
     if !o.dry_run {
         if !root {
             bail!("installing a service needs root: run it with sudo");
@@ -319,9 +346,9 @@ pub fn install(o: &Options) -> Result<()> {
 }
 
 /// Stops and removes the service. The library's data and settings are kept.
+#[cfg(unix)]
 pub fn uninstall(prefix: &Path, dry_run: bool) -> Result<()> {
-    // SAFETY: no arguments, no failure mode.
-    if !dry_run && unsafe { libc::geteuid() } != 0 {
+    if !dry_run && !crate::os::is_root() {
         bail!("removing a service needs root: run it with sudo");
     }
     let steps = Steps { dry_run };
@@ -415,6 +442,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), wanted, "packaging/kinoteka.service is out of date");
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_its_own_folders_are_handed_over() {
         let tmp = tempfile::tempdir().unwrap();

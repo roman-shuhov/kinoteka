@@ -52,18 +52,7 @@ fn inside(path: &str, roots: &[String]) -> bool {
 
 /// Whether the server may take files out of this folder, and if not, why.
 fn may_change(dir: &FsPath) -> std::result::Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return Err("its name cannot be used".into()) };
-    // SAFETY: `c` is a C string that outlives the call.
-    if unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0 {
-        return Ok(());
-    }
-    let e = std::io::Error::last_os_error();
-    Err(match e.raw_os_error() {
-        Some(libc::EROFS) => "it is on a disk that is mounted read-only".into(),
-        Some(libc::EACCES) | Some(libc::EPERM) => "the server's user has no right to change it".into(),
-        _ => e.to_string(),
-    })
+    crate::os::may_change(dir)
 }
 
 fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {

@@ -21,7 +21,6 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -361,7 +360,7 @@ pub fn install(exe: &Path, bundle: &Bundle) -> Result<()> {
     {
         let mut f = std::fs::File::create(&staged).with_context(|| format!("writing to {}", dir.display()))?;
         f.write_all(&bundle.binary)?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        crate::os::make_runnable(&f)?;
         f.sync_all()?;
     }
     // The bytes are signed, so running them is safe; make sure they also work

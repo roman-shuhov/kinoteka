@@ -738,6 +738,8 @@ pub fn walk_personal(root: &Path, photos: bool, out: &mut Vec<FoundItem>) {
 mod tests {
     use super::*;
 
+    // Links that lead nowhere and folders locked by their mode: Unix's.
+    #[cfg(unix)]
     #[test]
     fn what_cannot_be_read_is_reported_not_passed_over() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1016,6 +1018,8 @@ mod tests {
         assert_eq!(part2.files[0].sidecars.len(), 1);
     }
 
+    // A name of bytes that are no text: Windows keeps names as text, so only a Unix disk can hold one.
+    #[cfg(unix)]
     #[test]
     fn names_that_are_not_text_are_left_out_and_counted() {
         use std::os::unix::ffi::OsStrExt;

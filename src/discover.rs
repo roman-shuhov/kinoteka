@@ -81,11 +81,7 @@ pub fn daemon() -> Result<&'static mdns_sd::ServiceDaemon, String> {
 
 /// This machine's name, as an mDNS host name may have it.
 fn host_name() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: the buffer is valid for its whole length, and gethostname writes no more than that.
-    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) } == 0;
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    let name = if ok { String::from_utf8_lossy(&buf[..end]).into_owned() } else { String::new() };
+    let name = crate::os::host_name();
     let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
     clean.trim_matches('-').to_string()
 }

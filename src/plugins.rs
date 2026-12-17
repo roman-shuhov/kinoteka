@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::{HashMap, VecDeque};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -158,7 +157,7 @@ fn parse_header(text: &str) -> Header {
 
 fn command_for(path: &Path) -> Option<Vec<String>> {
     let p = path.to_string_lossy().into_owned();
-    let executable = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false);
+    let executable = crate::os::is_runnable(path);
     if executable {
         return Some(vec![p]);
     }
