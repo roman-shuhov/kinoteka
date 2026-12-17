@@ -27,6 +27,12 @@
 
   nav.back = function () {
     if (nav.stack.length < 2) {
+      // An LG set asks by itself ("Do you want to exit the app?") when an app leaves with Back, so the app does
+      // not ask first: asking twice is what the set showed when both did.
+      if (KT.platform.name === 'webos' && window.PalmSystem) {
+        KT.platform.exit();
+        return;
+      }
       KT.ask(t('Leave Kinoteka?'), [t('Stay'), t('Leave')]).then(function (answer) {
         if (answer === 1) KT.platform.exit();
       });

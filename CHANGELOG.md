@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Leaving from an LG television asked twice.** Back on the television pages' first page asked *Leave Kinoteka?*, and then the set asked *Do you want to exit the app?* as well (seen on webOS 23 in LG's webOS Cloud Test Lab). On an LG set the pages now leave at once and the set's own question is the only one; Samsung sets and browsers still ask in the page.
+
 ## 0.4.1
 
 The first release with programs to download: 0.4.0's tag was set before its version was, and nothing was built from it. All of 0.4.0 below comes with it.
