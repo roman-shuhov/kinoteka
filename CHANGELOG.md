@@ -17,6 +17,7 @@
 
 - **No more "Getting trailers, extras and music: 0 of 0 titles".** After its films, a fetch goes on to the series, studios and people they belong to, and to videos of them, which can take long and counts no titles; the line over the films said "0 of 0" all that while. It now shows only while titles are left to count, and Settings says what the run is doing instead (`phase` is `collections` or `collection_media` then).
 - **Leaving from an LG television asked twice.** Back on the television pages' first page asked *Leave Kinoteka?*, and then the set asked *Do you want to exit the app?* as well (seen on webOS 23 in LG's webOS Cloud Test Lab). On an LG set the pages now leave at once and the set's own question is the only one; Samsung sets and browsers still ask in the page.
+- **A television took a new version of the server hours late.** Behind Cloudflare, the scripts of the television pages came to a set with "keep this for four hours" (Cloudflare's own browser cache time, put over the server's "ask each time"), so after an update a set could run the new page with the old scripts. The pages now name each script and style sheet with the start of its hash (`js/ui.js?v=…`), and a set fetches a file again the moment it changes.
 
 ## 0.4.1
 

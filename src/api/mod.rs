@@ -145,11 +145,18 @@ async fn static_handler(uri: Uri, req_headers: axum::http::HeaderMap) -> Respons
     let Some(file) = WebAssets::get(path) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    let etag = format!("\"{}\"", &crate::util::hex(&file.metadata.sha256_hash())[..24]);
+    let (data, etag) = if path.starts_with("tv/") && path.ends_with(".html") {
+        let page = with_versions(path, &file.data);
+        let etag = format!("\"{}\"", &crate::util::sha256_hex(page.as_bytes())[..24]);
+        (page.into_bytes(), etag)
+    } else {
+        let etag = format!("\"{}\"", &crate::util::hex(&file.metadata.sha256_hash())[..24]);
+        (file.data.into_owned(), etag)
+    };
     if req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
         return StatusCode::NOT_MODIFIED.into_response();
     }
-    let mut res = Response::new(Body::from(file.data.into_owned()));
+    let mut res = Response::new(Body::from(data));
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
@@ -161,6 +168,29 @@ async fn static_handler(uri: Uri, req_headers: axum::http::HeaderMap) -> Respons
         h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
     }
     res
+}
+
+/// A television page with `?v=` and the start of each script's and style sheet's hash after its name. A proxy in
+/// front of the server can tell a television to keep scripts for hours without asking again (Cloudflare's "browser
+/// cache TTL" makes it four hours, whatever the server says), and a new page with old scripts can break; a page that
+/// always comes new and names its files by what is in them gets the files that go with it.
+fn with_versions(page: &str, html: &[u8]) -> String {
+    static LINK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let link = LINK.get_or_init(|| regex::Regex::new(r#"\b(src|href)="([^"?#:]+\.(?:js|css))""#).unwrap());
+    let dir = page.rfind('/').map_or("", |i| &page[..=i]);
+    let html = String::from_utf8_lossy(html);
+    link.replace_all(&html, |c: &regex::Captures| {
+        let name = &c[2];
+        let asset = match name.strip_prefix('/') {
+            Some(from_root) => from_root.to_string(),
+            None => format!("{dir}{name}"),
+        };
+        match WebAssets::get(&asset) {
+            Some(f) => format!("{}=\"{name}?v={}\"", &c[1], &crate::util::hex(&f.metadata.sha256_hash())[..12]),
+            None => c[0].to_string(),
+        }
+    })
+    .into_owned()
 }
 
 /// `GET /tv`: the pages for a television's browser and remote, under `/tv/`.
@@ -809,6 +839,18 @@ async fn count(State(app): State<AppState>, req: Request, next: Next) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_television_page_names_its_scripts_by_what_is_in_them() {
+        let page = WebAssets::get("tv/index.html").unwrap();
+        let html = with_versions("tv/index.html", &page.data);
+        let ui = WebAssets::get("tv/js/ui.js").unwrap();
+        let v = &crate::util::hex(&ui.metadata.sha256_hash())[..12];
+        assert!(html.contains(&format!("src=\"js/ui.js?v={v}\"")), "{html}");
+        assert!(html.contains("href=\"tv.css?v="), "{html}");
+        assert!(!html.contains("src=\"js/ui.js\""), "{html}");
+        assert!(html.contains("href=\"img/mark.svg\""), "only scripts and style sheets: {html}");
+    }
 
     #[test]
     fn the_television_pages_are_as_open_as_the_web_client() {
