@@ -47,6 +47,9 @@ FILMS = {
 
 
 def main():
+    # A console on Windows may not have the letters of a film's name: say them as UTF-8 whatever it is set to.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--binary", required=True, help="kinoteka.exe")
     ap.add_argument("--wine", help="a command that runs a Windows program under Wine (not on Windows)")
