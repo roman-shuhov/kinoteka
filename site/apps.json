@@ -3,6 +3,9 @@
   {"name": "Android", "icon": "phone", "store": null, "where": "Google Play"},
   {"name": "Android TV", "icon": "tv-remote", "store": null, "where": "Google Play"},
   {"name": "Roku", "icon": "box", "store": null, "where": "Roku Channel Store"},
+  {"name": "Fire TV", "icon": "stick", "store": null, "where": "Amazon Appstore"},
   {"name": "LG TV", "icon": "tv", "store": null, "where": "LG Content Store"},
-  {"name": "Samsung TV", "icon": "tv", "store": null, "where": "Samsung Smart TV apps"}
+  {"name": "Samsung TV", "icon": "tv", "store": null, "where": "Samsung Smart TV apps"},
+  {"name": "Mac", "icon": "laptop", "store": null, "where": "Download"},
+  {"name": "Windows", "icon": "desktop", "store": null, "where": "Download"}
 ]

@@ -10,7 +10,7 @@ The web client is built into the server: open `http://<server>:8321` on a comput
 
 ## Apps
 
-The apps for iPhone and iPad, Android phones, tablets and TVs, and Roku are coming soon. They find the server on the home network by themselves and pair the first time they open there: nobody types an address or a password.
+The apps for iPhone and iPad, Android phones, tablets and TVs, Roku, Fire TV, Mac and Windows are coming soon. They find the server on the home network by themselves and pair the first time they open there: nobody types an address or a password.
 
 Where an app cannot see the server (on another network at home, say), type the few letters the server shows under **Settings → Phones and other devices**: `xu` stands for 192.168.2.10. The QR code there opens the web client on a phone.
 

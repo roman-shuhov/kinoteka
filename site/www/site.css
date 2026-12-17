@@ -74,12 +74,13 @@ i { font-style: italic; }
 .hero .lede { margin-top: 1.6rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2.2rem; }
 /* The apps, beside the demo: each with its screen drawn, and either its store and QR code or "Coming soon". */
-.get { margin-top: 2.4rem; }
+.get { margin-top: 2.4rem; max-width: 50rem; }
 .get h2 { font-size: .85rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
-/* Tiles that wrap, rather than a grid: a grid sized by its widest would push a phone's page wide. */
-.get ul { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .6rem; margin-top: .8rem; max-width: 50rem; }
+/* Tiles of one width, as many in a row as fit. The list itself has no greatest width (its box has): with one, the
+   columns would be counted from it and not from the screen, and a phone's page would be pushed wide. */
+.get ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.2rem, 1fr)); align-items: start; gap: .6rem; margin-top: .8rem; }
 .app, .app > a { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; }
-.app { flex: 1 1 7.4rem; max-width: 10.5rem; padding: .8rem .9rem .75rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raise); }
+.app { padding: .8rem .9rem .75rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raise); }
 .app > a { text-decoration: none; }
 .app-icon { width: 1.7rem; height: 1.7rem; fill: none; stroke: var(--brass); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; margin-bottom: .35rem; }
 .app-name { font-weight: 500; font-size: 1rem; line-height: 1.25; }
@@ -87,6 +88,18 @@ i { font-style: italic; }
 .app.soon .app-state { color: var(--ink-3); }
 .app.soon .app-icon { stroke: var(--ink-3); }
 .app .qr { display: none; }
+/* Where the page is one column the tiles lie flat, the drawing beside the words: nine of them then take no more
+   room than six stood up, and what comes next stays near the top. */
+@media (max-width: 900px) {
+  .get ul { grid-template-columns: repeat(auto-fill, minmax(9.9rem, 1fr)); align-items: stretch; }
+  .app, .app > a { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 .5rem; }
+  .app { padding: .6rem .65rem; }
+  .app > a { grid-column: 1 / -1; }
+  .app-icon { grid-row: 1 / span 2; width: 1.35rem; height: 1.35rem; margin-bottom: 0; }
+  .app-name { font-size: .9rem; }
+  .app-state { font-size: .76rem; }
+}
+@media (max-width: 370px) { .get ul { grid-template-columns: 1fr 1fr; } }
 /* Where a phone is what scans it: a QR code under each app that is out. */
 @media (min-width: 900px) and (hover: hover) {
   .app .qr { display: block; width: 5.2rem; margin-top: .6rem; border-radius: 6px; overflow: hidden; }

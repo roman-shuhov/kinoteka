@@ -231,6 +231,9 @@ APP_ICONS = {
     "tv-remote": '<rect x="2" y="4" width="16" height="11" rx="1.6"/><path d="M7 19h6M10 15v4"/><rect x="19.2" y="11" width="3" height="9" rx="1.2"/>',
     "box": '<rect x="3" y="12" width="13" height="5.5" rx="1.6"/><path d="M5.5 17.5v1.5M13.5 17.5v1.5"/><rect x="18" y="6" width="3.4" height="13" rx="1.4"/><circle cx="19.7" cy="9" r=".7"/>',
     "tv": '<rect x="2" y="4" width="20" height="12.5" rx="1.6"/><path d="M8 20.5h8M12 16.5v4"/>',
+    "stick": '<rect x="2" y="9.6" width="11.5" height="5" rx="1.5"/><path d="M13.5 11h2.6v2.2h-2.6"/><rect x="18" y="6" width="3.4" height="13" rx="1.4"/><circle cx="19.7" cy="9" r=".7"/>',
+    "laptop": '<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2 19h20"/>',
+    "desktop": '<rect x="2.5" y="4" width="5.5" height="16" rx="1.3"/><path d="M4.5 7.5h1.5"/><rect x="10.5" y="5.5" width="11.5" height="9" rx="1.4"/><path d="M13.75 19.5h5M16.25 14.5v5"/>',
 }
 
 def qr_svg(url):
