@@ -6,6 +6,7 @@
   {"name": "Fire TV", "icon": "stick", "store": null, "where": "Amazon Appstore"},
   {"name": "LG TV", "icon": "tv", "store": null, "where": "LG Content Store"},
   {"name": "Samsung TV", "icon": "tv", "store": null, "where": "Samsung Smart TV apps"},
+  {"name": "Meta Quest", "icon": "headset", "store": null, "where": "Meta Horizon Store"},
   {"name": "Mac", "icon": "laptop", "store": null, "where": "Download"},
   {"name": "Windows", "icon": "desktop", "store": null, "where": "Download"},
   {"name": "Linux", "icon": "terminal", "store": null, "where": "Download"}

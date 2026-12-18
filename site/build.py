@@ -235,6 +235,8 @@ APP_ICONS = {
     "laptop": '<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2 19h20"/>',
     "desktop": '<rect x="2.5" y="4" width="5.5" height="16" rx="1.3"/><path d="M4.5 7.5h1.5"/><rect x="10.5" y="5.5" width="11.5" height="9" rx="1.4"/><path d="M13.75 19.5h5M16.25 14.5v5"/>',
     "terminal": '<rect x="2.5" y="4" width="19" height="12.5" rx="1.6"/><path d="M6.5 8l2.6 2.2-2.6 2.2M11.5 12.6h4"/><path d="M8.5 20.5h7M12 16.5v4"/>',
+    # A headset from the front: the visor with its notch for the nose, the straps over the head and round it.
+    "headset": '<path d="M3 10a2.2 2.2 0 0 1 2.2-2.2h13.6A2.2 2.2 0 0 1 21 10v4.3a2.5 2.5 0 0 1-2.5 2.5h-3.3l-1.9-2.1a1.75 1.75 0 0 0-2.6 0l-1.9 2.1H5.5A2.5 2.5 0 0 1 3 14.3z"/><path d="M3 11.6H1.6M21 11.6h1.4M7.5 7.8C8.3 5.6 15.7 5.6 16.5 7.8"/>',
 }
 
 # The button that shows an app's QR code: the three corners of a code and a few of its dots.
