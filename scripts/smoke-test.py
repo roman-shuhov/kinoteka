@@ -3736,6 +3736,42 @@ def main():
               plan.returncode == 0 and "dry run" in plan.stdout and "StateDirectory=kinoteka" in plan.stdout and "would: " in plan.stdout
               and not os.path.exists(os.path.join(work, "data")), (plan.stdout + plan.stderr)[-400:])
 
+        # What the server says can go into a file instead: where nobody reads what it prints (started with no
+        # window on Windows), that is where it writes.
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            quiet_port = sk.getsockname()[1]
+        said_to = os.path.join(tmp, "said", "in a folder not there yet", "kinoteka.log")
+
+        def run_quietly():
+            """A server of its own that writes to that file: started, waited for, stopped. What it printed."""
+            quiet = subprocess.Popen([binary, "--data", os.path.join(tmp, "quiet-data"), "--bind", f"127.0.0.1:{quiet_port}", "--log", said_to],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env3, cwd=work)
+            for _ in range(150):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{quiet_port}/api/v1/ping", timeout=2).read()
+                    break
+                except Exception:
+                    time.sleep(0.1)
+            quiet.terminate()
+            return quiet.communicate(timeout=30)[0]
+
+        printed = run_quietly()
+        said = open(said_to, encoding="utf-8").read() if os.path.exists(said_to) else ""
+        check("with --log the server says what it has to say into that file, in plain letters, and prints nothing",
+              f"is listening on http://127.0.0.1:{quiet_port}" in said and "\x1b" not in said and any(line.endswith(" stopping") for line in said.splitlines())
+              and printed == b"",
+              (said[-300:] or "no file") + " | printed: " + printed.decode(errors="replace")[-200:])
+        if said:
+            with open(said_to, "ab") as grown:
+                grown.write(b"x" * (5 * 1024 * 1024 + 1))
+            run_quietly()
+            aside = said_to + ".old"
+            check("a file that has grown large is put aside as .old at the next start, and a new one begun",
+                  os.path.exists(aside) and os.path.getsize(aside) > 5 * 1024 * 1024 and open(aside, encoding="utf-8").read().startswith(said[:60])
+                  and 0 < os.path.getsize(said_to) < 100_000 and "is listening on" in open(said_to, encoding="utf-8").read(),
+                  f"{os.path.exists(aside)} {os.path.getsize(said_to)}")
+
         if os.geteuid() == 0:
             # Started as root (the usual case in a container), the server gives the folder away and stops being root.
             server.terminate()

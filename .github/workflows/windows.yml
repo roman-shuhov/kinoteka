@@ -1,6 +1,8 @@
 # The server on Windows. Builds it on a Windows machine, runs its tests there, then starts it, gives it a folder of
-# films made with ffmpeg and asks for them, converted too (scripts/windows-check.py). On every push that changes
-# the server, and by hand (Actions → Windows → Run workflow).
+# films made with ffmpeg and asks for them, converted too, and installs it for the machine's user, starts, stops
+# and uninstalls it (scripts/windows-check.py). Last, a release's installer (scripts/release-install.ps1) installs
+# this build from files served on the machine. On every push that changes the server, and by hand (Actions →
+# Windows → Run workflow).
 #
 # The port is still being made: no release carries a Windows program. What keeps it building is three habits
 # (src/os/mod.rs, docs/WINDOWS.md): ask the system for anything only through `crate::os`, turn a path into text
@@ -10,7 +12,7 @@ name: Windows
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", "scripts/windows-check.py", ".github/workflows/windows.yml"]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "scripts/windows-check.py", "scripts/release-install.ps1", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +36,10 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        run: cargo build --locked
+        run: |
+          cargo build --locked
+          # A PC without Visual C++'s runtime installed must be able to start it (.cargo/config.toml).
+          if grep -q -a -i "vcruntime140" target/debug/kinoteka.exe; then echo "the program needs Visual C++'s runtime beside it"; exit 1; fi
       - name: Tests
         run: |
           cargo test --locked
@@ -47,7 +52,7 @@ jobs:
           # ffmpeg itself, not the small starter Chocolatey puts in front of each program (docs/WINDOWS.md).
           bin=$(dirname "$(find /c/ProgramData/chocolatey/lib/ffmpeg -name ffmpeg.exe | head -n 1)")
           test -f "$bin/ffprobe.exe"
-          PATH="$bin:$PATH" python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg
+          PATH="$bin:$PATH" python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg --install
       - name: The same through Chocolatey's starter
         run: |
           # As most people have it: the ffmpeg.exe found first is a starter that runs the real one and waits. A
@@ -55,3 +60,33 @@ jobs:
           found=$(command -v ffmpeg | tr '[:upper:]' '[:lower:]')
           case "$found" in */chocolatey/bin/*) ;; *) echo "the ffmpeg found first is not Chocolatey's starter: $found"; exit 1 ;; esac
           python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg
+      - name: A release's installer, with this build as the release
+        run: |
+          # The files a release has for Windows, made here and served from this machine: the program in an archive,
+          # the sums it is checked against, and the installer itself.
+          mkdir -p rel
+          tar -czf rel/kinoteka-windows-x86_64.tar.gz -C target/debug kinoteka.exe
+          (cd rel && sha256sum kinoteka-windows-x86_64.tar.gz > SHA256SUMS)
+          cp scripts/release-install.ps1 rel/install.ps1
+          python -m http.server 8765 --bind 127.0.0.1 --directory rel > rel-server.log 2>&1 &
+          sleep 3
+          # Where the installed server listens and keeps its data, so that this is no server anybody could mistake
+          # for theirs; the program goes where it goes for everybody.
+          export KINOTEKA_BASE_URL=http://127.0.0.1:8765 KINOTEKA_BIND=127.0.0.1:18555 KINOTEKA_DATA="$RUNNER_TEMP\\kinoteka-installed"
+          # As its users run it, in the PowerShell that comes with Windows.
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm http://127.0.0.1:8765/install.ps1 | iex"
+          installed="$LOCALAPPDATA/Programs/Kinoteka"
+          ls -la "$installed"
+          test -f "$installed/kinoteka.exe" && test -f "$installed/kinotekaw.exe" && test -f "$installed/kinoteka.env"
+          curl -fsS http://127.0.0.1:18555/api/v1/ping | grep -F '"product":"kinoteka"'
+          grep -F "is listening on http://127.0.0.1:18555" "$RUNNER_TEMP/kinoteka-installed/kinoteka.log"
+          # A sum that does not match installs nothing.
+          echo "0000000000000000000000000000000000000000000000000000000000000000  kinoteka-windows-x86_64.tar.gz" > rel/SHA256SUMS
+          if powershell -NoProfile -ExecutionPolicy Bypass -Command "irm http://127.0.0.1:8765/install.ps1 | iex"; then
+            echo "an archive that does not match its sum was installed"; exit 1
+          fi
+          # And away again, by the installed program itself.
+          "$installed/kinoteka.exe" uninstall
+          if curl -fsS -m 3 http://127.0.0.1:18555/api/v1/ping; then echo "the server still answers after the uninstall"; exit 1; fi
+          test ! -f "$installed/kinoteka.exe" && test ! -f "$installed/kinotekaw.exe"
+          kill %1 2>/dev/null || true

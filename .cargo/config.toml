@@ -1,0 +1,8 @@
+# The Windows program carries C's runtime inside it instead of asking for a DLL of Visual C++'s, which a PC has
+# only where something else installed it: one file that starts on any Windows 10 or 11. Only Windows builds made
+# with Microsoft's tools are touched; the Windows workflow builds and tests the program this way.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

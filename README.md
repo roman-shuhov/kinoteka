@@ -447,6 +447,7 @@ Settings → Ops shows what the server has been doing since it started: the requ
 | `--yt-dlp-args` | `KINOTEKA_YTDLP_ARGS` | | Extra options for it, space separated (`--js-runtimes node`, `--proxy …`) |
 | `--offline` | `KINOTEKA_OFFLINE` | off | Never contact the internet |
 | `--no-self-update` | `KINOTEKA_NO_SELF_UPDATE` | off | Report updates, never install them |
+| `--log` | `KINOTEKA_LOG` | printed | Write what the server says into this file instead of printing it. One that has grown past 5 MB is put aside as `FILE.old` at the next start |
 | `--home-nets` | `KINOTEKA_HOME_NETS` | private ranges | What counts as the home network (see below) |
 | `--trusted-proxies` | `KINOTEKA_TRUSTED_PROXIES` | | Reverse proxies whose `X-Forwarded-For` is believed |
 | `--allowed-hosts` | `KINOTEKA_ALLOWED_HOSTS` | | Extra host names that count as home-network names |

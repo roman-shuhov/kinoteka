@@ -14,6 +14,11 @@
 //! | `real_path` | `realpath` | the same, without the `\\?\` Windows puts in front (`C:\Films`, `\\nas\video`) |
 //! | `drives` | none: everything hangs under `/` | the letters there are (`C:`, `D:`) |
 //! | `routes` | not asked: `access` reads `/proc/net` itself | GetAdaptersAddresses: the gateways and the networks an adapter is on |
+//! | `print_into` | `dup2` onto what the program prints to | SetStdHandle, for both |
+//! | `be_a_server`, `told_to_stop` | nothing; SIGTERM | an event named for the server is made; it, a closed console or a shutdown is waited for |
+//! | `servers`, `stop_server` | not asked: systemd knows its service | the programs that run from a file and have such an event; the event is set, and the program waited for |
+//! | `start_apart` | not asked | CreateProcessW with no console window and nothing handed on: how the server is started at sign-in |
+//! | `at_sign_in`, `set_at_sign_in` | not asked: a unit says so | the user's `Run` key in the registry |
 //!
 //! **A program is started through `start`** (or `start_std`), never `spawn`, when it runs for long or is stopped,
 //! paused or measured: on Windows a program is often a small starter in front of the real one (Chocolatey's and
@@ -99,6 +104,33 @@ fn windows_text(text: &str) -> String {
     }
 }
 
+/// One word of a command line as the programs of Windows take a line apart: in quotes where it holds a space or
+/// is empty, a quote inside it marked with a backslash, and the backslashes that stand before a quote doubled.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains([' ', '\t', '\n', '"']) {
+        return word.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in word.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' {
+                // Those before it once more, and one for the quote itself.
+                out.push_str(&"\\".repeat(backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        out.push(c);
+    }
+    // Those at the end stand before the closing quote.
+    out.push_str(&"\\".repeat(backslashes));
+    out.push('"');
+    out
+}
+
 /// A moment by the machine's own clock: year, month, day, hour and minute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local {
@@ -152,6 +184,22 @@ mod tests {
         assert_eq!(windows_plain(r"\\?\C:\Films").as_deref(), Some(r"C:\Films"));
         assert_eq!(windows_plain(r"\\?\UNC\nas\video").as_deref(), Some(r"\\nas\video"));
         assert_eq!(windows_plain(r"C:\Films"), None);
+    }
+
+    #[test]
+    fn a_word_of_a_windows_command_line_is_quoted_as_its_programs_read_it() {
+        for (word, written) in [
+            ("--bind", "--bind"),
+            (r"C:\Users\roma\kinoteka.exe", r"C:\Users\roma\kinoteka.exe"),
+            ("", r#""""#),
+            (r"C:\Program Files\Kinoteka\kinoteka.exe", r#""C:\Program Files\Kinoteka\kinoteka.exe""#),
+            // A folder's last backslash would otherwise swallow the closing quote.
+            (r"D:\My Films\", r#""D:\My Films\\""#),
+            (r#"say "hello""#, r#""say \"hello\"""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+        ] {
+            assert_eq!(quoted(word), written, "{word}");
+        }
     }
 
     #[test]
@@ -213,7 +261,11 @@ mod tests {
             std::process::Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap(),
             std::process::Command::new("cmd").args(["/C", "exit 3"]).spawn().unwrap(),
         );
-        assert!(wait_for_cpu(well).is_some_and(|s| (0.0..5.0).contains(&s)));
+        // Under Wine a program's time is this one's own, however long that has run: how much is looked at on
+        // Windows itself and on Linux.
+        let little = |s: f64| s >= 0.0 && (s < 5.0 || std::env::var_os("WINEPREFIX").is_some());
+        let cost = wait_for_cpu(well);
+        assert!(cost.is_some_and(little), "{cost:?}");
         assert_eq!(wait_for_cpu(badly), None);
         // The same for programs started the way the server starts those it stops, pauses or measures.
         #[cfg(unix)]
@@ -225,7 +277,8 @@ mod tests {
             well.args(["/C", "exit 0"]);
             badly.args(["/C", "exit 3"]);
         }
-        assert!(wait_for_cpu(start_std(&mut well).unwrap()).is_some_and(|s| (0.0..5.0).contains(&s)));
+        let cost = wait_for_cpu(start_std(&mut well).unwrap());
+        assert!(cost.is_some_and(little), "{cost:?}");
         assert_eq!(wait_for_cpu(start_std(&mut badly).unwrap()), None);
     }
 

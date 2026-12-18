@@ -352,11 +352,49 @@ impl Updater {
     }
 }
 
+/// The two names beside the program that an update uses: the new program's while it is tried, and the one the
+/// old program is kept under. On Windows both end as a program's name must, to be one.
+fn beside(exe: &Path) -> Result<(PathBuf, PathBuf)> {
+    let dir = exe.parent().ok_or_else(|| anyhow!("cannot locate the installed binary"))?;
+    let name = exe.file_name().ok_or_else(|| anyhow!("cannot locate the installed binary"))?.to_string_lossy().into_owned();
+    let lower = name.to_ascii_lowercase();
+    Ok(match lower.strip_suffix(".exe") {
+        Some(_) if cfg!(windows) => {
+            let stem = &name[..name.len() - 4];
+            (dir.join(format!("{stem}.new.exe")), dir.join(format!("{stem}.old.exe")))
+        }
+        _ => (dir.join(format!(".{name}.new")), dir.join(format!("{name}.old"))),
+    })
+}
+
+/// Puts the new program where the running one is, and keeps that one as `backup`.
+fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(backup);
+    #[cfg(unix)]
+    {
+        if std::fs::hard_link(exe, backup).is_err() {
+            let _ = std::fs::copy(exe, backup);
+        }
+        std::fs::rename(staged, exe).context("replacing the binary")?;
+    }
+    // Windows lets nobody write over a program that is running, or take it away. It does let it be given another
+    // name: the running one steps aside under the name it is kept by, and the new one takes its place.
+    #[cfg(windows)]
+    {
+        std::fs::rename(exe, backup).context("moving the running program aside")?;
+        if let Err(e) = std::fs::rename(staged, exe) {
+            // Back where it was: the server must find itself at its next start.
+            let _ = std::fs::rename(backup, exe);
+            return Err(e).context("putting the new program in its place");
+        }
+    }
+    Ok(())
+}
+
 /// Swaps the running binary for the verified one, keeping the old as `.old`.
 pub fn install(exe: &Path, bundle: &Bundle) -> Result<()> {
     let dir = exe.parent().ok_or_else(|| anyhow!("cannot locate the installed binary"))?;
-    let name = exe.file_name().ok_or_else(|| anyhow!("cannot locate the installed binary"))?.to_string_lossy().into_owned();
-    let staged = dir.join(format!(".{name}.new"));
+    let (staged, backup) = beside(exe)?;
     {
         let mut f = std::fs::File::create(&staged).with_context(|| format!("writing to {}", dir.display()))?;
         f.write_all(&bundle.binary)?;
@@ -372,12 +410,10 @@ pub fn install(exe: &Path, bundle: &Bundle) -> Result<()> {
         let _ = std::fs::remove_file(&staged);
         bail!("the new version does not start on this machine; keeping the current one");
     }
-    let backup = dir.join(format!("{name}.old"));
-    let _ = std::fs::remove_file(&backup);
-    if std::fs::hard_link(exe, &backup).is_err() {
-        let _ = std::fs::copy(exe, &backup);
-    }
-    std::fs::rename(&staged, exe).context("replacing the binary")?;
+    swap(exe, &staged, &backup)?;
+    // The copy that Windows starts at sign-in, where the server was installed: the new program, marked as that one is.
+    #[cfg(windows)]
+    crate::install::renew_starter(dir, &bundle.binary);
     Ok(())
 }
 
@@ -458,6 +494,72 @@ mod tests {
         // Garbage and truncation.
         assert!(open_bundle(b"not a tarball", &keys).is_err());
         assert!(open_bundle(&bytes[..bytes.len() / 2], &keys).is_err());
+    }
+
+    #[test]
+    fn the_names_an_update_uses_beside_the_program() {
+        let names = |exe: &str| {
+            let (staged, backup) = beside(Path::new(exe)).unwrap();
+            (staged.file_name().unwrap().to_string_lossy().into_owned(), backup.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        #[cfg(unix)]
+        assert_eq!(names("/opt/kinoteka/kinoteka"), (".kinoteka.new".to_string(), "kinoteka.old".to_string()));
+        // On Windows each is a program by its name, as the one it stands beside.
+        #[cfg(windows)]
+        {
+            assert_eq!(names(r"C:\Programs\Kinoteka\kinoteka.exe"), ("kinoteka.new.exe".to_string(), "kinoteka.old.exe".to_string()));
+            assert_eq!(names(r"C:\Programs\Kinoteka\Kinoteka.EXE"), ("Kinoteka.new.exe".to_string(), "Kinoteka.old.exe".to_string()));
+        }
+        assert!(beside(Path::new("")).is_err());
+    }
+
+    #[test]
+    fn the_new_program_takes_the_place_of_the_old_which_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join(if cfg!(windows) { "kinoteka.exe" } else { "kinoteka" });
+        let (staged, backup) = beside(&exe).unwrap();
+        std::fs::write(&exe, b"the old program").unwrap();
+        std::fs::write(&staged, b"the new program").unwrap();
+        swap(&exe, &staged, &backup).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"the new program");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"the old program");
+        assert!(!staged.exists());
+        // The next update keeps the one before it, and that one only.
+        std::fs::write(&staged, b"a newer one still").unwrap();
+        swap(&exe, &staged, &backup).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"a newer one still");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"the new program");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    /// On Windows the program an update replaces is running, and Windows lets nobody write over such a file. A
+    /// copy of a program of Windows' own stands in for the server here: it is swapped for another while it runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_moved_aside_for_the_new_one() {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = PathBuf::from(std::env::var("SystemRoot").expect("where Windows is")).join("System32").join("cmd.exe");
+        let exe = tmp.path().join("kinoteka.exe");
+        std::fs::copy(&cmd, &exe).unwrap();
+        let mut running = Command::new(&exe)
+            .args(["/c", "for /L %i in (1,1,2000000000) do @rem"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the copy starts");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(running.try_wait().unwrap().is_none(), "the stand-in ended by itself");
+        let (staged, backup) = beside(&exe).unwrap();
+        std::fs::write(&staged, b"the new program").unwrap();
+        swap(&exe, &staged, &backup).expect("the swap, while the old program runs");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"the new program");
+        assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&cmd).unwrap());
+        assert!(!staged.exists());
+        assert!(running.try_wait().unwrap().is_none(), "the old program did not run on");
+        let _ = running.kill();
+        let _ = running.wait();
     }
 
     #[test]

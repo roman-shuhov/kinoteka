@@ -15,6 +15,11 @@ is asked for what it needs ffmpeg for: a film's length, picture and sound, subti
 picture cut from a trailer, a film passed on with only its sound converted, a film converted whole, and a
 conversion stopped with nothing left behind. Not under Wine: the server there would need a Windows ffmpeg.
 
+With `--install` it is also installed for the user who runs this, as `kinoteka install` does it: the program in a
+folder of the user's, started with no window as Windows starts it at sign-in, stopped, started, installed again
+over itself and uninstalled. That changes what Windows starts for this user at sign-in, and so is refused where
+Kinoteka is installed already: it is for a machine made for tests (or Wine).
+
 The whole end-to-end test (scripts/smoke-test.py) does not run on Windows yet.
 """
 import argparse
@@ -105,6 +110,8 @@ def main():
     ap.add_argument("--binary", required=True, help="kinoteka.exe")
     ap.add_argument("--wine", help="a command that runs a Windows program under Wine (not on Windows)")
     ap.add_argument("--ffmpeg", action="store_true", help="ffmpeg and ffprobe have to be there: without them the run fails")
+    ap.add_argument("--install", action="store_true",
+                    help="also install it for this user, start, stop and uninstall it: changes what Windows starts at sign-in, so not where Kinoteka is installed")
     args = ap.parse_args()
     if os.name != "nt" and not args.wine:
         raise SystemExit("This checks the Windows program: run it on Windows, or name Wine with --wine.")
@@ -227,6 +234,135 @@ def main():
         where = get("/ops").get("disks") if isinstance(get("/ops"), dict) else None
         if where is not None:
             check("the disks page names folders the same way", all(plain(d.get("path")) for d in where), str(where)[:300])
+
+    def installing():
+        """`kinoteka install` and what goes with it, in folders of this test's own."""
+        app, kept = os.path.join(tmp, "Programs", "Kinoteka"), os.path.join(tmp, "its data")  # a space, as in "Program Files"
+        installed, starter, settings = (os.path.join(app, name) for name in ("kinoteka.exe", "kinotekaw.exe", "kinoteka.env"))
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            its = s.getsockname()[1]
+        said = os.path.join(tmp, "said.txt")
+
+        def run(program, *words, piped=False):
+            """A program to its end: how it ended, and what it printed. Into a file: under Wine a pipe is held open
+            by Wine's own programs for as long as the server runs. `piped` reads through a pipe all the same."""
+            line = ([args.wine] if args.wine else []) + [program, *words]
+            if piped:
+                p = subprocess.Popen(line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                try:
+                    printed = p.communicate(timeout=180)[0]
+                    return p.returncode, printed.decode("utf-8", "replace")
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    return None, "its output did not end: something that is still running holds it open"
+            with open(said, "wb") as out:
+                p = subprocess.run(line, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=300)
+            return p.returncode, open(said, encoding="utf-8", errors="replace").read()
+
+        def answers():
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{its}/api/v1/ping", timeout=5) as r:
+                    return json.loads(r.read()).get("product") == "kinoteka"
+            except (OSError, ValueError):
+                return False
+
+        def until(holds, seconds=30):
+            for _ in range(seconds * 5):
+                if holds():
+                    return True
+                time.sleep(0.2)
+            return False
+
+        def at_sign_in():
+            """What Windows starts for this user at sign-in under Kinoteka's name; nothing is ''."""
+            rc, out = run("reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Kinoteka")
+            found = re.search(r"Kinoteka\s+REG_SZ\s+(.*)", out)
+            return found.group(1).strip() if rc == 0 and found else ""
+
+        def differing(a, b):
+            """How many bytes of two files differ; -1 where their lengths do."""
+            if os.path.getsize(a) != os.path.getsize(b):
+                return -1
+            n = 0
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                while True:
+                    x, y = fa.read(1 << 20), fb.read(1 << 20)
+                    if not x:
+                        return n
+                    if x != y:
+                        n += sum(1 for i, j in zip(x, y) if i != j)
+
+        before = at_sign_in()
+        if before:
+            check("Kinoteka is not installed for this user, so that installing it here takes nobody's server away", False,
+                  f"Windows starts {before} at sign-in: this part is for a machine made for tests")
+            return
+        try:
+            rc, out = run(binary, "--data", native(kept), "--bind", f"127.0.0.1:{its}", "install", "--prefix", native(app), "--dry-run")
+            check("install --dry-run says what it would do and does none of it",
+                  rc == 0 and "dry run" in out and out.count("would: ") >= 5 and "kinotekaw.exe" in out and f"KINOTEKA_BIND=127.0.0.1:{its}" in out
+                  and not os.path.exists(app) and not os.path.exists(kept) and at_sign_in() == "", out[-600:])
+
+            # On Windows itself what it prints is read through a pipe, which ends only when nothing holds it any more:
+            # the server it started must have taken nothing of the installer's along.
+            rc, out = run(binary, "--data", native(kept), "--bind", f"127.0.0.1:{its}", "install", "--prefix", native(app), piped=not args.wine)
+            check("install puts the program in a folder of the user's and starts it; what it says can be read to its end",
+                  rc == 0 and f"Kinoteka is running: http://127.0.0.1:{its}" in out and "error" not in out.lower(), out[-900:])
+            check("the program, its settings, and beside them the copy that Windows starts",
+                  sorted(os.listdir(app)) == ["kinoteka.env", "kinoteka.exe", "kinotekaw.exe"], str(os.listdir(app) if os.path.isdir(app) else None))
+            check("that copy is the same program but for the one byte that says it wants no console",
+                  differing(installed, binary) == 0 and differing(starter, installed) == 1, f"{differing(installed, binary)} and {differing(starter, installed)} bytes differ")
+            check("Windows is told to start that copy whenever the user signs in", at_sign_in() == f'"{native(starter)}"', at_sign_in())
+            check("the server answers, started with no window by that copy", answers())
+            info = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{its}/api/v1/system/info", timeout=10).read()) if answers() else {}
+            check("it keeps its data where the settings say, in a folder with a space in its name", info.get("data_dir") == text(kept), str(info.get("data_dir")))
+            log_file = os.path.join(kept, "kinoteka.log")
+            told = open(log_file, encoding="utf-8", errors="replace").read() if os.path.exists(log_file) else ""
+            check("what it says is in a file in its data folder, since it has no window to say it in, and in plain letters",
+                  f"is listening on http://127.0.0.1:{its}" in told and "\x1b" not in told, told[-400:] or "no kinoteka.log")
+            if os.name == "nt":
+                window = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-Process kinoteka -ErrorAction SilentlyContinue | ForEach-Object { $_.MainWindowHandle }) -join ' '"],
+                                        capture_output=True, text=True, timeout=120).stdout.strip()
+                print(f"        (the windows of the programs named kinoteka, 0 meaning none: {window or 'not told'})", flush=True)
+
+            rc, out = run(installed, "start")
+            check("started again while it runs, it says so and starts no second one", rc == 0 and "running already" in out, out[-300:])
+            rc, out = run(installed, "stop")
+            gone = until(lambda: not answers(), 10)
+            told = open(log_file, encoding="utf-8", errors="replace").read() if os.path.exists(log_file) else ""
+            check("stop: the server is asked, and stops by itself as it does at Ctrl-C",
+                  rc == 0 and "has stopped" in out and gone and any(line.endswith("stopping") for line in told.splitlines()[-3:]), out[-300:] + told[-300:])
+            rc, out = run(installed, "stop")
+            check("stopped once more, there is nothing to stop", rc == 0 and "was not running" in out, out[-300:])
+            rc, out = run(installed, "start")
+            check("start: it runs again, where it ran before", rc == 0 and f"http://127.0.0.1:{its}" in out and answers(), out[-600:])
+            rc, out = run(installed, "user", "list")
+            check("a command of the installed program finds the installed server's data by itself", rc == 0 and "No accounts yet" in out, out[-300:])
+
+            rc, out = run(binary, "install", "--prefix", native(app))
+            check("installed again over a server that runs: that one is stopped, the settings stay, and it runs again where they say",
+                  rc == 0 and "stopped the server that was running" in out and "kept your settings" in out
+                  and f"Kinoteka is running: http://127.0.0.1:{its}" in out and answers(), out[-900:])
+
+            # Uninstalled by the installed program itself, as its user would: Windows removes no program that runs.
+            rc, out = run(installed, "uninstall")
+            moved = re.search(r"was moved to (.+?\.exe), where", out)
+            check("uninstall, by the installed program: the server stops, Windows starts it no more, and the program is out of its folder",
+                  rc == 0 and until(lambda: not answers(), 10) and at_sign_in() == "" and os.listdir(app) == ["kinoteka.env"] and moved is not None,
+                  out[-900:] + str(os.listdir(app) if os.path.isdir(app) else None))
+            check("the library's data and the settings are kept", os.path.exists(os.path.join(kept, "kinoteka.db")) and os.path.exists(settings),
+                  str(os.listdir(kept) if os.path.isdir(kept) else None))
+            if moved:
+                run("cmd", "/c", "del", "/f", "/q", moved.group(1))
+            rc, out = run(binary, "uninstall", "--prefix", native(app))
+            check("uninstalled once more, nothing is left to take away, and it says so", rc == 0 and "is not installed in" in out and at_sign_in() == "", out[-300:])
+            told = open(log_file, encoding="utf-8", errors="replace").read() if os.path.exists(log_file) else ""
+            check("nothing went wrong that the installed server wrote down", " ERROR " not in told and "panicked" not in told, told[-600:])
+        finally:
+            # Whatever happened above: no server of this test's stays, and Windows starts none.
+            if at_sign_in() or answers():
+                run(binary, "uninstall", "--prefix", native(app))
 
     def nothing_converting():
         """Whether no conversion is going on: no folder of one, and (on Windows itself) no ffmpeg."""
@@ -358,6 +494,8 @@ def main():
             time.sleep(1)
             ok, what = nothing_converting()
             check("and no ffmpeg outlives the server", ok, what)
+        if args.install:
+            part("Installed for the user", installing)
     finally:
         if server is not None:
             server.kill()

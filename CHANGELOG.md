@@ -6,6 +6,7 @@
 
 - **A look at a film on the release calendar.** A press on a film the library lacks opens a window: what TMDB tells of it (story, the day it comes out, length, score, rating, director, the first of its cast) and its trailer, which the server starts pulling the moment the window opens and which plays there as soon as it is down. **Pin** in the window keeps the film, and the trailer looked at is the pinned film's own at once (`GET /calendar/films/{tmdb}`, its `/trailer`, and `size=` for the calendar's pictures). Under an adult PIN, a film rated for older than its age plays no trailer in the window: pinned, its page asks for the PIN.
 - **Several genres at once.** `/items?genre=` takes several names with `|` between them and lists the titles of any of them.
+- **What the server says, in a file.** `--log FILE` (`KINOTEKA_LOG`) writes what the server would print into that file, in plain letters, and prints nothing. A file that has grown past 5 MB is put aside as `FILE.old` at the next start.
 
 ### Changed
 

@@ -615,16 +615,18 @@ pub fn run(bind: SocketAddr) -> Result<()> {
     let mut api = Local::new(bind);
     if !api.wait(3) {
         // An ordinary user cannot read the service's settings, so a port set there is unknown here.
-        let installed = Path::new(crate::install::UNIT_PATH).exists() && Path::new(crate::install::ENV_PATH).exists();
-        let hint = if installed && std::fs::read_to_string(crate::install::ENV_PATH).is_err() {
-            ". If the service listens on another port, run this with sudo, or pass --bind"
-        } else {
-            ""
+        #[cfg(unix)]
+        let (how, hint) = {
+            let installed = Path::new(crate::install::UNIT_PATH).exists() && Path::new(crate::install::ENV_PATH).exists();
+            let unread = installed && std::fs::read_to_string(crate::install::ENV_PATH).is_err();
+            (
+                "as a service or a container",
+                if unread { ". If the service listens on another port, run this with sudo, or pass --bind" } else { "" },
+            )
         };
-        bail!(
-            "no Kinoteka server is answering on port {}. Start it first (as a service or a container), then run this again{hint}",
-            bind.port()
-        );
+        #[cfg(windows)]
+        let (how, hint) = ("with `kinoteka start`, or by hand", "");
+        bail!("no Kinoteka server is answering on port {}. Start it first ({how}), then run this again{hint}", bind.port());
     }
     let stdin = std::io::stdin();
     let interactive = stdin.is_terminal();

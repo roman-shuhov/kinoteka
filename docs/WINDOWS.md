@@ -10,9 +10,15 @@ films typed the Windows way (`D:\Films`, `\\nas\video\Films`), scans it and play
 ffprobe installed it analyses the films, serves their subtitles (beside the film and inside it) as WebVTT, takes a
 frame for a picture, and converts as a film plays: the picture passed on untouched where the player takes it, or
 encoded anew, from wherever the player asks, with nothing left running or lying about when the player closes it.
+It installs itself for the user who runs it, starts with no window whenever that user signs in, and is stopped,
+started and uninstalled with a command (see [Installing](#installing)). An update moves the running program
+aside for the new one.
+
 The `Windows` workflow does all of that on a Windows machine at every push that changes the server:
 `cargo build`, `cargo test`, then `python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg`,
-twice: once with ffmpeg itself on the `PATH`, once through the small starter Chocolatey puts in front of it.
+twice: once with ffmpeg itself on the `PATH` (and with `--install`), once through the small starter Chocolatey
+puts in front of it. Last, a release's installer (`scripts/release-install.ps1`) installs that build from files
+served on the machine, in the PowerShell that comes with Windows.
 
 - **Data** is kept in `%LOCALAPPDATA%\Kinoteka` (or a `./data` left by an earlier run, or `--data`).
 - **The folder picker** starts at the computer: `/` lists the drives (`C:`, `D:`), a drive opens as `C:/`, and
@@ -30,6 +36,52 @@ twice: once with ffmpeg itself on the `PATH`, once through the small starter Cho
   halted, put in the job, then let go), and the server acts on the job: `TerminateJobObject`, every program in it
   halted or let go, the job's own count of CPU time. A program that asks to be let out of its job is let out, as
   before.
+
+## Installing
+
+`kinoteka install` sets the server up for whoever runs it, with no administrator's rights:
+
+| | |
+|---|---|
+| Program | `%LOCALAPPDATA%\Programs\Kinoteka\kinoteka.exe` (`--prefix` names another folder) |
+| What Windows starts | `kinotekaw.exe` beside it, at every sign-in (the user's `Run` key, under the name Kinoteka) |
+| Settings | `kinoteka.env` beside it: the port, the data folder if not the usual one, where ffmpeg is. After a change: `kinoteka stop`, then `kinoteka start` |
+| Data | `%LOCALAPPDATA%\Kinoteka` |
+| What it says | `kinoteka.log` in the data folder (the one before it: `kinoteka.log.old`) |
+| Stop, start | `kinoteka stop`, `kinoteka start` |
+| Remove | `kinoteka uninstall`: stops it, takes it off what Windows starts, removes the program; data and settings are kept |
+
+It runs as the user, not as a service: the films are often on a network share, which that user can open and a
+service's account cannot. So it runs while that user is signed in.
+
+**No window.** A program for the console gets a console window when Windows starts it, and one for the server
+would sit on the screen for as long as it runs. So `install` writes a second copy of the program,
+`kinotekaw.exe`, in which one byte says that it wants no console (`install::windowless`); it is the same program,
+and seeing that mark on itself it does one thing: it reads `kinoteka.env`, starts `kinoteka.exe` with a console
+nobody sees (`CREATE_NO_WINDOW`) and ends (`install::start_hidden`, `os::start_apart`). ffmpeg and whatever else
+the server starts share that unseen console, so none of them opens a window either. Nothing of the starter's is
+handed on to the server but its environment: a server that inherited what its starter prints to would keep that
+open for good, and whoever waited for the installer's output would wait as long.
+
+**Servers and commands.** `kinoteka stop`, or a second `kinoteka start`, runs from the same file as the server.
+A server makes itself known as one as it starts (`os::be_a_server`: an event named for it), and starting,
+stopping and installing act on those only (`os::servers`). Setting that event asks the server to stop as it does
+at Ctrl-C; one that has not stopped after 15 seconds is ended.
+
+**From a release** (none carries a Windows program yet): `scripts/release-install.ps1`, published as `install.ps1`,
+fetches `kinoteka-windows-x86_64.tar.gz`, checks it against `SHA256SUMS`, asks winget for ffmpeg where it is
+missing, and runs `kinoteka install`:
+
+```powershell
+irm https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.ps1 | iex
+```
+
+**Updates.** Windows lets nobody write over a program that is running. It does let it be renamed: an update moves
+the running `kinoteka.exe` aside as `kinoteka.old.exe`, puts the new one in its place (`update::swap`), makes
+`kinotekaw.exe` anew from it, and the server starts its successor and ends.
+
+Windows asks once whether Kinoteka may be reached from the network, the first time it listens: allow it for
+private networks, or other devices at home will not find it. Nothing here can answer that for the user.
 
 ## Three habits
 
@@ -82,19 +134,20 @@ no CPU time for a job or for another program (the test of a program and what it 
 - **What has not been tried on Windows at all**: live television and recording, sending to a television (DLNA,
   casting), trailers and extras (yt-dlp), plugins, the provider's library, and a conversion halted because it is
   far ahead of its player (the halting itself is tested, with `cmd` standing in for ffmpeg and its starter).
-- **A window of its own**: a program started by a server that has no console opens one unless it is told not to
-  (`CREATE_NO_WINDOW`). To be settled with the way the server is started at sign-in.
 - **The end-to-end test** (`scripts/smoke-test.py`) does not run on Windows: it makes its library with a shell
   script and tests permissions with `chmod`. `scripts/windows-check.py` covers the start, the folder picker, a
   library, a film played as it is and, with `--ffmpeg`, analysis, subtitles, a picture and both ways of converting.
-- **Starting with Windows, and installing**: there is no `kinoteka install` (it writes a systemd unit). To come: one
-  line of PowerShell that takes the program from the release and makes it start at sign-in, in the user's own
-  account, so that network shares open as they do for the user.
-- **Updates**: the server replaces itself with a new program and starts again; Windows does not let a running
-  program's file be replaced, so the old one has to be moved aside first. Untried.
+- **An update from start to end**: moving the running program aside is tested on Windows; a whole update (a signed
+  bundle fetched, tried, swapped in, the successor started) has not been run there.
+- **Something to see and press**: an installed server has no window and no icon. Whether it runs is seen in the
+  browser, and it is stopped with `kinoteka stop`. An icon by the clock (Open, Stop) is the usual thing on Windows.
+- **The program has no name or icon of its own** in Windows' lists (Task Manager's startup apps show
+  `kinotekaw.exe`), and it is not signed.
 - **Names Windows keeps for itself**: a file called `CON`, `NUL`, `COM1` and the like, or ending in a dot or a
   space, cannot be opened by its plain path. Rare in a library, and what the server reads from a request is checked
   against patterns that leave them out, but nothing looks for them by name yet.
 - **Plugins** written in Python are started as `python3`, which Windows' Python is not called.
 - **Hardware converting** (Quick Sync, NVENC, AMF): none; the detection looks for VAAPI.
-- **Releases**: no Windows program is built or published, and the site and README say Linux.
+- **Releases**: no Windows program is built or published, and the site and README say Linux. A release needs
+  `kinoteka-windows-x86_64.tar.gz` (made with `kinoteka pack --target windows-x86_64`, so that servers can update
+  from it), its line in `SHA256SUMS`, and `scripts/release-install.ps1` as `install.ps1`.

@@ -263,6 +263,22 @@ pub fn quiet_pipes() {
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 }
 
+/// Makes this program known as a server. Nothing to do here: whatever started it (systemd, Docker, a shell)
+/// knows it by itself, and stops it with a signal.
+pub fn be_a_server() {}
+
+/// Has all that this program prints from now on go into this file, for good.
+pub fn print_into(file: std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    for out in [1, 2] {
+        // SAFETY: both numbers are open for the whole life of a program, and the file is open here.
+        if unsafe { libc::dup2(file.as_raw_fd(), out) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Becomes another program, with the arguments this one was given. Returns only if that failed.
 pub fn become_program(exe: &Path) -> std::io::Error {
     use std::os::unix::process::CommandExt;

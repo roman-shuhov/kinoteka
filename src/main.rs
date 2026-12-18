@@ -86,6 +86,11 @@ struct ServeArgs {
     /// Extra options passed to yt-dlp, separated by spaces, e.g. `--js-runtimes node`
     #[arg(long = "yt-dlp-args", env = "KINOTEKA_YTDLP_ARGS", default_value = "", global = true, allow_hyphen_values = true)]
     ytdlp_args: String,
+    /// Write what the server says into this file instead of printing it. A file that has grown past 5 MB is put
+    /// aside at the next start, as FILE.old. A server that Windows starts at sign-in, which has no window to print
+    /// in, writes to kinoteka.log in its data folder
+    #[arg(long, env = "KINOTEKA_LOG", global = true, value_name = "FILE")]
+    log: Option<PathBuf>,
     /// Never contact the internet: disables fetching details, pulling extras and music, and update checks
     #[arg(long, env = "KINOTEKA_OFFLINE", global = true, action = clap::ArgAction::SetTrue, value_parser = clap::builder::BoolishValueParser::new())]
     offline: bool,
@@ -148,13 +153,14 @@ enum Command {
         action: UserCommand,
     },
     /// Install as a systemd service: a user of its own, the program in /opt/kinoteka, a unit — then start it
+    #[cfg(unix)]
     Install {
         /// The account the service runs as; created if it does not exist
         #[arg(long, default_value = "kinoteka")]
         service_user: String,
-        /// Where the program is installed
-        #[arg(long, default_value = "/opt/kinoteka")]
-        prefix: PathBuf,
+        /// Where the program is installed [default: /opt/kinoteka]
+        #[arg(long)]
+        prefix: Option<PathBuf>,
         /// Show what would be done without changing anything
         #[arg(long)]
         dry_run: bool,
@@ -162,13 +168,44 @@ enum Command {
         #[arg(long)]
         no_start: bool,
     },
+    /// Install for you, with no administrator's rights: the program in a folder of yours, started with no window
+    /// whenever you sign in to Windows — then start it
+    #[cfg(windows)]
+    Install {
+        /// Where the program is installed [default: %LOCALAPPDATA%\Programs\Kinoteka]
+        #[arg(long)]
+        prefix: Option<PathBuf>,
+        /// Show what would be done without changing anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Write everything, but do not start the server yet
+        #[arg(long)]
+        no_start: bool,
+    },
     /// Stop and remove the systemd service; the library's data and settings are kept
+    #[cfg(unix)]
     Uninstall {
-        #[arg(long, default_value = "/opt/kinoteka")]
-        prefix: PathBuf,
+        /// Where the program was installed [default: /opt/kinoteka]
+        #[arg(long)]
+        prefix: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Stop the server, no longer start it at sign-in, and remove the program; the library's data and settings are kept
+    #[cfg(windows)]
+    Uninstall {
+        /// Where the program was installed [default: where Windows starts it from, else %LOCALAPPDATA%\Programs\Kinoteka]
+        #[arg(long)]
+        prefix: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Start the installed server now, as Windows does when you sign in
+    #[cfg(windows)]
+    Start,
+    /// Stop the installed server, until you sign in again or start it
+    #[cfg(windows)]
+    Stop,
     /// Set up a running server from the console: folders, the TMDB key, an account
     Setup,
     /// Show or change who may connect
@@ -356,12 +393,42 @@ fn main() {
     }
 }
 
+/// What `kinotekaw.exe` does, the copy of this program that Windows starts at sign-in: it starts the server
+/// beside it with no window, and ends. Nobody sees what it prints, so why it failed goes where the server writes.
+#[cfg(windows)]
+fn starter() -> Result<()> {
+    install::apply_settings();
+    // Where a server of this user's keeps its data, whatever folder this was started in.
+    let usual = || datadir::default_dir(&|key| std::env::var(key).ok(), false, false);
+    let started = Cli::try_parse().map_err(anyhow::Error::from).and_then(|cli| {
+        if !matches!(cli.command, None | Some(Command::Serve)) {
+            anyhow::bail!("{} only starts the server; its commands are {}'s", install::STARTER, install::PROGRAM);
+        }
+        let data = cli.serve.data.clone().unwrap_or_else(usual);
+        install::start_hidden(&data).inspect_err(|e| install::note_failure(&data, e))
+    });
+    if let Err(e) = &started {
+        if std::env::var_os("KINOTEKA_DATA").is_none() {
+            install::note_failure(&usual(), e);
+        }
+    }
+    started
+}
+
 fn real_main() -> Result<()> {
+    #[cfg(windows)]
+    if install::is_starter() {
+        return starter();
+    }
     let mut cli = Cli::parse();
     // `kinoteka setup`, `user` and `access` typed in a shell mean the server
     // installed on this machine: use its port and data folder unless told
-    // otherwise. (The service itself gets these from systemd.)
-    if matches!(cli.command, Some(Command::Setup | Command::User { .. } | Command::Access { .. })) {
+    // otherwise. (The service itself gets these from systemd; on Windows, from the starter.)
+    #[cfg(unix)]
+    let of_the_installed = matches!(cli.command, Some(Command::Setup | Command::User { .. } | Command::Access { .. }));
+    #[cfg(windows)]
+    let of_the_installed = matches!(cli.command, Some(Command::Setup | Command::User { .. } | Command::Access { .. } | Command::Start));
+    if of_the_installed {
         let mut found = false;
         for (key, value) in install::service_env() {
             if key.starts_with("KINOTEKA_") && std::env::var_os(&key).is_none() {
@@ -404,15 +471,35 @@ fn real_main() -> Result<()> {
             println!("Signature OK — version {} for {} ({} bytes)", bundle.manifest.version, bundle.manifest.target, bundle.manifest.size);
             Ok(())
         }
+        #[cfg(unix)]
         Some(Command::Install { service_user, prefix, dry_run, no_start }) => install::install(&install::Options {
             user: service_user,
-            prefix,
+            prefix: prefix.unwrap_or_else(install::default_prefix),
             bind: cli.serve.bind,
             data: cli.serve.data.clone(),
             dry_run,
             start: !no_start,
         }),
-        Some(Command::Uninstall { prefix, dry_run }) => install::uninstall(&prefix, dry_run),
+        #[cfg(windows)]
+        Some(Command::Install { prefix, dry_run, no_start }) => install::install(&install::Options {
+            user: os::user(),
+            prefix: prefix.unwrap_or_else(install::default_prefix),
+            bind: cli.serve.bind,
+            data: cli.serve.data.clone(),
+            dry_run,
+            start: !no_start,
+        }),
+        #[cfg(unix)]
+        Some(Command::Uninstall { prefix, dry_run }) => install::uninstall(&prefix.unwrap_or_else(install::default_prefix), dry_run),
+        // Without a folder named: the one Windows starts it from, which is where it was installed.
+        #[cfg(windows)]
+        Some(Command::Uninstall { prefix, dry_run }) => {
+            install::uninstall(&prefix.or_else(install::installed_dir).unwrap_or_else(install::default_prefix), dry_run)
+        }
+        #[cfg(windows)]
+        Some(Command::Start) => install::start(cli.serve.bind),
+        #[cfg(windows)]
+        Some(Command::Stop) => install::stop(),
         Some(Command::Setup) => setup::run(cli.serve.bind),
         Some(Command::User { action }) => user_command(&cli.serve, action),
         Some(Command::Access { outside, home }) => access_command(&cli.serve, outside, home),
@@ -456,8 +543,33 @@ fn settings_pin_command(args: &ServeArgs, off: bool) -> Result<()> {
     Ok(())
 }
 
+/// Has all the server says from here on go into this file. One that has grown large is put aside first, in place
+/// of the one put aside before it.
+fn log_into(path: &std::path::Path) -> Result<()> {
+    const MOST: u64 = 5 * 1024 * 1024;
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MOST) {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(".old");
+        let _ = std::fs::rename(path, &aside);
+    }
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("opening {}", path.display()))?;
+    os::print_into(file).with_context(|| format!("writing to {}", path.display()))
+}
+
 fn serve(args: ServeArgs) -> Result<()> {
-    tracing_subscriber::fmt().with_target(false).init();
+    // Before anything that takes time: whoever looks for a running server (`kinoteka start`, an install) finds this one.
+    os::be_a_server();
+    match &args.log {
+        Some(path) => {
+            log_into(path)?;
+            // A file takes no colours.
+            tracing_subscriber::fmt().with_target(false).with_ansi(false).init();
+        }
+        None => tracing_subscriber::fmt().with_target(false).init(),
+    }
     // First of all, before any thread exists: make the data folder and, if
     // started as root, stop being root.
     let chosen = data_dir(&args);
