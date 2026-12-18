@@ -1,8 +1,10 @@
 # The server on Windows. Builds it on a Windows machine, runs its tests there, then starts it, gives it a folder of
 # films made with ffmpeg and asks for them, converted too, and installs it for the machine's user, starts, stops
-# and uninstalls it (scripts/windows-check.py). Last, a release's installer (scripts/release-install.ps1) installs
-# this build from files served on the machine. On every push that changes the server, and by hand (Actions →
-# Windows → Run workflow).
+# and uninstalls it (scripts/windows-check.py). Then a release's installer (scripts/release-install.ps1) installs
+# this build from files served on the machine. Last, the program is built as a release builds it, checked once more
+# as that, and kept with the run to be tried on a PC: Artifacts → kinoteka-windows-x86_64 on the run's page (GitHub
+# hands it to whoever is signed in). On every push that changes the server, and by hand (Actions → Windows → Run
+# workflow).
 #
 # The port is still being made: no release carries a Windows program. What keeps it building is three habits
 # (src/os/mod.rs, docs/WINDOWS.md): ask the system for anything only through `crate::os`, turn a path into text
@@ -12,7 +14,7 @@ name: Windows
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "scripts/windows-check.py", "scripts/release-install.ps1", ".github/workflows/windows.yml"]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "scripts/windows-check.py", "scripts/release-install.ps1", "scripts/windows-try.txt", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -90,3 +92,37 @@ jobs:
           if curl -fsS -m 3 http://127.0.0.1:18555/api/v1/ping; then echo "the server still answers after the uninstall"; exit 1; fi
           test ! -f "$installed/kinoteka.exe" && test ! -f "$installed/kinotekaw.exe"
           kill %1 2>/dev/null || true
+      - name: The program as a release has it
+        env:
+          # As release.yml builds it: where it looks for its own updates, and the project's TMDB key. Compiled in;
+          # never written to the repository or the logs.
+          KINOTEKA_UPDATE_REPO: ${{ github.repository }}
+          KINOTEKA_BUILD_TMDB_KEY: ${{ secrets.KINOTEKA_TMDB_KEY }}
+        run: |
+          cargo build --release --locked
+          if grep -q -a -i "vcruntime140" target/release/kinoteka.exe; then echo "the program needs Visual C++'s runtime beside it"; exit 1; fi
+          target/release/kinoteka.exe --version
+      - name: The same checks on that program
+        env:
+          # It has the project's key in it now, and nothing here is to use it.
+          KINOTEKA_OFFLINE: "1"
+        run: |
+          bin=$(dirname "$(find /c/ProgramData/chocolatey/lib/ffmpeg -name ffmpeg.exe | head -n 1)")
+          PATH="$bin:$PATH" python scripts/windows-check.py --binary target/release/kinoteka.exe --ffmpeg --install
+      - name: What is kept to be tried
+        run: |
+          # The very file that was checked, and a page on how to try it. No release: nothing here is signed, the
+          # run's page is where it is found, and GitHub clears it away after 90 days.
+          mkdir try
+          cp target/release/kinoteka.exe try/
+          printf 'Kinoteka for Windows: a build to try, made from commit %s of github.com/%s\n' "${GITHUB_SHA:0:7}" "$GITHUB_REPOSITORY" > try/README.txt
+          cat scripts/windows-try.txt >> try/README.txt
+          # As Notepad on any Windows reads it.
+          sed -i 's/\r$//; s/$/\r/' try/README.txt
+          ls -la try
+      - name: Keep it with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinoteka-windows-x86_64
+          path: try/
+          if-no-files-found: error

@@ -1,0 +1,26 @@
+It is not a release and is not signed, so Windows may ask before it runs it: "More info", then "Run anyway".
+
+To install it for yourself (no administrator's rights; it then starts at every sign-in, with no window):
+
+    Open a terminal in this folder and type:    .\kinoteka.exe install
+
+    It says the library's address on your network (on this PC, http://localhost:8321 is the same) and
+    offers to set it up.
+    Later, from a terminal in this folder:      .\kinoteka.exe stop
+                                                .\kinoteka.exe start
+                                                .\kinoteka.exe uninstall
+    Uninstalling keeps the library's data (%LOCALAPPDATA%\Kinoteka).
+
+To try it without installing it:
+
+    Double-click kinoteka.exe. A window shows what the server does, and the library is at http://localhost:8321
+    Closing the window stops the server. Close it before installing: two servers cannot listen on one port.
+
+Pictures, subtitles and converting films for devices that cannot play them as they are need ffmpeg.
+Before installing, in a terminal:               winget install -e --id Gyan.FFmpeg
+Then open a new terminal for the install, so that the server finds it.
+
+The first time the server listens, Windows asks whether it may be reached from the network: allow it for
+private networks, or the phones and televisions at home will not find it.
+
+More: https://github.com/roman-shuhov/kinoteka/blob/main/docs/WINDOWS.md

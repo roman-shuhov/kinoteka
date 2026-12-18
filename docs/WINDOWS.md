@@ -76,6 +76,12 @@ missing, and runs `kinoteka install`:
 irm https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.ps1 | iex
 ```
 
+**To try it before a release has it.** Every run of the `Windows` workflow that passed keeps the program with it,
+built as a release builds it and checked once more as that: on the run's page (Actions → Windows → a green run),
+under Artifacts, `kinoteka-windows-x86_64` holds `kinoteka.exe` and a page on trying it
+(`scripts/windows-try.txt`). GitHub hands an artifact to whoever is signed in, and clears it away after 90 days.
+It is not signed, as no build for Windows is yet: Windows may ask before it runs it.
+
 **Updates.** Windows lets nobody write over a program that is running. It does let it be renamed: an update moves
 the running `kinoteka.exe` aside as `kinoteka.old.exe`, puts the new one in its place (`update::swap`), makes
 `kinotekaw.exe` anew from it, and the server starts its successor and ends.
@@ -139,6 +145,13 @@ no CPU time for a job or for another program (the test of a program and what it 
   library, a film played as it is and, with `--ffmpeg`, analysis, subtitles, a picture and both ways of converting.
 - **An update from start to end**: moving the running program aside is tested on Windows; a whole update (a signed
   bundle fetched, tried, swapped in, the successor started) has not been run there.
+- **A server already running from another copy**: `install` stops the server of the installed program only. One
+  started by hand from another file (the download, double-clicked) keeps the port, the installed one cannot
+  listen and ends, and `install` still says that Kinoteka is running, because that other one answers. Neither
+  `install` nor `start` looks at who it is that answers yet.
+- **A real PC**: all of this was run on GitHub's Windows machines (a server's Windows, signed in as an
+  administrator). What a laptop adds has not been seen: SmartScreen and Smart App Control on a program that is
+  not signed, the firewall's question, a sign-in that really starts it, a network share as a library's folder.
 - **Something to see and press**: an installed server has no window and no icon. Whether it runs is seen in the
   browser, and it is stopped with `kinoteka stop`. An icon by the clock (Open, Stop) is the usual thing on Windows.
 - **The program has no name or icon of its own** in Windows' lists (Task Manager's startup apps show
