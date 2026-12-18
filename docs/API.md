@@ -346,6 +346,16 @@ They pair with `POST /devices` (`platform` `webos`, `tizen`, or `tv` for any oth
 
 An app can show the web client itself rather than pages of its own (Kinoteka's app for Meta Quest does): it opens the server's address in a web view, and the server sees a browser like any other, at home on the same terms. Such an app may hand the page an object, `window.KinotekaApp`, with `platform()` (`quest`), `name()`, `version()` and `chooseServer()`. Where `chooseServer` is there, *Settings → This device* offers **Choose another server**, which calls it: the app forgets the server and goes back to its own first page.
 
+An app may also play the films itself, on a screen of its own (the immersive Kinoteka for Meta Quest puts each film on a large screen in the room, where the page is only a panel). It then adds `cinemaCaps()`, what it plays as it is, as the `caps` of a playback request (in JSON; `""` where the page is to play films itself), and `cinema(json)`. To play a film of the library (not a provider's, and not on a television), the page asks `POST /files/{id}/playback` with those `caps` as for itself, so that a sign-in, the adult PIN and the demo work as they do for the page, and hands the app:
+
+```json
+{"origin": "http://192.168.1.20:8321", "item": 42, "file": 12, "extra": false, "start": 754.7,
+ "title": "Sintel", "subtitle": "2010", "userAgent": "…",
+ "info": {"method": "direct", "url": "http://192.168.1.20:8321/api/v1/files/12/stream?play=9c41…", "subtitles": [{"id": "s0", "url": "http://…"}], …}}
+```
+
+`info` is the server's answer with its addresses made whole. `cinema` answers `true` when the app takes the film; otherwise the page plays it, and lets the conversion go if there was one. The app fetches the film and the subtitles with the page's own cookies and user agent, and tells the page how far it got through `window.KinotekaCinema.report(json)`, `{"item", "file", "position", "duration", "event"}` with the page player's events (`start`, `pause`, `resume`, `progress` every ten seconds, `ended`, `stop`); the page passes each on as `POST /items/{id}/progress`, nothing for an extra. When the film closes the app calls `window.KinotekaCinema.closed(json)`, `{"item", "file", "position", "ended", "session"}`: the page lets the conversion go (`DELETE /hls/{session}`), with any the app asked for itself, `session` (the app asks for one with `"force_transcode": true` when the headset fails at a file after all), and brings its pages up to date.
+
 ## Live television
 
 A playlist of channels (extended M3U, as subscriptions and tuners give them) is added by an admin; its channels, their guide and what is recorded of them are then everyone's to see. Watching is at home and away alike: away, the server still fetches the channel and relays it. Nothing of this answers on an offline server but `GET /live`, which says so.

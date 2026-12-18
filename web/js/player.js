@@ -54,8 +54,7 @@ let current = null; // only one player at a time
  * The version of a film this browser takes best when nobody chose one: the largest whose picture goes untouched,
  * as the file it is or repackaged, so that nothing has to be converted for it; failing that, the first, as before.
  */
-export function autoVersion(files) {
-  const c = capabilities();
+export function autoVersion(files, c = capabilities()) {
   const untouched = (f) => {
     const v = f.video;
     if (!v || (v.hdr && !c.hdr) || ((v.bit_depth || 8) > 8 && !c.ten_bit)) return false;
@@ -68,6 +67,75 @@ export function autoVersion(files) {
   const fit = (files || []).filter(untouched).sort((a, b) => b.video.height - a.video.height);
   return fit[0] || (files || [])[0];
 }
+
+// ── an app's own screen ──
+// Kinoteka for Meta Quest, in its immersive version, plays films itself, on a screen of its own in the room: the page is
+// a panel there, and a film in the page could be no larger than the panel. `KinotekaApp.cinemaCaps()` says what the
+// headset plays as it is; the page asks the server with that, as for itself (so a sign-in, the adult PIN and the demo
+// all work as here), and hands the answer to `KinotekaApp.cinema()`. The app tells how far the film got and when it
+// closed through `window.KinotekaCinema`, and the page passes it on to the server as its own player would.
+let cinema = null; // the film the app shows: { item, info, onClose }
+
+/** What the app around the page plays itself, or null where the page plays films. */
+function cinemaCaps() {
+  const app = window.KinotekaApp;
+  if (!app || typeof app.cinema !== 'function' || typeof app.cinemaCaps !== 'function') return null;
+  try { return JSON.parse(app.cinemaCaps() || 'null'); } catch { return null; }
+}
+
+/** The film's words on a player: a title, and what it is from (a show and its episode, a year). */
+function labels(detail, file, isExtra) {
+  if (isExtra) return { title: file.label || file.extra_label || t('Extra'), subtitle: detail.title };
+  if (detail.kind === 'episode') return { title: detail.title, subtitle: `${detail.root_title || ''}  ${fmt.episode(detail)}`.trim() };
+  if (detail.kind === 'portal') return { title: detail.title, subtitle: detail.root_title || (detail.year ? String(detail.year) : '') };
+  return { title: detail.title, subtitle: detail.year ? String(detail.year) : '' };
+}
+
+/** Hands a film to the app's own screen; false when the page is to play it after all. */
+async function toCinema(detail, file, isExtra, start, caps, opts) {
+  let info;
+  try {
+    info = await api.post(`/files/${file.id}/playback`, { caps, quality: 'auto', start });
+  } catch {
+    return false; // the page's own player asks again, and says what went wrong
+  }
+  const whole = (u) => (u ? new URL(u, location.href).href : u);
+  const words = labels(detail, file, isExtra);
+  let handed = false;
+  try {
+    handed = window.KinotekaApp.cinema(JSON.stringify({
+      origin: location.origin, item: detail.id, file: file.id, extra: isExtra, start,
+      title: words.title, subtitle: words.subtitle, userAgent: navigator.userAgent,
+      info: { ...info, url: whole(info.url), subtitles: (info.subtitles || []).map((x) => ({ ...x, url: whole(x.url) })) },
+    }));
+  } catch { handed = false; }
+  if (!handed) {
+    if (info.session) api.del(`/hls/${info.session}`).catch(() => {});
+    return false;
+  }
+  cinema = { item: detail.id, info, onClose: opts.onClose };
+  return true;
+}
+
+window.KinotekaCinema = {
+  /** How far the film got: `start`, `pause`, `resume`, `progress`, `ended` or `stop`, as the page's player says it. */
+  report(json) {
+    let r;
+    try { r = JSON.parse(json); } catch { return; }
+    if (!r || !r.item) return;
+    api.post(`/items/${r.item}/progress`, { position: r.position || 0, duration: r.duration || 0, event: r.event }).catch(() => {});
+  },
+  /** The film closed: its conversion is let go (the app's own too, if it asked for one), and the pages catch up. */
+  closed(json) {
+    let r = {};
+    try { r = JSON.parse(json) || {}; } catch { /* nothing said */ }
+    const c = cinema;
+    cinema = null;
+    const sessions = new Set([c && c.info.session, r.session].filter(Boolean));
+    for (const id of sessions) api.del(`/hls/${id}`).catch(() => {});
+    if (c && c.onClose) c.onClose();
+  },
+};
 
 /**
  * A film of the provider's library in the shape the player knows a title by. `p` is what it was started with,
@@ -96,9 +164,11 @@ function portalDetail(p, ep = p) {
 export async function playItem(item, opts = {}) {
   if (current) return;
   const portal = opts.portal || null;
+  // An app with a screen of its own (Kinoteka for Meta Quest) plays a film of the library itself.
+  const appCaps = opts.tv || portal ? null : cinemaCaps();
   let detail = portal ? portalDetail(portal) : item.files ? item : await api.get(`/items/${item.id}`);
   let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId))
-    || (opts.tv || portal ? detail.files[0] : autoVersion(detail.files));
+    || (opts.tv || portal ? detail.files[0] : autoVersion(detail.files, appCaps || capabilities()));
   if (!file) throw new Error(t('There is no playable file for this item.'));
   const isExtra = file.role !== 'main';
   // A title that asks for the adult PIN, and has not been opened in this browser lately, asks for it first: here, and
@@ -109,6 +179,7 @@ export async function playItem(item, opts = {}) {
     const s = detail.state;
     start = !isExtra && s && !s.played && s.position > 20 ? s.position : 0;
   }
+  if (appCaps && await toCinema(detail, file, isExtra, start, appCaps, opts)) return;
 
   const video = h('video', { playsinline: true, preload: 'auto' });
   const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null,
@@ -356,19 +427,9 @@ export async function playItem(item, opts = {}) {
   }
 
   function describe() {
-    if (isExtra) {
-      title.textContent = file.label || file.extra_label || t('Extra');
-      subtitle.textContent = detail.title;
-    } else if (detail.kind === 'episode') {
-      title.textContent = detail.title;
-      subtitle.textContent = `${detail.root_title || ''}  ${fmt.episode(detail)}`.trim();
-    } else if (detail.kind === 'portal') {
-      title.textContent = detail.title;
-      subtitle.textContent = detail.root_title || (detail.year ? String(detail.year) : '');
-    } else {
-      title.textContent = detail.title;
-      subtitle.textContent = detail.year ? String(detail.year) : '';
-    }
+    const words = labels(detail, file, isExtra);
+    title.textContent = words.title;
+    subtitle.textContent = words.subtitle;
     nextBtn.hidden = !(detail.next && !isExtra);
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
