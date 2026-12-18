@@ -148,7 +148,7 @@ no CPU time for a job or for another program (the test of a program and what it 
 - **A server already running from another copy**: `install` stops the server of the installed program only. One
   started by hand from another file (the download, double-clicked) keeps the port, the installed one cannot
   listen and ends, and `install` still says that Kinoteka is running, because that other one answers. Neither
-  `install` nor `start` looks at who it is that answers yet.
+  `install` nor `start` looks at who it is that answers yet. (So the code reads; it has not been seen to happen.)
 - **A real PC**: all of this was run on GitHub's Windows machines (a server's Windows, signed in as an
   administrator). What a laptop adds has not been seen: SmartScreen and Smart App Control on a program that is
   not signed, the firewall's question, a sign-in that really starts it, a network share as a library's folder.
