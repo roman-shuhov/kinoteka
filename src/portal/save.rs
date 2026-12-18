@@ -137,8 +137,11 @@ pub fn ask(app: &App, film: i64, version: Option<&str>, library: Option<i64>) ->
         params![film, title, year, version, library, now()],
     )?;
     let id = c.last_insert_rowid();
+    // Told as it stands now, waiting, before the saver is woken: woken first, it had now and then taken the save
+    // up before the answer was read.
+    let waiting = c.query_row(&format!("{SELECT} WHERE s.id=?1"), [id], told)?;
     app.portal.saver.wake();
-    Ok(c.query_row(&format!("{SELECT} WHERE s.id=?1"), [id], told)?)
+    Ok(waiting)
 }
 
 /// `DELETE /portal/saves/{id}`: one that waits is not saved; one being saved stops, and what there is of it goes;
