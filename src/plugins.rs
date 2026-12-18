@@ -258,7 +258,7 @@ impl PluginHost {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        match cmd.spawn() {
+        match crate::os::start(&mut cmd) {
             Err(e) => outcome.log = format!("could not start: {e}"),
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {

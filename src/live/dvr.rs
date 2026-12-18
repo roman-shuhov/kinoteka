@@ -512,7 +512,7 @@ async fn end_gently(mut child: Child) {
         crate::os::ask_to_stop(pid);
     }
     if tokio::time::timeout(Duration::from_secs(4), child.wait()).await.is_err() {
-        let _ = child.start_kill();
+        crate::os::stop(&mut child);
         let _ = child.wait().await;
     }
 }
@@ -534,7 +534,7 @@ async fn begin_piece(app: &Arc<App>, rec: &Recording, ch: &Channel, dir: &Path, 
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start ffmpeg: {e}"))?;
+    let mut child = crate::os::start(&mut cmd).map_err(|e| format!("cannot start ffmpeg: {e}"))?;
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         let tail = stderr.clone();
@@ -621,14 +621,9 @@ async fn join(app: &Arc<App>, rec: &Recording, dir: &Path, work: &Path) -> std::
     tokio::fs::write(&list, concat_list(&pieces)).await.map_err(|e| e.to_string())?;
     let joined = work.join("joined.mkv");
     let args = join_args(&pieces, &list, &rec.title, rec.description.as_deref(), rec.start, &joined);
-    let done = tokio::process::Command::new(&app.cfg.ffmpeg)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await;
+    let mut cmd = tokio::process::Command::new(&app.cfg.ffmpeg);
+    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    let done = crate::os::output(&mut cmd).await;
     let (rec2, dir2) = (rec.clone(), dir.to_path_buf());
     // Joined, it is a file that plays for as long as anything: what ffprobe says of it, not its size.
     let joined_ok = matches!(&done, Ok(out) if out.status.success()) && {
@@ -777,7 +772,7 @@ pub async fn keep(app: Arc<App>) {
                 }
                 again.remove(&id);
                 dvr.discard.lock().unwrap().remove(&id);
-                let _ = tokio::fs::remove_dir_all(work_dir(&dir, id)).await;
+                crate::os::remove_folder(&work_dir(&dir, id)).await;
                 let _ = crate::api::blocking(|| app.db.get().map(|c| c.execute("DELETE FROM live_recordings WHERE id=?1", [id])));
                 continue;
             }

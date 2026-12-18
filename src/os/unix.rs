@@ -39,6 +39,16 @@ pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(buf)
 }
 
+/// Starts a program. (Windows makes it one thing with whatever it starts in turn; here a program is itself.)
+pub fn start(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    cmd.spawn()
+}
+
+/// `start`, for a program that is waited for on a thread of its own.
+pub fn start_std(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    cmd.spawn()
+}
+
 /// Stops a program at once.
 pub fn kill(pid: u32) {
     signal(pid, libc::SIGKILL);

@@ -704,7 +704,7 @@ async fn run(
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
+    let mut child = crate::os::start(&mut cmd)?;
     let mut out = child.stdout.take().ok_or_else(|| std::io::Error::other("ffmpeg has no output"))?;
     let mut first = vec![0u8; 188 * 348];
     let n = match tokio::time::timeout(FIRST_BYTES, out.read(&mut first)).await {
@@ -715,7 +715,8 @@ async fn run(
         }
         Ok(Err(e)) => return Err(e),
         Err(_) => {
-            let _ = child.kill().await;
+            crate::os::stop(&mut child);
+            let _ = child.wait().await;
             return Err(std::io::Error::other("ffmpeg wrote nothing in time"));
         }
     };

@@ -315,15 +315,14 @@ fn cpu_name() -> String {
 /// Seconds of CPU the encoder spends on the test, stopped once it has spent more than `budget`.
 fn time_encoder(ffmpeg: &Path, budget: f64) -> Timed {
     let frames = (SPEED_FRAMES as u32).to_string();
-    let spawned = Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"])
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"])
         .args(["-frames:v", &frames, "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
         .args(["-profile:v", "high", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(child) = spawned else { return Timed::Failed };
+        .stderr(Stdio::null());
+    let Ok(child) = crate::os::start_std(&mut cmd) else { return Timed::Failed };
     let pid = child.id();
     let done = Arc::new(AtomicBool::new(false));
     let slow = Arc::new(AtomicBool::new(false));

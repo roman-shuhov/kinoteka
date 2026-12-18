@@ -78,7 +78,7 @@ pub struct Chapter {
 
 /// Runs a command, killing it if it exceeds `timeout`.
 pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = crate::os::start_std(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
     let t_out = std::thread::spawn(move || {
@@ -97,6 +97,8 @@ pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output> 
             break status;
         }
         if start.elapsed() > timeout {
+            // Our own child, not waited for yet.
+            crate::os::kill(child.id());
             let _ = child.kill();
             let _ = child.wait();
             return Err(anyhow!("timed out after {}s", timeout.as_secs()));

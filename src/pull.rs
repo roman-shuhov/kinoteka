@@ -258,8 +258,7 @@ pub fn search(cfg: &Config, query: &str, max: usize) -> Result<Vec<Found>> {
     // The search is one argument after "--": nothing in it can be taken for an option.
     cmd.arg("--").arg(format!("ytsearch{}:{}", max.clamp(1, 20), query.replace(['\n', '\r'], " ")));
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::os::start_std(&mut cmd)
         .map_err(|e| AppError::unavailable(format!("yt-dlp could not be started ({e}); install it on the server to find videos")))?;
     let done = Arc::new(AtomicBool::new(false));
     let (flag, pid) = (done.clone(), child.id());
@@ -908,7 +907,7 @@ impl PullManager {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = crate::os::start_std(&mut cmd).map_err(|e| {
             AppError::unavailable(format!("yt-dlp could not be started ({e}); install it on the server to pull extras and music"))
         })?;
 

@@ -293,7 +293,7 @@ impl Session {
         let _ = self.given_up.set(why);
         if let Some(child) = run.child.as_mut() {
             // Reaped at the next look.
-            let _ = child.start_kill();
+            crate::os::stop(child);
         }
     }
 
@@ -350,14 +350,14 @@ impl Session {
 
     async fn stop(&self, run: &mut Run) {
         if let Some(mut child) = run.child.take() {
-            let _ = child.start_kill();
+            crate::os::stop(&mut child);
             let _ = child.wait().await;
         }
         run.paused = false;
     }
 
     async fn wipe(&self) {
-        let _ = tokio::fs::remove_dir_all(&self.dir).await;
+        crate::os::remove_folder(&self.dir).await;
     }
 
     async fn restart(&self, run: &mut Run, mgr: &HlsManager, n: u32) -> Result<()> {
@@ -378,7 +378,7 @@ impl Session {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().map_err(|e| AppError::unavailable(format!("cannot start ffmpeg: {e}")))?;
+        let mut child = crate::os::start(&mut cmd).map_err(|e| AppError::unavailable(format!("cannot start ffmpeg: {e}")))?;
         let log = Arc::new(Mutex::new(String::new()));
         if let Some(mut stderr) = child.stderr.take() {
             let log = log.clone();

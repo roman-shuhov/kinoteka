@@ -4,14 +4,23 @@
 //!
 //! | | Unix | Windows |
 //! |---|---|---|
-//! | `kill` | SIGKILL | TerminateProcess |
+//! | `start`, `start_std` | `spawn` | the same, in a job of its own, which whatever it starts joins |
+//! | `kill` | SIGKILL | the program's job is ended (TerminateJobObject), or the program (TerminateProcess) |
 //! | `ask_to_stop` | SIGTERM: the program ends in its own time | the same as `kill`: a program without a window has no gentler way |
-//! | `pause`, `resume` | SIGSTOP, SIGCONT | NtSuspendProcess, NtResumeProcess |
+//! | `pause`, `resume` | SIGSTOP, SIGCONT | NtSuspendProcess, NtResumeProcess, for every program in the job |
+//! | `cpu_seconds`, `wait_for_cpu` | the program's own time | what the job has counted, its ended programs too |
 //! | `end_with_us` | nothing: each program asks the kernel itself (PR_SET_PDEATHSIG) | one job object for the server and all it starts |
 //! | `random` | `/dev/urandom` | BCryptGenRandom, the system's own generator |
 //! | `real_path` | `realpath` | the same, without the `\\?\` Windows puts in front (`C:\Films`, `\\nas\video`) |
 //! | `drives` | none: everything hangs under `/` | the letters there are (`C:`, `D:`) |
 //! | `routes` | not asked: `access` reads `/proc/net` itself | GetAdaptersAddresses: the gateways and the networks an adapter is on |
+//!
+//! **A program is started through `start`** (or `start_std`), never `spawn`, when it runs for long or is stopped,
+//! paused or measured: on Windows a program is often a small starter in front of the real one (Chocolatey's and
+//! Scoop's in front of ffmpeg, pip's in front of yt-dlp, `cmd` in front of a `.cmd` file), and only a program that
+//! has its own job is one thing with what it started. A child that tokio holds is stopped with `stop`; one that is
+//! run to its end under a time limit is run with `output`; and the folder a stopped program wrote into is taken
+//! away with `remove_folder`, which allows for Windows holding a file a moment after its program has gone.
 //!
 //! **A path as text** (`path_text`, which `util::path_str` is) has "/" between its parts on both systems:
 //! `C:/Films/Alien (1979)/Alien.mkv`, `//nas/video/Alien.mkv`. Windows and every program it runs take a path so, and
@@ -27,6 +36,34 @@ mod imp;
 mod imp;
 
 pub use imp::*;
+
+/// Stops a program that was started with `start`, and on Windows all it started. Not waited for here.
+pub fn stop(child: &mut tokio::process::Child) {
+    // While it has an id it has not been waited for, so the id is still its own.
+    if let Some(pid) = child.id() {
+        kill(pid);
+    }
+    let _ = child.start_kill();
+}
+
+/// Runs a program to its end and takes what it wrote, as `Command::output` does, but started through `start`: given
+/// up before its end (a time limit passed, a request dropped) with `kill_on_drop` set, it ends with all it started.
+/// What is to be read of it must be piped by the caller.
+pub async fn output(cmd: &mut tokio::process::Command) -> std::io::Result<std::process::Output> {
+    start(cmd)?.wait_with_output().await
+}
+
+/// Takes a folder away, with all in it, after the program that wrote there was stopped. Windows lets a folder go
+/// only when nothing holds a file in it, and a program that has just ended, or one that looks at every new file,
+/// may hold one a moment longer: tried again, for a second at the most.
+pub async fn remove_folder(dir: &std::path::Path) {
+    for _ in 0..10 {
+        if tokio::fs::remove_dir_all(dir).await.is_ok() || !dir.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
 
 /// A path as text, the one way it is kept, compared and shown: with "/" between its parts, on Windows too.
 pub fn path_text(path: &std::path::Path) -> String {
@@ -178,6 +215,143 @@ mod tests {
         );
         assert!(wait_for_cpu(well).is_some_and(|s| (0.0..5.0).contains(&s)));
         assert_eq!(wait_for_cpu(badly), None);
+        // The same for programs started the way the server starts those it stops, pauses or measures.
+        #[cfg(unix)]
+        let (mut well, mut badly) = (std::process::Command::new("true"), std::process::Command::new("false"));
+        #[cfg(windows)]
+        let (mut well, mut badly) = (std::process::Command::new("cmd"), std::process::Command::new("cmd"));
+        #[cfg(windows)]
+        {
+            well.args(["/C", "exit 0"]);
+            badly.args(["/C", "exit 3"]);
+        }
+        assert!(wait_for_cpu(start_std(&mut well).unwrap()).is_some_and(|s| (0.0..5.0).contains(&s)));
+        assert_eq!(wait_for_cpu(start_std(&mut badly).unwrap()), None);
+    }
+
+    /// A program the server holds through tokio is stopped with `stop`, and waited for after.
+    #[tokio::test]
+    async fn a_program_started_is_stopped() {
+        #[cfg(unix)]
+        let mut cmd = tokio::process::Command::new("sleep");
+        #[cfg(unix)]
+        cmd.arg("60");
+        #[cfg(windows)]
+        let mut cmd = tokio::process::Command::new("ping");
+        #[cfg(windows)]
+        cmd.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
+        let mut child = start(&mut cmd).expect("it starts");
+        // It runs: started halted on Windows, it was let go once it had its job.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(child.try_wait().unwrap().is_none(), "it ended by itself");
+        let began = std::time::Instant::now();
+        stop(&mut child);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await.expect("it ends when stopped").unwrap();
+        assert!(!status.success() && began.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start(&mut tokio::process::Command::new("no such program of kinoteka's")).is_err());
+    }
+
+    /// On Windows a program and what it starts are one thing. Here a `cmd` that starts another `cmd`, which counts:
+    /// the first is the small starter that stands in front of ffmpeg on many machines, the second ffmpeg.
+    #[cfg(windows)]
+    #[test]
+    fn what_a_program_starts_is_stopped_paused_and_measured_with_it() {
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", "cmd", "/c", "for /L %i in (1,1,2000000000) do @rem"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = start_std(&mut cmd).expect("cmd starts");
+        let pid = child.id();
+        // The second is there once the first has started it.
+        let mut all = Vec::new();
+        for _ in 0..100 {
+            all = started_by(pid);
+            if all.len() >= 2 {
+                break;
+            }
+            wait(50);
+        }
+        assert!(all.len() >= 2 && all.contains(&pid), "the starter {pid} and what it started: {all:?}");
+        // Held on to while they are there: once a program has gone, Windows gives its id to another.
+        let watched = watch(&all);
+        assert!(watched.ids().len() >= 2 && watched.ids().contains(&pid), "{:?} of {all:?}", watched.ids());
+        // Until something holds, for a few seconds: a busy machine takes its time.
+        let until = |holds: &dyn Fn() -> bool| {
+            for _ in 0..100 {
+                if holds() {
+                    return true;
+                }
+                wait(50);
+            }
+            false
+        };
+        // Wine counts no time for a job or for another program: the counting is looked at on Windows itself.
+        let counts = std::env::var_os("WINEPREFIX").is_none();
+        let time = || cpu_seconds(pid).expect("its time");
+        assert!(!counts || until(&|| time() > 0.2), "the counting of what it started is its time too: {}", time());
+        pause(pid);
+        wait(200);
+        let halted = time();
+        wait(700);
+        let still = time();
+        assert!(!counts || still - halted < 0.1, "halted, it went from {halted} to {still}");
+        resume(pid);
+        assert!(!counts || until(&|| time() - still > 0.2), "let go, it went from {still} to {}", time());
+        kill(pid);
+        let _ = child.wait();
+        // Gone, all of them, within a moment of being stopped.
+        assert!(
+            until(&|| watched.running().is_empty()),
+            "still running after the starter {pid} was stopped: {:?} of {all:?}",
+            watched.running()
+        );
+    }
+
+    /// What closing a film does while it is converted through a starter: the conversion is stopped, starter and
+    /// all, and its folder, in which the real program held a file open, is taken away.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_folder_of_a_stopped_program_is_taken_away() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::process::Stdio;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = {
+            // A file of the folder that whoever has it open lets nobody take away (shared for reading and writing
+            // only: 3), as ffmpeg holds what it writes. Both programs have it, as their output.
+            let held =
+                std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(3).open(dir.join("held.txt")).unwrap();
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/c", "cmd", "/c", "for /L %i in (1,1,2000000000) do @rem"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(held))
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            // The command, and with it this test's own hold on the file, goes at the end of this block.
+            start(&mut cmd).expect("cmd starts")
+        };
+        let pid = child.id().expect("its id");
+        for _ in 0..100 {
+            if started_by(pid).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(started_by(pid).len() >= 2, "the starter started nothing: {:?}", started_by(pid));
+        assert!(std::fs::remove_dir_all(&dir).is_err() && dir.join("held.txt").exists(), "held, the file was taken away all the same");
+        stop(&mut child);
+        let _ = child.wait().await;
+        remove_folder(&dir).await;
+        assert!(!dir.exists(), "the folder is still there, with {:?} in it", std::fs::read_dir(&dir).map(|d| d.count()).ok());
+        // A folder that is not there is no trouble.
+        let began = std::time::Instant::now();
+        remove_folder(&dir).await;
+        assert!(began.elapsed() < std::time::Duration::from_millis(500));
     }
 
     #[test]

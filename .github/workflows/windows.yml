@@ -2,9 +2,9 @@
 # films made with ffmpeg and asks for them, converted too (scripts/windows-check.py). On every push that changes
 # the server, and by hand (Actions → Windows → Run workflow).
 #
-# The port is still being made: no release carries a Windows program. What keeps it building is two habits
-# (src/os/mod.rs): ask the system for anything only through `crate::os`, and turn a path into text only with
-# `util::path_str`.
+# The port is still being made: no release carries a Windows program. What keeps it building is three habits
+# (src/os/mod.rs, docs/WINDOWS.md): ask the system for anything only through `crate::os`, turn a path into text
+# only with `util::path_str`, and start a program that is stopped, halted or measured only through `os::start`.
 name: Windows
 
 on:
@@ -48,7 +48,10 @@ jobs:
           bin=$(dirname "$(find /c/ProgramData/chocolatey/lib/ffmpeg -name ffmpeg.exe | head -n 1)")
           test -f "$bin/ffprobe.exe"
           PATH="$bin:$PATH" python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg
-      - name: The same through Chocolatey's starter (told, not required)
-        continue-on-error: true
+      - name: The same through Chocolatey's starter
         run: |
+          # As most people have it: the ffmpeg.exe found first is a starter that runs the real one and waits. A
+          # conversion stopped must stop that one too, and leave its folder free to be taken away.
+          found=$(command -v ffmpeg | tr '[:upper:]' '[:lower:]')
+          case "$found" in */chocolatey/bin/*) ;; *) echo "the ffmpeg found first is not Chocolatey's starter: $found"; exit 1 ;; esac
           python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg

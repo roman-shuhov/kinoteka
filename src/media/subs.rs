@@ -100,7 +100,9 @@ async fn ffmpeg_to_vtt(cfg: &Config, input_args: &[&str], timeout: Duration) -> 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(timeout, cmd.output()).await.map_err(|_| AppError::unavailable("subtitle conversion timed out"))??;
+    let out = tokio::time::timeout(timeout, crate::os::output(&mut cmd))
+        .await
+        .map_err(|_| AppError::unavailable("subtitle conversion timed out"))??;
     if !out.status.success() || out.stdout.is_empty() {
         let msg = String::from_utf8_lossy(&out.stderr);
         return Err(AppError::unavailable(format!("subtitle conversion failed: {}", msg.lines().last().unwrap_or("no output"))));
@@ -220,7 +222,7 @@ async fn tracks_to_vtt(cfg: &Config, video: &Path, tracks: &[u32], timeout: Dura
         cmd.args(["-map", &format!("0:{index}"), "-f", "webvtt"]).arg(dir.join(format!("{index}.vtt")));
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
-    let ran = tokio::time::timeout(timeout, cmd.output()).await;
+    let ran = tokio::time::timeout(timeout, crate::os::output(&mut cmd)).await;
     let mut made = Vec::new();
     for index in tracks {
         if let Some(bytes) = cached(&dir.join(format!("{index}.vtt"))).await {

@@ -1,11 +1,16 @@
 //! The Windows half of `os`.
 
 use super::Local;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_NOT_SAME_DEVICE, FILETIME, HANDLE};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_BUFFER_OVERFLOW, ERROR_NOT_SAME_DEVICE, FILETIME, HANDLE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
     GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
@@ -16,14 +21,16 @@ use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYS
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives};
 use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB,
+    CREATE_SUSPENDED, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
 };
 
 // Windows has halted and let go whole programs with these two since XP; they are in no header, and in every ntdll.
@@ -163,10 +170,195 @@ pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stops a program at once.
+/// A program the server started, with whatever that program started in turn. On Windows a program is often not
+/// what it is called: Chocolatey and Scoop put a small starter in front of ffmpeg, pip one in front of yt-dlp, and
+/// a `.cmd` file is run by `cmd`. Stopping, halting or measuring the starter would leave the real program at work.
+/// So each program started through `start` is given a job of its own, which everything it starts joins, and the
+/// server acts on the job. The handles are kept as numbers: a `HANDLE` is a pointer, which Rust will not share
+/// between threads.
+struct Family {
+    job: isize,
+    /// The program itself, to see when it has ended.
+    root: isize,
+}
+
+fn families() -> MutexGuard<'static, HashMap<u32, Family>> {
+    static FAMILIES: OnceLock<Mutex<HashMap<u32, Family>>> = OnceLock::new();
+    let all = FAMILIES.get_or_init(|| {
+        // Twice a second, the jobs of programs that have ended are let go of.
+        let _ = std::thread::Builder::new().name("programs".into()).spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(500));
+            sweep();
+        });
+        Mutex::new(HashMap::new())
+    });
+    all.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+const LIMITS_SIZE: u32 = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+
+/// How many of a job's programs are still there, and the seconds of CPU all of them have used, the ended too.
+fn job_account(job: HANDLE) -> Option<(u32, f64)> {
+    // SAFETY: an all-zero structure of ours, of the size the call is told, for it to fill in.
+    unsafe {
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+        let size = std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32;
+        let ok = QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+            std::ptr::null_mut(),
+        );
+        // Both times in tenths of a microsecond.
+        (ok != 0).then(|| (info.ActiveProcesses, (info.TotalUserTime + info.TotalKernelTime) as f64 / 1e7))
+    }
+}
+
+/// The ids of the programs in a job.
+fn job_members(job: HANDLE) -> Vec<u32> {
+    const ROOM: usize = 256;
+    // The list's two counts, then the ids: whole u64s, so that it lies as the structure needs.
+    let mut buf = vec![0u64; 1 + ROOM];
+    // SAFETY: the buffer is ours and as long as said. Windows fills in as many ids as fit and says how many
+    // (the call "fails" when there were more, having filled in those that fit); no more than that many are read.
+    unsafe {
+        QueryInformationJobObject(job, JobObjectBasicProcessIdList, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, std::ptr::null_mut());
+        let list = &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST);
+        let n = (list.NumberOfProcessIdsInList as usize).min(ROOM);
+        std::slice::from_raw_parts(list.ProcessIdList.as_ptr(), n).iter().map(|id| *id as u32).collect()
+    }
+}
+
+/// Lets go of the jobs of programs that have ended. Closing a job ends what is left in it: what a starter that
+/// was stopped had started. A program that ended well and left others running, as a starter that does not wait
+/// would, has them let be.
+fn sweep() {
+    families().retain(|_, family| {
+        let (job, root) = (family.job as HANDLE, family.root as HANDLE);
+        // SAFETY: both handles are this table's own, open until they are closed here, once.
+        unsafe {
+            if WaitForSingleObject(root, 0) != WAIT_OBJECT_0 {
+                return true;
+            }
+            let mut code = 1u32;
+            GetExitCodeProcess(root, &mut code);
+            if code == 0 && job_account(job).is_some_and(|(active, _)| active > 0) {
+                let free: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::addr_of!(free).cast(), LIMITS_SIZE);
+            }
+            CloseHandle(job);
+            CloseHandle(root);
+        }
+        false
+    });
+}
+
+/// A handle of the caller's own to the job of a program started through `start`, to be closed by the caller: the
+/// table may let go of its own meanwhile. `None` for any other program.
+fn family_job(pid: u32) -> Option<HANDLE> {
+    let all = families();
+    let family = all.get(&pid)?;
+    let mut copy: HANDLE = std::ptr::null_mut();
+    // SAFETY: the job's handle is open while the table is held; the copy is the caller's.
+    let ok =
+        unsafe { DuplicateHandle(GetCurrentProcess(), family.job as HANDLE, GetCurrentProcess(), &mut copy, 0, 0, DUPLICATE_SAME_ACCESS) };
+    (ok != 0).then_some(copy)
+}
+
+/// Does one thing to the job of a program started through `start`.
+fn with_family<T>(pid: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    let job = family_job(pid)?;
+    let out = f(job);
+    // SAFETY: the copy made for this call, closed once.
+    unsafe { CloseHandle(job) };
+    Some(out)
+}
+
+/// The program and all it started, by their ids; a program not started through `start` is itself alone.
+fn family_ids(pid: u32) -> Vec<u32> {
+    with_family(pid, job_members).filter(|ids| !ids.is_empty()).unwrap_or_else(|| vec![pid])
+}
+
+/// Gives a program that was started halted a job of its own, then lets it run: whatever it starts joins the job.
+fn adopt(pid: u32, process: HANDLE) {
+    // SAFETY: plain calls on handles that are open: the program's, which its `Child` holds, and those made here,
+    // which are closed here where the program did not join the job, and by `sweep` otherwise.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if !job.is_null() {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            // What asks to be let out of its job is let out, as the server's own job lets it: a starter that asks
+            // would otherwise not start its program at all.
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            let mut root: HANDLE = std::ptr::null_mut();
+            let joined = SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::addr_of!(limits).cast(), LIMITS_SIZE)
+                != 0
+                && DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &mut root, 0, 0, DUPLICATE_SAME_ACCESS) != 0
+                && AssignProcessToJobObject(job, process) != 0;
+            if joined {
+                if let Some(old) = families().insert(pid, Family { job: job as isize, root: root as isize }) {
+                    // An id used again before the sweep came by: the program that had it has ended.
+                    CloseHandle(old.job as HANDLE);
+                    CloseHandle(old.root as HANDLE);
+                }
+            } else {
+                if !root.is_null() {
+                    CloseHandle(root);
+                }
+                CloseHandle(job);
+            }
+        }
+        NtResumeProcess(process);
+    }
+}
+
+/// Starts a program as one thing with whatever it starts in turn: `kill`, `pause`, `resume`, `cpu_seconds` and
+/// `wait_for_cpu` then mean all of it.
+pub fn start(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    // Halted until it has its job, so that nothing it starts can miss it. The command is left as it came: started
+    // again by other means, it must not come up halted with nobody to let it go.
+    let started = cmd.creation_flags(CREATE_SUSPENDED).spawn();
+    cmd.creation_flags(0);
+    let child = started?;
+    match (child.id(), child.raw_handle()) {
+        (Some(pid), Some(handle)) => adopt(pid, handle as HANDLE),
+        (Some(pid), None) => resume(pid),
+        _ => {}
+    }
+    Ok(child)
+}
+
+/// `start`, for a program that is waited for on a thread of its own.
+pub fn start_std(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    let started = cmd.creation_flags(CREATE_SUSPENDED).spawn();
+    cmd.creation_flags(0);
+    let child = started?;
+    adopt(child.id(), child.as_raw_handle() as HANDLE);
+    Ok(child)
+}
+
+/// Stops a program at once, and all it started.
 pub fn kill(pid: u32) {
-    // SAFETY: a handle opened for exactly this.
-    with_program(pid, PROCESS_TERMINATE, |handle| unsafe { TerminateProcess(handle, 1) });
+    let all_gone = with_family(pid, |job| {
+        // SAFETY: a handle of ours to the job.
+        unsafe { TerminateJobObject(job, 1) };
+        // Its programs are gone a moment after Windows was told: by then whoever stopped them can take the files
+        // they held away.
+        for _ in 0..200 {
+            if job_account(job).is_none_or(|(active, _)| active == 0) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    });
+    if all_gone != Some(true) {
+        // A program without a job, or one whose job would not end it: the program itself, then.
+        // SAFETY: a handle opened for exactly this.
+        with_program(pid, PROCESS_TERMINATE, |handle| unsafe { TerminateProcess(handle, 1) });
+    }
 }
 
 /// Windows has no way to ask a program without a window to stop: it is stopped. What ffmpeg records it writes
@@ -175,15 +367,19 @@ pub fn ask_to_stop(pid: u32) {
     kill(pid);
 }
 
-/// Halts a program where it is, until `resume`.
+/// Halts a program where it is, and all it started, until `resume`.
 pub fn pause(pid: u32) {
-    // SAFETY: a handle opened for exactly this.
-    with_program(pid, PROCESS_SUSPEND_RESUME, |handle| unsafe { NtSuspendProcess(handle) });
+    for id in family_ids(pid) {
+        // SAFETY: a handle opened for exactly this.
+        with_program(id, PROCESS_SUSPEND_RESUME, |handle| unsafe { NtSuspendProcess(handle) });
+    }
 }
 
 pub fn resume(pid: u32) {
-    // SAFETY: a handle opened for exactly this.
-    with_program(pid, PROCESS_SUSPEND_RESUME, |handle| unsafe { NtResumeProcess(handle) });
+    for id in family_ids(pid) {
+        // SAFETY: a handle opened for exactly this.
+        with_program(id, PROCESS_SUSPEND_RESUME, |handle| unsafe { NtResumeProcess(handle) });
+    }
 }
 
 fn cpu_of(handle: HANDLE) -> Option<f64> {
@@ -196,17 +392,87 @@ fn cpu_of(handle: HANDLE) -> Option<f64> {
     ok.then(|| (ticks(kernel) + ticks(user)) / 1e7)
 }
 
-/// Seconds of CPU a program has used so far, all its threads together.
+/// Seconds of CPU a job's programs have used: what the job has counted, or, where that is nothing (Wine counts
+/// none), what those of them that are still there say of themselves.
+fn cpu_of_job(job: HANDLE) -> Option<f64> {
+    let counted = job_account(job).map(|(_, cpu)| cpu).filter(|cpu| *cpu > 0.0);
+    counted.or_else(|| {
+        let each = job_members(job).into_iter().filter_map(|id| with_program(id, PROCESS_QUERY_LIMITED_INFORMATION, cpu_of).flatten());
+        Some(each.sum())
+    })
+}
+
+/// Seconds of CPU a program has used so far, all its threads together, and all it started.
 pub fn cpu_seconds(pid: u32) -> Option<f64> {
+    if let Some(Some(cpu)) = with_family(pid, cpu_of_job) {
+        return Some(cpu);
+    }
     with_program(pid, PROCESS_QUERY_LIMITED_INFORMATION, cpu_of).flatten()
 }
 
-/// Waits for a program to end and tells the seconds of CPU it used in all, if it ended well.
+/// Waits for a program to end and tells the seconds of CPU it used in all, with all it started, if it ended well.
 pub fn wait_for_cpu(mut child: std::process::Child) -> Option<f64> {
-    let status = child.wait().ok()?;
-    // The handle stays the program's until `child` is dropped, so its times can still be asked for.
-    let cpu = cpu_of(child.as_raw_handle() as HANDLE)?;
-    status.success().then_some(cpu)
+    // Its job is asked once it has ended, by a handle taken now: the table lets go of its own by then.
+    let job = family_job(child.id());
+    let status = child.wait();
+    // The handle stays the program's until `child` is dropped, so its own times can still be asked for.
+    let own = cpu_of(child.as_raw_handle() as HANDLE);
+    let cpu = match job {
+        Some(job) => {
+            let counted = job_account(job).map(|(_, cpu)| cpu).filter(|cpu| *cpu > 0.0);
+            // SAFETY: the copy taken above, closed once.
+            unsafe { CloseHandle(job) };
+            counted.or(own)
+        }
+        None => own,
+    };
+    status.ok()?.success().then_some(cpu?)
+}
+
+/// Programs held on to, to see afterwards which of them have ended: an id alone will not do, for Windows gives it
+/// to another program once its own is gone. For the tests of this half.
+#[cfg(test)]
+pub struct Watched(Vec<(u32, isize)>);
+
+/// Holds on to the programs with these ids that are there now.
+#[cfg(test)]
+pub fn watch(ids: &[u32]) -> Watched {
+    // The right to wait for a program is asked for by name: without it the wait fails, which is no answer.
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    // SAFETY: OpenProcess takes plain values and answers null when it fails.
+    let open = |id: &u32| Some((*id, unsafe { OpenProcess(rights, 0, *id) } as isize)).filter(|(_, handle)| *handle != 0);
+    Watched(ids.iter().filter_map(open).collect())
+}
+
+#[cfg(test)]
+impl Watched {
+    /// The ids of those that are held on to.
+    pub fn ids(&self) -> Vec<u32> {
+        self.0.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Those of them that are still running.
+    pub fn running(&self) -> Vec<u32> {
+        // SAFETY: handles of this list's own, open until it is dropped.
+        let runs = |(_, handle): &&(u32, isize)| unsafe { WaitForSingleObject(*handle as HANDLE, 0) != WAIT_OBJECT_0 };
+        self.0.iter().filter(runs).map(|(id, _)| *id).collect()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Watched {
+    fn drop(&mut self) {
+        for (_, handle) in &self.0 {
+            // SAFETY: opened by `watch`, closed once, here.
+            unsafe { CloseHandle(*handle as HANDLE) };
+        }
+    }
+}
+
+/// The program and all it started, by their ids. For the tests of this half.
+#[cfg(test)]
+pub fn started_by(pid: u32) -> Vec<u32> {
+    family_ids(pid)
 }
 
 /// The size of the disk that holds `path`, and the bytes this server can still write on it.

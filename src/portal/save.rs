@@ -275,13 +275,9 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
     }
     args.extend(["-metadata".into(), format!("title={title}")]);
     args.extend(["-progress".into(), "pipe:1".into(), "-nostats".into(), crate::util::path_str(&part)]);
-    let started = tokio::process::Command::new(&app.cfg.ffmpeg)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
+    let mut cmd = tokio::process::Command::new(&app.cfg.ffmpeg);
+    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let started = crate::os::start(&mut cmd);
     let mut child = match started {
         Ok(child) => child,
         Err(e) => {
@@ -327,7 +323,8 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
             },
             _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
                 if app.portal.saver.stop.lock().unwrap().remove(&id) {
-                    let _ = child.kill().await;
+                    crate::os::stop(&mut child);
+                    let _ = child.wait().await;
                     let _ = std::fs::remove_file(&part);
                     return Outcome::Stopped;
                 }

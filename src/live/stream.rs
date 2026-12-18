@@ -347,7 +347,7 @@ impl Stream {
         run.starts.push(Instant::now());
         run.used_hw = use_hw;
         run.stderr = Arc::new(Mutex::new(String::new()));
-        match cmd.spawn() {
+        match crate::os::start(&mut cmd) {
             Ok(mut child) => {
                 if let Some(stderr) = child.stderr.take() {
                     tokio::spawn(keep_tail(stderr, run.stderr.clone()));
@@ -387,10 +387,10 @@ impl Stream {
     async fn stop(&self) {
         let mut run = self.run.lock().await;
         if let Some(mut child) = run.child.take() {
-            let _ = child.start_kill();
+            crate::os::stop(&mut child);
             let _ = child.wait().await;
         }
-        let _ = tokio::fs::remove_dir_all(&self.dir).await;
+        crate::os::remove_folder(&self.dir).await;
     }
 
     fn told(&self) -> Value {

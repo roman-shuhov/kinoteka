@@ -147,7 +147,7 @@ async fn look_at(ffmpeg: &Path, video: &str, at: f64) -> Option<f64> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await.ok()?.ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(12), crate::os::output(&mut cmd)).await.ok()?.ok()?;
     (out.status.success() && out.stdout.len() >= LOOK_WIDTH * 8 * 3).then(|| looks(&out.stdout, LOOK_WIDTH))
 }
 
@@ -237,7 +237,7 @@ impl Images {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(45), cmd.output())
+        let out = tokio::time::timeout(Duration::from_secs(45), crate::os::output(&mut cmd))
             .await
             .map_err(|_| AppError::unavailable("image generation timed out"))??;
         let produced = tokio::fs::metadata(&tmp).await.map(|m| m.len() > 0).unwrap_or(false);
