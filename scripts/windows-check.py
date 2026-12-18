@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """The server on Windows, end to end: starts the Windows program, gives it a folder of films, and asks for them.
 
-    python scripts/windows-check.py --binary target/debug/kinoteka.exe
+    python scripts/windows-check.py --binary target/debug/kinoteka.exe [--ffmpeg]
 
 Run it on Windows. For work on the Windows half without a Windows machine, `--wine <command>` starts the program
 under Wine instead; folders are then named as Wine shows them, on its drive Z:.
 
 It looks at what differs on Windows: drives, and "\\" in what the owner types; the one way a path is written in
 whatever the server keeps and answers ("/" between its parts: C:/Films/Heat (1995)/Heat (1995).mkv); names that are
-not ASCII; and a film played as it is. Nothing here needs ffmpeg, so nothing is converted and no picture is made:
-that is the end-to-end test's part (scripts/smoke-test.py), which does not run on Windows yet.
+not ASCII; and a film played as it is.
+
+With ffmpeg and ffprobe at hand (`--ffmpeg` says they have to be) the films are real ones, made here, and the server
+is asked for what it needs ffmpeg for: a film's length, picture and sound, subtitles beside it and inside it, a
+picture cut from a trailer, a film passed on with only its sound converted, a film converted whole, and a
+conversion stopped with nothing left behind. Not under Wine: the server there would need a Windows ffmpeg.
+
+The whole end-to-end test (scripts/smoke-test.py) does not run on Windows yet.
 """
 import argparse
 import json
@@ -26,24 +32,69 @@ import urllib.parse
 import urllib.request
 
 failures, checks = [], 0
+# What a browser plays by itself.
+WEB = {"containers": ["mp4", "webm"], "video": ["h264", "vp8", "vp9"], "audio": ["aac", "mp3", "opus", "vorbis"]}
 
 
 def check(name, condition, detail=""):
     global checks
     checks += 1
     if condition:
-        print(f"  ok    {name}")
+        print(f"  ok    {name}", flush=True)
     else:
         failures.append(name)
-        print(f"  FAIL  {name}  {detail}")
+        print(f"  FAIL  {name}  {detail}", flush=True)
 
 
-FILMS = {
-    "Heat (1995)/Heat (1995).mkv": b"Heat, as far as this test goes. " * 40,
-    "Брат (1997)/Брат (1997).mkv": "Брат, насколько это нужно проверке. ".encode() * 40,
-    "Kill Bill/Kill Bill Vol. 1 (2003).mkv": b"The first volume. " * 40,
-    "Kill Bill/Kill Bill Vol. 2 (2004).mkv": b"The second volume. " * 40,
-}
+def part(title, run):
+    """One group of checks. What stops it for a reason of its own is one failed check, and the rest go on."""
+    print(title, flush=True)
+    try:
+        run()
+    except Exception as e:  # noqa: BLE001 - whatever it is, it is this part's failure
+        check(f"{title}: could be looked at to its end", False, f"{type(e).__name__}: {e}")
+
+
+def films_without_ffmpeg(films):
+    """Files with the names of films and nothing of a film in them: enough for a library, not for a player."""
+    made = {
+        "Heat (1995)/Heat (1995).mkv": b"Heat, as far as this test goes. " * 40,
+        "Брат (1997)/Брат (1997).mkv": "Брат, насколько это нужно проверке. ".encode() * 40,
+        "Kill Bill/Kill Bill Vol. 1 (2003).mkv": b"The first volume. " * 40,
+        "Kill Bill/Kill Bill Vol. 2 (2004).mkv": b"The second volume. " * 40,
+    }
+    for name, body in made.items():
+        os.makedirs(os.path.dirname(os.path.join(films, name)), exist_ok=True)
+        with open(os.path.join(films, name), "wb") as f:
+            f.write(body)
+
+
+def films_with_ffmpeg(films, scratch):
+    """Small real films: a test card and a tone, a few seconds each."""
+
+    def ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *args], check=True, timeout=600)
+
+    card = lambda seconds, rate=24: ["-f", "lavfi", "-t", str(seconds), "-i", f"testsrc2=size=640x360:rate={rate}"]
+    tone = lambda seconds, hz=440: ["-f", "lavfi", "-t", str(seconds), "-i", f"sine=frequency={hz}:sample_rate=48000"]
+    h264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+    out = lambda name: (os.makedirs(os.path.dirname(os.path.join(films, name)), exist_ok=True), os.path.join(films, name))[1]
+
+    for name in ("Heat (1995)/Heat (1995).mkv", "Kill Bill/Kill Bill Vol. 1 (2003).mkv", "Kill Bill/Kill Bill Vol. 2 (2004).mkv"):
+        ffmpeg(*card(2), *tone(2), *h264, "-c:a", "aac", out(name))
+    # A film with a name in Cyrillic, long enough to be converted from its middle.
+    ffmpeg(*card(16), *tone(16, 550), *h264, "-g", "48", "-c:a", "aac", out("Брат (1997)/Брат (1997).mkv"))
+    # A film a browser cannot play as it is, though its picture is fine: sound in AC-3, in Matroska. English
+    # subtitles inside it, Russian ones beside it in Windows-1251, as most older files have them, and a trailer.
+    inside = os.path.join(scratch, "inside.srt")
+    with open(inside, "w", encoding="utf-8", newline="\n") as f:
+        f.write("1\n00:00:01,000 --> 00:00:04,000\nThis is only a test.\n")
+    ffmpeg(*card(20), *tone(20, 660), "-i", inside, "-map", "0:v", "-map", "1:a", "-map", "2:s", *h264, "-bf", "2", "-g", "48",
+           "-c:a", "ac3", "-b:a", "192k", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=eng",
+           out("Test Card (2001)/Test Card (2001).mkv"))
+    with open(out("Test Card (2001)/Test Card (2001).ru.srt"), "wb") as f:
+        f.write("1\n00:00:01,000 --> 00:00:04,000\nЭто только проверка.\n".encode("cp1251"))
+    ffmpeg(*card(3, 25), *tone(3, 880), *h264, "-c:a", "aac", out("Test Card (2001)/Trailers/Teaser.mp4"))
 
 
 def main():
@@ -53,11 +104,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--binary", required=True, help="kinoteka.exe")
     ap.add_argument("--wine", help="a command that runs a Windows program under Wine (not on Windows)")
+    ap.add_argument("--ffmpeg", action="store_true", help="ffmpeg and ffprobe have to be there: without them the run fails")
     args = ap.parse_args()
     if os.name != "nt" and not args.wine:
         raise SystemExit("This checks the Windows program: run it on Windows, or name Wine with --wine.")
     binary = os.path.abspath(args.binary)
     start = ([args.wine] if args.wine else []) + [binary]
+    converts = not args.wine and bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    if args.ffmpeg and not converts:
+        raise SystemExit("--ffmpeg was asked for, and ffmpeg and ffprobe are not both at hand (or this runs under Wine).")
 
     def native(path):
         """A folder of this test as Windows names it, the way its owner would type it."""
@@ -70,11 +125,14 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="kinoteka-windows-")
     films, data = os.path.join(tmp, "Films"), os.path.join(tmp, "data")
-    for name, body in FILMS.items():
-        os.makedirs(os.path.dirname(os.path.join(films, name)), exist_ok=True)
-        with open(os.path.join(films, name), "wb") as f:
-            f.write(body)
-    os.makedirs(os.path.join(tmp, "Empty"))
+    os.makedirs(films)
+    if converts:
+        print("Making the films (ffmpeg at " + shutil.which("ffmpeg") + ")", flush=True)
+        films_with_ffmpeg(films, tmp)
+    else:
+        print("No ffmpeg here: the films are names only, and nothing is converted", flush=True)
+        films_without_ffmpeg(films)
+    on_disk = lambda name: open(os.path.join(films, name), "rb").read()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -87,7 +145,7 @@ def main():
         h.update(headers or {})
         req = urllib.request.Request(root + path, data=payload, headers=h, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=120) as r:
                 got = r.read()
                 return (r.status, r.headers, got) if raw else json.loads(got or b"null")
         except urllib.error.HTTPError as e:
@@ -96,7 +154,168 @@ def main():
 
     get = lambda path: call("GET", path)
     browse = lambda path: get("/fs/browse?" + urllib.parse.urlencode({"path": path}))
+    plain = lambda p: isinstance(p, str) and re.match(r"^([A-Za-z]:/|//)", p) is not None and "\\" not in p and "?" not in p
     server, log_path = None, os.path.join(tmp, "server.log")
+    movies = {}
+
+    def starts():
+        st, hd, page = call("GET", "/", raw=True, root=base)
+        check("the web client is served", st == 200 and b"<html" in page.lower() and "text/html" in hd["Content-Type"], f"{st} {hd['Content-Type']}")
+        st, hd, script = call("GET", "/js/app.js", raw=True, root=base)
+        check("and its script", st == 200 and len(script) > 1000 and "javascript" in hd["Content-Type"], f"{st} {hd['Content-Type']} {len(script)}")
+        info = get("/system/info")
+        check("its own folders are written the one way a path is: a drive or a share, and / between the parts",
+              plain(info.get("data_dir")) and info.get("data_dir") == text(data) and info.get("plugins_dir") == text(data) + "/plugins",
+              f'{info.get("data_dir")!r}, expected {text(data)!r}')
+        first = get("/setup")
+        check("a new server asks to be set up, and says who it runs as", first.get("needed") is True and first.get("runs_as") and isinstance(first.get("suggestions"), list), str(first)[:300])
+        check("what it suggests for a library is written the same way", all(plain(s["path"]) for s in first.get("suggestions", [])), str(first.get("suggestions"))[:300])
+
+    def choosing():
+        top = browse("/")
+        drive = text(films)[:2]
+        check("the top of the folder picker is the computer: its drives",
+              top.get("path") == "/" and top.get("parent") is None and drive in top.get("dirs", []) and all(re.fullmatch(r"[A-Z]:", d) for d in top["dirs"]), str(top)[:300])
+        picked = browse("/" + drive)  # what the page asks for when a drive is picked from that list
+        check("a drive picked there opens as its top folder, with the computer above it",
+              picked.get("path") == drive + "/" and picked.get("parent") == "/" and isinstance(picked.get("dirs"), list), str(picked)[:300])
+        typed = browse(native(films))
+        folders = ["Heat (1995)", "Kill Bill"] + (["Test Card (2001)"] if converts else []) + ["Брат (1997)"]
+        check("a folder typed the Windows way is understood, and answered the one way",
+              typed.get("path") == text(films) and typed.get("parent") == text(tmp) and typed.get("dirs") == folders, str(typed)[:400])
+        check("a folder of films is taken for one", typed.get("kind") == "movies", str(typed.get("kind")))
+        other = browse(drive.lower() + text(films)[2:] + "/Kill Bill/..")
+        check("however a folder is spelled, it is the same folder", other.get("path") == text(films) and other.get("parent") == text(tmp), str(other)[:300])
+        inside = browse(text(films) + "/Kill Bill")
+        check("a folder with films in it says how many", inside.get("media_files") == 2 and inside.get("parent") == text(films), str(inside)[:300])
+        missing = browse(native(os.path.join(tmp, "no such folder")))
+        check("a folder that is not there is refused", missing.get("http_error") == 400, str(missing)[:200])
+        relative = browse("Films")
+        check("and so is one that says no drive", relative.get("http_error") == 400, str(relative)[:200])
+
+    def library():
+        r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [native(os.path.join(tmp, "no such folder"))]})
+        check("a folder that is not there is refused with the reason", r.get("http_error") == 400 and "does not exist" in r["body"], str(r)[:200])
+        made = call("POST", "/libraries", {"name": "Films", "kind": "movies", "paths": [native(films) + "\\"]})
+        check("a library is made of a folder typed the Windows way", "http_error" not in made, str(made)[:300])
+        libs = []
+        for _ in range(900):
+            libs = get("/libraries")["libraries"]
+            if libs and all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
+                break
+            time.sleep(0.2)
+        check("and keeps it the one way a path is written", [l["paths"] for l in libs if l["kind"] == "movies"] == [[text(films)]], str([(l["name"], l["paths"]) for l in libs]))
+        again = call("PUT", f'/libraries/{libs[0]["id"]}', {"name": "Films", "kind": "movies", "paths": [text(films).lower().replace("/", "\\")]}) if libs else {}
+        check("the same folder in other letters is still that folder",
+              "http_error" not in again and [l["paths"] for l in get("/libraries")["libraries"] if l["kind"] == "movies"] == [[text(films)]], str(again)[:300])
+        movies.update({m["title"]: m for m in get("/items?kind=movie")["items"]})
+        years = {"Heat": 1995, "Брат": 1997, "Kill Bill Vol. 1": 2003, "Kill Bill Vol. 2": 2004}
+        if converts:
+            years["Test Card"] = 2001
+        check("its films are found by their names, in any alphabet", set(movies) == set(years), str(sorted(movies)))
+        check("with their years", {t: m.get("year") for t, m in movies.items()} == years, str({t: m.get("year") for t, m in movies.items()}))
+        for title, name in (("Heat", "Heat (1995)/Heat (1995).mkv"), ("Брат", "Брат (1997)/Брат (1997).mkv")):
+            if title not in movies:
+                continue
+            file = get(f'/items/{movies[title]["id"]}')["files"][0]
+            check(f"{title}: its file is kept by the one way a path is written", file.get("path") == f"{text(films)}/{name}", str(file.get("path")))
+            st, hd, body = call("GET", f'/files/{file["id"]}/stream', headers={"Range": "bytes=3-102"}, raw=True)
+            check(f"{title}: plays as it is, from where the player asks", st == 206 and body == on_disk(name)[3:103] and hd["Content-Type"] == "video/x-matroska",
+                  f'{st} {hd["Content-Type"]} {len(body)} bytes')
+        series = get("/collections").get("collections", [])
+        check("films kept in one folder are a series", [(c["name"], c["count"]) for c in series] == [("Kill Bill", 2)], str(series)[:300])
+        where = get("/ops").get("disks") if isinstance(get("/ops"), dict) else None
+        if where is not None:
+            check("the disks page names folders the same way", all(plain(d.get("path")) for d in where), str(where)[:300])
+
+    def nothing_converting():
+        """Whether no conversion is going on: no folder of one, and (on Windows itself) no ffmpeg."""
+        folder = os.path.join(data, "cache", "transcode")
+        left = os.listdir(folder) if os.path.isdir(folder) else []
+        running = ""
+        if os.name == "nt":
+            running = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ffmpeg.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=60).stdout
+        return (not left and "ffmpeg.exe" not in running.lower()), f"folders {left}, tasks {running.strip()[:200]!r}"
+
+    def gone(sid):
+        """A stopped conversion: its list is not there any more, and soon nothing of it is left."""
+        answer = call("GET", f"/hls/{sid}/index.m3u8", raw=True)[0]
+        for _ in range(50):
+            clean, what = nothing_converting()
+            if clean:
+                break
+            time.sleep(0.2)
+        return answer == 404 and clean, f"the list answers {answer}; {what}"
+
+    def with_ffmpeg():
+        tools = get("/system/info").get("tools") or {}
+        check("the server found ffmpeg and ffprobe, and an encoder for H.264",
+              bool(tools.get("ffmpeg")) and tools.get("ffprobe") is True and tools.get("libx264") is True, str(tools)[:400])
+        check("this ffmpeg cut the server's small film as planned, so a picture can be passed on untouched", tools.get("remux") is True, str(tools)[:400])
+        card = get(f'/items/{movies["Test Card"]["id"]}')
+        file = card["files"][0]
+        video = file.get("video") or {}
+        check("a film is analysed: its length, picture and sound",
+              abs((file.get("duration") or 0) - 20) < 0.6 and file.get("container") and video.get("codec") == "h264"
+              and (video.get("width"), video.get("height")) == (640, 360) and [a.get("language") for a in file.get("audio", [])] == ["en"],
+              str({k: file.get(k) for k in ("duration", "container", "video", "audio")})[:400])
+        subs = file.get("subtitles", [])
+        check("subtitles beside the film and inside it are listed", [s["id"][0] for s in subs] == ["s", "e"], str(subs)[:300])
+        for s in subs:
+            st, hd, vtt = call("GET", s["url"].removeprefix("/api/v1"), raw=True)
+            words = "Это только проверка." if s["id"].startswith("s") else "This is only a test."
+            check(("Windows-1251 subtitles beside the film" if s["id"].startswith("s") else "subtitles inside the film") + " become WebVTT",
+                  st == 200 and vtt.startswith(b"WEBVTT") and words in vtt.decode(errors="replace"), f"{st} {vtt[:160]!r}")
+        extras = card.get("extras", [])
+        check("the trailer in the film's folder is its extra", [e.get("extra_type") for e in extras] == ["trailer"], str(extras)[:300])
+        if extras:
+            st, hd, still = call("GET", f'/files/{extras[0]["id"]}/frame?w=320', raw=True)
+            check("a picture is cut from the trailer", st == 200 and still[:2] == b"\xff\xd8" and len(still) > 500, f"{st} {len(still)} bytes {hd.get('Content-Type')}")
+
+        # A film whose picture a browser plays and whose sound it does not: the picture is passed on, the sound converted.
+        p = call("POST", f'/files/{file["id"]}/playback', {"caps": WEB})
+        tc = p.get("transcode") or {}
+        check("a film with sound a browser cannot play goes out with its picture untouched",
+              p.get("method") == "hls" and tc.get("copy") is True and tc.get("audio_copy") is False, str(p)[:400])
+        sid = p.get("session")
+        st, hd, listing = call("GET", f"/hls/{sid}/index.m3u8", raw=True)
+        pieces = [line for line in listing.decode(errors="replace").splitlines() if line.startswith("seg-")]
+        check("its list names the film's pieces, to the end", st == 200 and len(pieces) >= 3 and listing.decode(errors="replace").rstrip().endswith("#EXT-X-ENDLIST"), f"{st} {listing[:200]!r}")
+        st, hd, seg = call("GET", f"/hls/{sid}/seg-0.ts", raw=True)
+        check("its first piece comes, a transport stream", st == 200 and seg[:1] == b"G" and len(seg) > 5000, f"{st} {len(seg)} bytes")
+        if pieces:
+            st, hd, seg = call("GET", f"/hls/{sid}/seg-{len(pieces) - 1}.ts", raw=True)
+            check("and its last", st == 200 and seg[:1] == b"G" and len(seg) > 1000, f"{st} {len(seg)} bytes")
+        call("DELETE", f"/hls/{sid}")
+        ok, what = gone(sid)
+        check("closed, it leaves nothing behind", ok, what)
+
+        # A film converted whole, from its middle, and one whose name is not ASCII.
+        brat = get(f'/items/{movies["Брат"]["id"]}')["files"][0]
+        p = call("POST", f'/files/{brat["id"]}/playback', {"caps": WEB, "force_transcode": True, "start": 9})
+        tc = p.get("transcode") or {}
+        check("a film is converted when asked", p.get("method") == "hls" and tc.get("copy") is not True and (tc.get("width"), tc.get("height")) == (640, 360), str(p)[:400])
+        sid = p.get("session")
+        st, hd, listing = call("GET", f"/hls/{sid}/index.m3u8", raw=True)
+        pieces = [line for line in listing.decode(errors="replace").splitlines() if line.startswith("seg-")]
+        check("its list names the pieces of the whole film", st == 200 and len(pieces) >= 2, f"{st} {listing[:200]!r}")
+        if pieces:
+            st, hd, seg = call("GET", f"/hls/{sid}/seg-{len(pieces) - 1}.ts", raw=True)
+            check("the piece at its end comes", st == 200 and seg[:1] == b"G" and len(seg) > 1000, f"{st} {len(seg)} bytes")
+            # Back to the start: the conversion that began in the middle is stopped and another begun.
+            st, hd, seg = call("GET", f"/hls/{sid}/seg-0.ts", raw=True)
+            check("and the first one, for which the conversion starts over", st == 200 and seg[:1] == b"G" and len(seg) > 1000, f"{st} {len(seg)} bytes")
+        call("DELETE", f"/hls/{sid}")
+        ok, what = gone(sid)
+        check("closed, it too leaves nothing behind", ok, what)
+        # A conversion left alone in mid-run, then closed: ffmpeg is still at work when it is told to go.
+        p = call("POST", f'/files/{file["id"]}/playback', {"caps": WEB, "force_transcode": True})
+        sid = p.get("session")
+        st, hd, seg = call("GET", f"/hls/{sid}/seg-0.ts", raw=True)
+        call("DELETE", f"/hls/{sid}")
+        ok, what = gone(sid)
+        check("a conversion closed in mid-run is stopped", st == 200 and ok, f"{st}; {what}")
+
     try:
         said = subprocess.run(start + ["--version"], capture_output=True, text=True, timeout=120)
         check("the program says which version it is", re.fullmatch(r"kinoteka \d+\.\d+\.\d+\S*", said.stdout.strip()) is not None, repr(said.stdout + said.stderr)[:300])
@@ -116,75 +335,13 @@ def main():
         if server.poll() is not None:
             raise SystemExit(f"the server stopped at once (exit code {server.returncode})")
 
-        print("It starts")
-        st, hd, page = call("GET", "/", raw=True, root=base)
-        check("the web client is served", st == 200 and b"<html" in page.lower() and "text/html" in hd["Content-Type"], f"{st} {hd['Content-Type']}")
-        st, hd, script = call("GET", "/js/app.js", raw=True, root=base)
-        check("and its script", st == 200 and len(script) > 1000 and "javascript" in hd["Content-Type"], f"{st} {hd['Content-Type']} {len(script)}")
-        info = get("/system/info")
-        plain = lambda p: isinstance(p, str) and re.match(r"^([A-Za-z]:/|//)", p) is not None and "\\" not in p and "?" not in p
-        check("its own folders are written the one way a path is: a drive or a share, and / between the parts",
-              plain(info.get("data_dir")) and info.get("data_dir") == text(data) and info.get("plugins_dir") == text(data) + "/plugins",
-              f'{info.get("data_dir")!r}, expected {text(data)!r}')
-        first = get("/setup")
-        check("a new server asks to be set up, and says who it runs as", first.get("needed") is True and first.get("runs_as") and isinstance(first.get("suggestions"), list), str(first)[:300])
-        check("what it suggests for a library is written the same way", all(plain(s["path"]) for s in first.get("suggestions", [])), str(first.get("suggestions"))[:300])
+        part("It starts", starts)
+        part("Choosing a folder", choosing)
+        part("A library", library)
+        if converts:
+            part("With ffmpeg", with_ffmpeg)
 
-        print("Choosing a folder")
-        top = browse("/")
-        drive = text(films)[:2]
-        check("the top of the folder picker is the computer: its drives",
-              top.get("path") == "/" and top.get("parent") is None and drive in top.get("dirs", []) and all(re.fullmatch(r"[A-Z]:", d) for d in top["dirs"]), str(top)[:300])
-        picked = browse("/" + drive)  # what the page asks for when a drive is picked from that list
-        check("a drive picked there opens as its top folder, with the computer above it",
-              picked.get("path") == drive + "/" and picked.get("parent") == "/" and isinstance(picked.get("dirs"), list), str(picked)[:300])
-        typed = browse(native(films))
-        check("a folder typed the Windows way is understood, and answered the one way",
-              typed.get("path") == text(films) and typed.get("parent") == text(tmp) and typed.get("dirs") == ["Heat (1995)", "Kill Bill", "Брат (1997)"], str(typed)[:400])
-        check("a folder of films is taken for one", typed.get("kind") == "movies", str(typed.get("kind")))
-        other = browse(drive.lower() + text(films)[2:] + "/Kill Bill/..")
-        check("however a folder is spelled, it is the same folder", other.get("path") == text(films) and other.get("parent") == text(tmp), str(other)[:300])
-        inside = browse(text(films) + "/Kill Bill")
-        check("a folder with films in it says how many", inside.get("media_files") == 2 and inside.get("parent") == text(films), str(inside)[:300])
-        missing = browse(native(os.path.join(tmp, "no such folder")))
-        check("a folder that is not there is refused", missing.get("http_error") == 400, str(missing)[:200])
-        relative = browse("Films")
-        check("and so is one that says no drive", relative.get("http_error") == 400, str(relative)[:200])
-
-        print("A library")
-        r = call("POST", "/libraries", {"name": "Nope", "kind": "movies", "paths": [native(os.path.join(tmp, "no such folder"))]})
-        check("a folder that is not there is refused with the reason", r.get("http_error") == 400 and "does not exist" in r["body"], str(r)[:200])
-        made = call("POST", "/libraries", {"name": "Films", "kind": "movies", "paths": [native(films) + "\\"]})
-        check("a library is made of a folder typed the Windows way", "http_error" not in made, str(made)[:300])
-        libs = []
-        for _ in range(300):
-            libs = get("/libraries")["libraries"]
-            if libs and all(l["scanned_at"] and not (l["scan"] or {}).get("running") for l in libs):
-                break
-            time.sleep(0.2)
-        check("and keeps it the one way a path is written", [l["paths"] for l in libs if l["kind"] == "movies"] == [[text(films)]], str([(l["name"], l["paths"]) for l in libs]))
-        again = call("PUT", f'/libraries/{libs[0]["id"]}', {"name": "Films", "kind": "movies", "paths": [text(films).lower().replace("/", "\\")]}) if libs else {}
-        check("the same folder in other letters is still that folder",
-              "http_error" not in again and [l["paths"] for l in get("/libraries")["libraries"] if l["kind"] == "movies"] == [[text(films)]], str(again)[:300])
-        movies = {m["title"]: m for m in get("/items?kind=movie")["items"]}
-        check("its films are found by their names, in any alphabet", set(movies) == {"Heat", "Брат", "Kill Bill Vol. 1", "Kill Bill Vol. 2"}, str(sorted(movies)))
-        check("with their years", {t: m.get("year") for t, m in movies.items()} == {"Heat": 1995, "Брат": 1997, "Kill Bill Vol. 1": 2003, "Kill Bill Vol. 2": 2004},
-              str({t: m.get("year") for t, m in movies.items()}))
-        for title, name in (("Heat", "Heat (1995)/Heat (1995).mkv"), ("Брат", "Брат (1997)/Брат (1997).mkv")):
-            if title not in movies:
-                continue
-            file = get(f'/items/{movies[title]["id"]}')["files"][0]
-            check(f"{title}: its file is kept by the one way a path is written", file.get("path") == f"{text(films)}/{name}", str(file.get("path")))
-            st, hd, body = call("GET", f'/files/{file["id"]}/stream', headers={"Range": "bytes=3-102"}, raw=True)
-            check(f"{title}: plays as it is, from where the player asks", st == 206 and body == FILMS[name][3:103] and hd["Content-Type"] == "video/x-matroska",
-                  f'{st} {hd["Content-Type"]} {len(body)} bytes')
-        series = get("/collections").get("collections", [])
-        check("films kept in one folder are a series", [(c["name"], c["count"]) for c in series] == [("Kill Bill", 2)], str(series)[:300])
-        where = get("/ops").get("disks") if isinstance(get("/ops"), dict) else None
-        if where is not None:
-            check("the disks page names folders the same way", all(plain(d.get("path")) for d in where), str(where)[:300])
-
-        print("Stopping")
+        print("Stopping", flush=True)
         server.terminate()
         try:
             server.wait(timeout=20)
@@ -197,12 +354,16 @@ def main():
         check("nothing went wrong that the server wrote down", " ERROR " not in told and "panicked" not in told, told[-600:])
         kept = [name for name in ("kinoteka.db", "tls") if os.path.exists(os.path.join(data, name))]
         check("its data is where it was told to keep it", kept == ["kinoteka.db", "tls"], str(os.listdir(data)))
+        if converts and os.name == "nt":
+            time.sleep(1)
+            ok, what = nothing_converting()
+            check("and no ffmpeg outlives the server", ok, what)
     finally:
         if server is not None:
             server.kill()
         if failures and os.path.exists(log_path):
             print("--- what the server said")
-            print(re.sub(r"\x1b\[[0-9;]*m", "", open(log_path, encoding="utf-8", errors="replace").read())[-4000:])
+            print(re.sub(r"\x1b\[[0-9;]*m", "", open(log_path, encoding="utf-8", errors="replace").read())[-8000:])
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"\n{checks - len(failures)} of {checks} checks passed")

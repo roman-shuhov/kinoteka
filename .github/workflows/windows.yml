@@ -1,10 +1,10 @@
 # The server on Windows. Builds it on a Windows machine, runs its tests there, then starts it, gives it a folder of
-# films and asks for them (scripts/windows-check.py). On every push that changes the server, and by hand
-# (Actions → Windows → Run workflow).
+# films made with ffmpeg and asks for them, converted too (scripts/windows-check.py). On every push that changes
+# the server, and by hand (Actions → Windows → Run workflow).
 #
-# The port is still being made: nothing is converted here yet (no ffmpeg on this machine), and no release carries a
-# Windows program. What keeps it building is two habits (src/os/mod.rs): ask the system for anything only through
-# `crate::os`, and turn a path into text only with `util::path_str`.
+# The port is still being made: no release carries a Windows program. What keeps it building is two habits
+# (src/os/mod.rs): ask the system for anything only through `crate::os`, and turn a path into text only with
+# `util::path_str`.
 name: Windows
 
 on:
@@ -38,6 +38,17 @@ jobs:
       - name: Tests
         run: |
           cargo test --locked
+      - name: ffmpeg
+        run: |
+          choco install ffmpeg --no-progress -y
+          ffmpeg -hide_banner -version | head -n 1
       - name: Start it, give it films, and ask for them
         run: |
-          python scripts/windows-check.py --binary target/debug/kinoteka.exe
+          # ffmpeg itself, not the small starter Chocolatey puts in front of each program (docs/WINDOWS.md).
+          bin=$(dirname "$(find /c/ProgramData/chocolatey/lib/ffmpeg -name ffmpeg.exe | head -n 1)")
+          test -f "$bin/ffprobe.exe"
+          PATH="$bin:$PATH" python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg
+      - name: The same through Chocolatey's starter (told, not required)
+        continue-on-error: true
+        run: |
+          python scripts/windows-check.py --binary target/debug/kinoteka.exe --ffmpeg
