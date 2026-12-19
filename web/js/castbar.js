@@ -1,5 +1,6 @@
 // While a television plays something from this server, a bar at the foot of every page says what plays where,
-// with pause and stop: the film plays on when the player is closed, or the phone that started it sleeps.
+// with pause and stop, and where the film is with a bar to take it anywhere (thirty seconds back or on beside it):
+// the film plays on when the player is closed, or the phone that started it sleeps.
 
 import { api } from './api.js';
 import { h, icon, fmt, toast } from './ui.js';
@@ -9,6 +10,13 @@ import { picture } from './flow.js';
 export const LIVE = ['starting', 'buffering', 'playing', 'paused'];
 let bar = null;
 let timer = 0;
+let ticker = 0;
+/** The television whose bar a finger (or the mouse) holds: what it says meanwhile does not move the thumb. */
+let held = null;
+/** What each television said last: `at` (seconds), heard `when`, its `state`; and a place just asked for. */
+const heard = new Map();
+/** The rows on the bar, by television: its bar, its two times, and the television as last heard. */
+const rows = new Map();
 
 /**
  * The televisions the server knows, or null when it does not answer. The server starts looking when first asked,
@@ -32,6 +40,44 @@ export function watchTelevisions() {
 function hide() {
   if (bar) bar.hidden = true;
   document.body.classList.remove('has-castbar');
+  clearInterval(ticker);
+  ticker = 0;
+  held = null;
+}
+
+function hear(tv) {
+  const p = tv.playing;
+  const was = heard.get(tv.id);
+  const at = p.position || 0;
+  if (!was || was.at !== at || was.state !== p.state) heard.set(tv.id, { ...was, at, when: performance.now(), state: p.state });
+}
+
+/**
+ * Where the film is now on a television. It says so every second or two; in between, a film that plays is counted on
+ * here, so the bar moves on smoothly. A place just asked for shows at once, until the television's word comes back
+ * near it (or six seconds pass, should it not).
+ */
+function place(tv) {
+  const p = tv.playing;
+  const now = performance.now();
+  const s = heard.get(tv.id) || { at: p.position || 0, when: now };
+  const moving = p.state === 'playing';
+  let at = s.at + (moving ? (now - s.when) / 1000 : 0);
+  if (s.asked != null && now - s.askedWhen < 6000) {
+    const wanted = s.asked + (moving ? (now - s.askedWhen) / 1000 : 0);
+    if (!(s.when > s.askedWhen && Math.abs(at - wanted) < 4)) at = wanted;
+  }
+  return Math.max(0, p.duration ? Math.min(p.duration, at) : at);
+}
+
+function tick() {
+  for (const [id, r] of rows) {
+    if (held === id) continue;
+    const at = place(r.tv);
+    r.range.value = String(Math.round(at));
+    r.elapsed.textContent = fmt.clock(at);
+    r.left.textContent = `−${fmt.clock(Math.max(0, (r.tv.playing.duration || 0) - at))}`;
+  }
 }
 
 /** Looks again at what the televisions play. Polls while something does; the player, while open, is the remote instead. */
@@ -47,17 +93,56 @@ export async function refreshTelevisions() {
   if (document.querySelector('.player')) { hide(); return; }
   const live = list.tvs.filter((tv) => tv.playing && LIVE.includes(tv.playing.state));
   if (!live.length) { hide(); return; }
-  paint(live);
+  live.forEach(hear);
+  // A bar held is not drawn again under the finger: what the televisions said is kept for when it is let go.
+  if (!held || !live.some((tv) => tv.id === held)) paint(live);
   timer = setTimeout(refreshTelevisions, 2000);
 }
 
-async function order(tv, action) {
+async function order(tv, action, position) {
+  if (action === 'seek') {
+    heard.set(tv.id, { ...heard.get(tv.id), asked: position, askedWhen: performance.now() });
+    tick();
+  }
   try {
-    await api.post('/cast/control', { tv: tv.id, action });
+    await api.post('/cast/control', action === 'seek' ? { tv: tv.id, action, position } : { tv: tv.id, action });
   } catch (e) {
     toast(e.message, 'error');
   }
   setTimeout(refreshTelevisions, action === 'stop' ? 600 : 250);
+}
+
+/** Where the film is on a television, and a bar to take it anywhere: drag and let go, and the television goes there. */
+function seekRow(tv) {
+  const p = tv.playing;
+  const length = p.duration || 0;
+  const at = place(tv);
+  const elapsed = h('span', {}, fmt.clock(at));
+  const left = h('span', {}, `−${fmt.clock(Math.max(0, length - at))}`);
+  const range = h('input', { type: 'range', class: 'cast-seek', min: '0', max: String(Math.max(1, Math.round(length))), step: '1',
+    value: String(Math.round(at)), 'aria-label': t`Place in the film on ${tv.name}` });
+  const still = !length || p.state === 'starting';
+  range.disabled = still;
+  range.addEventListener('pointerdown', () => { held = tv.id; });
+  range.addEventListener('pointercancel', () => { held = null; });
+  range.addEventListener('input', () => {
+    held = tv.id;
+    const v = Number(range.value);
+    elapsed.textContent = fmt.clock(v);
+    left.textContent = `−${fmt.clock(Math.max(0, length - v))}`;
+  });
+  range.addEventListener('change', () => {
+    held = null;
+    order(tv, 'seek', Number(range.value));
+  });
+  rows.set(tv.id, { range, elapsed, left, tv });
+  const back = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Back 30 seconds'),
+    onclick: () => order(tv, 'seek', Math.max(0, place(tv) - 30)) }, icon('back10'));
+  const on = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Forward 30 seconds'),
+    onclick: () => order(tv, 'seek', Math.min(Math.max(0, length - 1), place(tv) + 30)) }, icon('fwd10'));
+  back.disabled = still;
+  on.disabled = still;
+  return h('div', { class: 'cast-seek-row' }, back, h('div', { class: 'cast-place' }, range, h('div', { class: 'cast-times' }, elapsed, left)), on);
 }
 
 function paint(live) {
@@ -65,6 +150,7 @@ function paint(live) {
     bar = h('div', { class: 'castbar', role: 'region', 'aria-label': t('Playing on a television') });
     document.body.append(bar);
   }
+  rows.clear();
   bar.replaceChildren(...live.map((tv) => {
     const p = tv.playing;
     const going = p.state !== 'paused';
@@ -74,12 +160,14 @@ function paint(live) {
     return h('div', { class: 'cast-row' },
       icon('tv'),
       h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),
-        h('span', {}, p.duration ? t`${where}, ${fmt.clock(p.position)} of ${fmt.clock(p.duration)}` : where),
+        h('span', {}, where),
         travels ? h('span', { class: 'travels' }, travels) : null),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? t`Pause on ${tv.name}` : t`Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
         icon(going ? 'pause' : 'play')),
-      h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, t('Stop')));
+      h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, t('Stop')),
+      seekRow(tv));
   }));
   bar.hidden = false;
   document.body.classList.add('has-castbar');
+  if (!ticker) ticker = setInterval(tick, 500);
 }

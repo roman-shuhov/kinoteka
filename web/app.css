@@ -393,8 +393,15 @@ a.chip:hover { color: var(--ink); border-color: var(--ink-3); }
 .castbar .what span { color: var(--ink-2); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .castbar .what .travels { color: var(--ink-3); font-size: .8rem; font-variant-numeric: tabular-nums; }
 .castbar .icon-btn { color: var(--ink); }
-body.has-castbar main { padding-bottom: 6rem; }
-body.has-castbar #toasts { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
+.castbar .cast-row { flex-wrap: wrap; row-gap: .2rem; }
+.castbar .cast-seek-row { flex: 1 0 100%; display: flex; align-items: center; gap: .3rem; }
+.castbar .cast-place { flex: 1; min-width: 0; display: grid; }
+.castbar .cast-seek { width: 100%; margin: 0; accent-color: var(--brass); cursor: pointer; }
+.castbar .cast-seek:disabled { cursor: default; opacity: .5; }
+.castbar .cast-times { display: flex; justify-content: space-between; color: var(--ink-3); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.castbar .cast-seek-row .icon-btn:disabled { opacity: .4; }
+body.has-castbar main { padding-bottom: 9rem; }
+body.has-castbar #toasts { bottom: calc(8.6rem + env(safe-area-inset-bottom)); }
 .settings .tv-add, .settings .dlna-form { display: flex; flex-wrap: wrap; gap: 0 .8rem; align-items: end; }
 .settings .tv-add .field input, .settings .dlna-form .field input { width: 14rem; max-width: 100%; }
 .settings .tv-add .btn, .settings .dlna-form .btn { margin-bottom: .9rem; }
