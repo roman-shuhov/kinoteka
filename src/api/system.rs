@@ -98,7 +98,10 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
 }
 
 /// The languages the web client has menus in; "auto" is each browser's own, where there are menus in it.
-pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ru"];
+pub const UI_LANGUAGES: &[&str] = &[
+    "auto", "en", "ru", "be", "uk", "pl", "cs", "de", "fr", "es", "it", "pt-BR", "nl", "sv", "tr", "id", "vi", "ja", "ko", "zh-Hans",
+    "zh-Hant",
+];
 
 /// The language of the menus, as set.
 pub fn ui_language(db: &crate::db::Db) -> String {

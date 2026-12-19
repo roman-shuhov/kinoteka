@@ -569,11 +569,13 @@ def main():
               reach == {"address": "http://192.168.2.10:8321/", "code": "xu"} and st == 200 and hd.get("Content-Type") == "image/svg+xml"
               and b"<svg" in svg[:300] and named.get("address") == "http://nuc.home.arpa:8321/", str([reach, st, named]))
         said = call("PUT", "/settings", {"ui.language": "ru"})
-        refused = call("PUT", "/settings", {"ui.language": "de"})
+        refused = call("PUT", "/settings", {"ui.language": "ar"})
         told = get("/auth/me").get("ui_language")
+        taken = call("PUT", "/settings", {"ui.language": "zh-Hant"}).get("ok") is True and get("/auth/me").get("ui_language") == "zh-Hant"
+        call("PUT", "/settings", {"ui.language": "ru"})
         call("PUT", "/settings", {"ui.language": "auto"})
         check("the menus' language is a setting of its own, told to every visitor; only languages there are menus in",
-              said.get("ok") is True and refused.get("http_error") == 400 and told == "ru" and get("/auth/me").get("ui_language") == "auto"
+              said.get("ok") is True and refused.get("http_error") == 400 and told == "ru" and taken and get("/auth/me").get("ui_language") == "auto"
               and get("/settings").get("ui.language") == "auto", str([said, refused, told]))
 
         movies = {m["title"]: m for m in get("/items?kind=movie")["items"]}

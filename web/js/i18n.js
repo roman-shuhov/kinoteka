@@ -10,40 +10,70 @@
 // translation stays English. The language is known before any page is drawn: the one this browser was last
 // told, else the browser's own; when the server's setting says otherwise, the page is loaded again once.
 
-import ru from './lang/ru.js';
+// Each language's words are a module of their own in lang/, loaded before the first page is drawn: only the one
+// in use is fetched. English needs none.
 
-const DICTS = { ru };
+/** Languages the menus can be shown in: the code, and the language's name in itself. */
+const NAMES = [
+  ['en', 'English'], ['ru', 'Русский'], ['be', 'Беларуская'], ['uk', 'Українська'], ['pl', 'Polski'], ['cs', 'Čeština'],
+  ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español'], ['it', 'Italiano'], ['pt-BR', 'Português (Brasil)'],
+  ['nl', 'Nederlands'], ['sv', 'Svenska'], ['tr', 'Türkçe'], ['id', 'Bahasa Indonesia'], ['vi', 'Tiếng Việt'],
+  ['ja', '日本語'], ['ko', '한국어'], ['zh-Hans', '简体中文'], ['zh-Hant', '繁體中文'],
+];
+const CODES = NAMES.map(([code]) => code);
 const STORE = 'ui.language';
 let lang = 'en';
 let dict = null;
 let rules = new Intl.PluralRules('en');
 
+/** The language there are words for that a browser's language tag means, or null. */
+export function matchLanguage(tag) {
+  const t = String(tag || '').toLowerCase();
+  const exact = CODES.find((c) => c.toLowerCase() === t);
+  if (exact) return exact;
+  const primary = t.split(/[-_]/)[0];
+  if (primary === 'zh') return /hant|-tw|-hk|-mo/.test(t) ? 'zh-Hant' : 'zh-Hans';
+  if (primary === 'pt') return 'pt-BR';
+  return CODES.find((c) => c.toLowerCase() === primary) || null;
+}
+
 /** Which language "automatic" means here: the first of the browser's languages there are words for. */
 function browserLanguage() {
-  const wanted = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en'])
-    .map((l) => String(l).slice(0, 2).toLowerCase());
-  return wanted.find((l) => l === 'en' || DICTS[l]) || 'en';
+  const wanted = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en'];
+  for (const l of wanted) {
+    const code = matchLanguage(l);
+    if (code) return code;
+  }
+  return 'en';
 }
 
 function resolve(setting) {
   const code = !setting || setting === 'auto' ? browserLanguage() : setting;
-  return DICTS[code] ? code : 'en';
+  return CODES.includes(code) ? code : 'en';
 }
 
-function use(code) {
+async function use(code) {
+  let words = null;
+  if (code !== 'en') {
+    try {
+      words = (await import(`./lang/${code}.js`)).default;
+    } catch {
+      code = 'en'; // the words could not be fetched: English rather than no page
+    }
+  }
   lang = code;
-  dict = DICTS[code] || null;
+  dict = words;
   rules = new Intl.PluralRules(code);
   document.documentElement.lang = code;
 }
 
 let stored = null;
 try { stored = localStorage.getItem(STORE); } catch { /* storage unavailable */ }
-use(resolve(stored));
+await use(resolve(stored));
 
 export const language = () => lang;
-/** Languages the menus can be shown in, each by its own name. */
-export const LANGUAGES = [['auto', null], ['en', 'English'], ['ru', 'Русский']];
+/** Languages the menus can be shown in, each by its own name; "auto" first, named by the page. */
+export const LANGUAGES = [['auto', null], ...NAMES];
 
 /**
  * Follows the server's setting. Words already on the page stay in the language they were made in, so when

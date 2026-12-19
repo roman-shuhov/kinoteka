@@ -375,3 +375,90 @@ export function infinite(container, load) {
   io.observe(sentinel);
   return () => io.disconnect();
 }
+
+/**
+ * A choice among many, with a search: a button that shows what is chosen and opens a list with a search field
+ * above it. Typing narrows the list by the name, what is said under it, other names (`keys`) and the code; arrows move, Enter takes,
+ * Escape closes. It stands in for a <select>: `value` reads and sets the choice, and a `change` event follows a pick.
+ *   searchPick([{ value: 'de', label: 'Deutsch', also: 'German' }], 'de', { onchange: (e) => … e.target.value })
+ */
+export function searchPick(options, current, attrs = {}) {
+  const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let value = options.some((o) => o.value === current) ? current : (options[0] && options[0].value);
+  let active = 0;
+  let shown = [];
+  const { onchange, ...rest } = attrs;
+  const label = h('span', { class: 'grow' });
+  const button = h('button', { type: 'button', class: 'pick-now', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, label);
+  const search = h('input', { type: 'search', class: 'pick-search', placeholder: t('Search'), autocomplete: 'off', spellcheck: 'false', 'aria-label': t('Search') });
+  const list = h('div', { class: 'pick-list', role: 'listbox' });
+  const panel = h('div', { class: 'pick-panel', hidden: true }, search, list);
+  const root = h('div', { ...rest, class: `pick ${rest.class || ''}`.trim() }, button, panel);
+
+  const drawNow = () => {
+    const o = options.find((x) => x.value === value);
+    label.textContent = o ? o.label : '';
+  };
+  const draw = () => {
+    const words = fold(search.value).split(/\s+/).filter(Boolean);
+    shown = options.filter((o) => {
+      const hay = fold(`${o.label} ${o.also || ''} ${o.keys || ''} ${o.value}`);
+      return words.every((w) => hay.includes(w));
+    });
+    active = Math.max(0, Math.min(active, shown.length - 1));
+    list.replaceChildren(...(shown.length ? shown.map((o, i) => h('button', {
+      type: 'button', role: 'option', 'aria-selected': String(o.value === value), class: i === active ? 'active' : '',
+      onclick: () => take(o),
+    }, h('span', { class: 'grow' }, o.label), o.also && o.also !== o.label ? h('small', {}, o.also) : null))
+      : [h('p', { class: 'pick-none' }, t('Nothing matches'))]));
+    const on = list.children[active];
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
+  };
+  const open = () => {
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    search.value = '';
+    active = Math.max(0, options.findIndex((o) => o.value === value));
+    draw();
+    search.focus();
+  };
+  const close = (refocus) => {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (refocus) button.focus();
+  };
+  const take = (o) => {
+    close(true);
+    if (o.value === value) return;
+    value = o.value;
+    drawNow();
+    root.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  button.addEventListener('click', () => (panel.hidden ? open() : close(false)));
+  search.addEventListener('input', () => { active = 0; draw(); });
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % Math.max(1, shown.length);
+      draw();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (shown[active]) take(shown[active]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close(true);
+    }
+  });
+  // The list keeps the focus in the search field, and a press in the panel is not the label's press of the button.
+  list.addEventListener('mousedown', (e) => e.preventDefault());
+  panel.addEventListener('click', (e) => { if (!e.target.closest('button, input')) e.preventDefault(); });
+  root.addEventListener('focusout', (e) => { if (!root.contains(e.relatedTarget)) close(false); });
+  Object.defineProperty(root, 'value', {
+    get: () => value,
+    set: (v) => { if (options.some((o) => o.value === v)) { value = v; drawNow(); } },
+  });
+  if (onchange) root.addEventListener('change', onchange);
+  drawNow();
+  return root;
+}

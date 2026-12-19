@@ -1038,6 +1038,7 @@ export default {
   'It will not be saved.': 'Он не будет сохранён.',
   'It is saved as it is, nothing converted; its details, trailer and extras follow.': 'Сохраняется как есть, без перекодирования; сведения, трейлер и дополнительные материалы подтянутся следом.',
   'Saved to your films': 'Сохранено в ваши фильмы',
+  'Nothing matches': 'Ничего не подходит',
   $server: {
     // what the check of the provider's library found
     'No provider\'s library is set up.': 'Онлайн-кинотеатр не подключён.',

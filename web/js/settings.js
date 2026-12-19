@@ -2,7 +2,7 @@
 // plugins, hooks and updates.
 
 import { api } from './api.js';
-import { h, icon, fmt, toast, run, dialog, confirmDialog } from './ui.js';
+import { h, icon, fmt, toast, run, dialog, confirmDialog, searchPick } from './ui.js';
 import { who, loadWho, signOut } from './auth.js';
 import { themePref } from './music.js';
 import { fetchDetails, mediaCost } from './editor.js';
@@ -554,24 +554,38 @@ function languageName(l) {
   }
 }
 
-/** The language of fetched details: "auto", or one language for every title. */
+/** A language's name in a language, from its tag; null where the browser does not know it. */
+function nameIn(inLang, tag) {
+  try {
+    const name = new Intl.DisplayNames([inLang], { type: 'language' }).of(tag);
+    return name && name !== tag ? name.charAt(0).toUpperCase() + name.slice(1) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The language of fetched details: "auto", or one language for every title; a list with a search. */
 export function languageSelect(languages, current, attrs = {}) {
   const named = (languages || []).map((l) => ({ ...l, name: languageName(l) }));
   if (language() !== 'en') named.sort((a, b) => a.name.localeCompare(b.name, language()));
-  return h('select', attrs, h('option', { value: 'auto', selected: !current || current === 'auto' }, t('Automatic')),
-    named.map((l) => h('option', { value: l.tag, selected: current === l.tag }, l.name)));
+  return searchPick([{ value: 'auto', label: t('Automatic') },
+    ...named.map((l) => ({ value: l.tag, label: l.name, also: nameIn(l.tag, l.tag) || '', keys: `${l.name} ${l.tag}` }))],
+  !current ? 'auto' : current, attrs);
 }
 
 /** The language of the menus, apart from the language of titles. Changing it loads the page again in it. */
 function languageSection(settings) {
   const now = settings['ui.language'] || 'auto';
-  const select = h('select', { onchange: (e) => run(null, async () => {
+  const options = LANGUAGES.map(([code, own]) => (own
+    ? { value: code, label: own, also: code === language() ? '' : nameIn(language(), code) || '', keys: nameIn('en', code) || '' }
+    : { value: code, label: t('Automatic: this browser’s language') }));
+  const pick = searchPick(options, now, { onchange: (e) => run(null, async () => {
     await api.put('/settings', { 'ui.language': e.target.value });
     if (!followSetting(e.target.value)) toast(t('Saved changes'));
-  }) }, LANGUAGES.map(([code, name]) => h('option', { value: code, selected: now === code }, name || t('Automatic: this browser’s language'))));
+  }) });
   return h('section', {}, h('h2', {}, t('Language')),
     h('p', { class: 'lede' }, t('Menus, buttons and messages are in this language. Films and shows have their own, chosen under Fetching details: the two can differ.')),
-    h('div', { class: 'cols' }, field(t('Menus'), select)));
+    h('div', { class: 'cols' }, field(t('Menus'), pick)));
 }
 
 export const AUTO_FETCH_HINT = t('On, each film and show is looked up after a scan and fetched in the language chosen here, and again when you change the language. A title that cannot be placed with certainty is left as it is and listed for you. Off, nothing is contacted until you press Fetch on a title, or Fetch all.');
