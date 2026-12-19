@@ -91,29 +91,39 @@ function labels(detail, file, isExtra) {
   return { title: detail.title, subtitle: detail.year ? String(detail.year) : '' };
 }
 
-/** Hands a film to the app's own screen; false when the page is to play it after all. */
-async function toCinema(detail, file, isExtra, start, caps, opts) {
+/**
+ * Hands a film to the app's own screen; false when the page is to play it after all. A film of the provider's library
+ * (`portal`) is asked of the provider's door and kept track of by its own number, as in the page's player.
+ */
+async function toCinema(detail, file, isExtra, start, caps, opts, portal = null) {
   let info;
   try {
-    info = await api.post(`/files/${file.id}/playback`, { caps, quality: 'auto', start });
+    info = portal
+      ? await api.post('/portal/play', { id: detail.id, version: portal.version || null, caps, quality: 'auto', start })
+      : await api.post(`/files/${file.id}/playback`, { caps, quality: 'auto', start });
   } catch {
     return false; // the page's own player asks again, and says what went wrong
   }
   const whole = (u) => (u ? new URL(u, location.href).href : u);
   const words = labels(detail, file, isExtra);
+  // Where the app asks for a conversion when the headset fails at the film after all (an app that knows `again`).
+  const again = portal
+    ? { url: whole('/api/v1/portal/play'), body: { id: detail.id, version: info.version || portal.version || null, caps, quality: 'auto', force_transcode: true } }
+    : { url: whole(`/api/v1/files/${file.id}/playback`), body: { caps, quality: 'auto', force_transcode: true } };
   let handed = false;
   try {
     handed = window.KinotekaApp.cinema(JSON.stringify({
-      origin: location.origin, item: detail.id, file: file.id, extra: isExtra, start,
+      origin: location.origin, item: detail.id, file: file.id, extra: isExtra, start, portal: !!portal, again,
       title: words.title, subtitle: words.subtitle, userAgent: navigator.userAgent,
       info: { ...info, url: whole(info.url), subtitles: (info.subtitles || []).map((x) => ({ ...x, url: whole(x.url) })) },
     }));
   } catch { handed = false; }
   if (!handed) {
     if (info.session) api.del(`/hls/${info.session}`).catch(() => {});
+    if (info.relay) api.del(`/portal/relay/${info.relay}`).catch(() => {});
     return false;
   }
-  cinema = { item: detail.id, info, onClose: opts.onClose };
+  cinema = { item: detail.id, info, onClose: opts.onClose, detail, isExtra, portal, caps };
   return true;
 }
 
@@ -122,10 +132,16 @@ window.KinotekaCinema = {
   report(json) {
     let r;
     try { r = JSON.parse(json); } catch { return; }
-    if (!r || !r.item) return;
-    api.post(`/items/${r.item}/progress`, { position: r.position || 0, duration: r.duration || 0, event: r.event }).catch(() => {});
+    if (!r || !r.item || r.extra) return;
+    const body = { position: r.position || 0, duration: r.duration || 0, event: r.event };
+    // A provider's film is kept track of by its own number.
+    if (cinema && cinema.portal && cinema.item === r.item) api.post('/portal/progress', { id: r.item, position: body.position, duration: body.duration }).catch(() => {});
+    else api.post(`/items/${r.item}/progress`, body).catch(() => {});
   },
-  /** The film closed: its conversion is let go (the app's own too, if it asked for one), and the pages catch up. */
+  /**
+   * The film closed: its conversion or relay is let go (the app's own too, if it asked for one), and the pages catch
+   * up. An episode played to its end is followed by the next one, on the app's screen again, as in the page's player.
+   */
   closed(json) {
     let r = {};
     try { r = JSON.parse(json) || {}; } catch { /* nothing said */ }
@@ -133,6 +149,15 @@ window.KinotekaCinema = {
     cinema = null;
     const sessions = new Set([c && c.info.session, r.session].filter(Boolean));
     for (const id of sessions) api.del(`/hls/${id}`).catch(() => {});
+    if (c && c.info.relay) api.del(`/portal/relay/${c.info.relay}`).catch(() => {});
+    const next = c && r.ended && !c.isExtra && c.detail && c.detail.next;
+    if (next) {
+      const go = c.portal
+        ? playItem({ id: next.id }, { portal: { ...c.portal, ...next, list: c.portal.list, version: c.portal.version }, start: 0, onClose: c.onClose })
+        : playItem({ id: next.id }, { start: 0, onClose: c.onClose });
+      go.catch(() => { if (c.onClose) c.onClose(); });
+      return;
+    }
     if (c && c.onClose) c.onClose();
   },
 };
@@ -164,8 +189,8 @@ function portalDetail(p, ep = p) {
 export async function playItem(item, opts = {}) {
   if (current) return;
   const portal = opts.portal || null;
-  // An app with a screen of its own (Kinoteka for Meta Quest) plays a film of the library itself.
-  const appCaps = opts.tv || portal ? null : cinemaCaps();
+  // An app with a screen of its own (Kinoteka for Meta Quest) plays a film itself: the library's, and the provider's.
+  const appCaps = opts.tv ? null : cinemaCaps();
   let detail = portal ? portalDetail(portal) : item.files ? item : await api.get(`/items/${item.id}`);
   let file = (opts.fileId && [...detail.files, ...(detail.extras || [])].find((f) => f.id === opts.fileId))
     || (opts.tv || portal ? detail.files[0] : autoVersion(detail.files, appCaps || capabilities()));
@@ -179,7 +204,7 @@ export async function playItem(item, opts = {}) {
     const s = detail.state;
     start = !isExtra && s && !s.played && s.position > 20 ? s.position : 0;
   }
-  if (appCaps && await toCinema(detail, file, isExtra, start, appCaps, opts)) return;
+  if (appCaps && await toCinema(detail, file, isExtra, start, appCaps, opts, portal)) return;
 
   const video = h('video', { playsinline: true, preload: 'auto' });
   const st = { info: null, hls: null, audio: null, quality: 'auto', sub: null, duration: 0, started: false, userPaused: false, force: false, lastReport: 0, closed: false, menu: null, seeking: null,
