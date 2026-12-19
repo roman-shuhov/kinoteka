@@ -74,6 +74,12 @@ i { font-style: italic; }
 .hero .lede { margin-top: 1.6rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2.2rem; }
 /* The apps, beside the demo: each with its screen drawn, and either its store or "Coming soon". */
+/* The server's one line, before the apps: the first thing to do. Its words wrap, so a phone shows all of it. */
+.install { margin-top: 2.4rem; max-width: 50rem; }
+.install h2 { font-size: .85rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.install p { margin-top: .8rem; color: var(--ink-2); }
+.install pre { margin-top: .7rem; }
+.install pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .get { margin-top: 2.4rem; max-width: 50rem; }
 .get h2 { font-size: .85rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
 /* Tiles of one width, as many in a row as fit. The list itself has no greatest width (its box has): with one, the
