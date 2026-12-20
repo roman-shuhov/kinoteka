@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
 import { playItem, playError, autoVersion } from './player.js';
 import { who } from './auth.js';
+import { airingCards } from './live.js';
 import { musicSection, playThemeQuietly, stopMusic, themeButton } from './music.js';
 import { contactSheet, shot, groupByDay } from './photos.js';
 import { moreActions, editCollection, newCollection, deleteCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
@@ -773,6 +774,8 @@ function showPage(ctx, show, wantedSeason) {
       ],
     }),
     h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, t('Episodes')), list),
+    // What is still to air on television, of a show recorded every week: greyed, a press away from its channel.
+    show.airings && show.airings.length ? h('section', { class: 'section flush airings' }, h('h2', {}, t('Coming up on TV')), h('div', { class: 'scroller' }, airingCards(show.airings))) : null,
     extrasSection(show, ctx), music(show, ctx), peopleSection(show));
   if (current) showSeason(current).catch((e) => toast(e.message, 'error'));
   return page;

@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -314,6 +314,33 @@ CREATE TABLE portal_matches(
 /// and no film (see `wanted`).
 /// Version 19: guest passes (see `passes`). A pass is a one-time key that pairs somebody else's phone as a guest, for a
 /// while or until it is taken back; a device the owner lets share may hand passes out.
+/// Version 20: a series recorded every week from the television guide. Each rule names a channel and a programme;
+/// the server finds each airing of it in the guide, around the day and time it is usually on, and records it.
+const SCHEMA_V20: &str = r#"
+CREATE TABLE live_series(
+  id INTEGER PRIMARY KEY,
+  channel_id INTEGER REFERENCES live_channels(id) ON DELETE SET NULL,  -- a rule outlives its channel, and says so
+  channel_name TEXT NOT NULL,
+  title TEXT NOT NULL,                   -- the programme's name, without the guide's marks and numbers
+  match_key TEXT NOT NULL,               -- that name, letters and digits only, lower-cased: what an airing is known by
+  weekdays TEXT NOT NULL DEFAULT '',     -- the days it is usually on, by the server's clock: "6" or "1,3" (0 is Sunday); '' any day
+  minute INTEGER,                        -- the minute of the day it usually starts at; NULL any time
+  slack INTEGER NOT NULL DEFAULT 180,    -- how many minutes either side of that an airing may start and still be it
+  file_into INTEGER,                     -- the library of shows its recordings are filed into; NULL the first there is
+  file INTEGER NOT NULL DEFAULT 1,       -- 0: its recordings stay in Recorded only
+  show_item_id INTEGER,                  -- the show its filed recordings became in that library
+  created_at INTEGER NOT NULL,
+  found_at INTEGER,                      -- the last time an airing of it was found and written down
+  warned_for INTEGER                     -- the airing it was missing from the guide for, once that was said
+);
+CREATE TABLE live_series_skips(
+  series_id INTEGER NOT NULL REFERENCES live_series(id) ON DELETE CASCADE,
+  start INTEGER NOT NULL,                -- an airing taken off by hand: not written down again
+  PRIMARY KEY(series_id, start)
+);
+ALTER TABLE live_recordings ADD COLUMN series_id INTEGER REFERENCES live_series(id) ON DELETE SET NULL;
+"#;
+
 const SCHEMA_V19: &str = r#"
 ALTER TABLE devices ADD COLUMN guest INTEGER NOT NULL DEFAULT 0;   -- 1: paired by a guest pass
 ALTER TABLE devices ADD COLUMN ends_at INTEGER;                    -- a guest's: when its pass ends (NULL: when it is taken back)
@@ -671,6 +698,9 @@ impl Db {
                 }
                 if version < 19 {
                     tx.execute_batch(SCHEMA_V19)?;
+                }
+                if version < 20 {
+                    tx.execute_batch(SCHEMA_V20)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

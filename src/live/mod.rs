@@ -15,6 +15,7 @@
 pub mod dvr;
 pub mod m3u;
 pub mod moves;
+pub mod series;
 pub mod stream;
 pub mod xmltv;
 
@@ -55,6 +56,8 @@ const NO_LOGO_FOR: i64 = 6 * 3600;
 pub struct Live {
     pub streams: Arc<stream::Streams>,
     pub dvr: dvr::Dvr,
+    /// Rings each time a guide was read, so that the series to record are looked for in it at once.
+    pub guide_read: tokio::sync::Notify,
     /// Sources whose playlist or guide is being read right now, and which of the two.
     busy: Mutex<HashMap<i64, &'static str>>,
     logo_slots: tokio::sync::Semaphore,
@@ -67,6 +70,7 @@ impl Live {
         Live {
             streams: stream::Streams::new(cfg.cache_dir().join("live").join("streams"), cfg.ffmpeg.clone(), cfg.ffprobe.clone()),
             dvr: dvr::Dvr::default(),
+            guide_read: tokio::sync::Notify::new(),
             busy: Mutex::default(),
             logo_slots: tokio::sync::Semaphore::new(6),
             no_logo: Mutex::default(),
@@ -718,6 +722,7 @@ pub fn load_guide(app: &App, id: i64) -> Result<()> {
                     .get()?
                     .execute("UPDATE live_sources SET guide_at=?2, guide_tried_at=?2, guide_error=NULL WHERE id=?1", params![id, now()])?;
                 tracing::info!("live television: the guide of playlist {id} was read: {programmes} programmes for {channels} channels");
+                app.live.guide_read.notify_one();
                 return Ok(());
             }
             Err(e) => last = Some(e),
@@ -934,6 +939,7 @@ pub fn summary(app: &App) -> Result<Value> {
     let groups: Vec<Value> = stmt
         .query_map([], |r| Ok(json!({ "name": r.get::<_, Option<String>>(0)?, "count": r.get::<_, i64>(1)? })))?
         .collect::<rusqlite::Result<_>>()?;
+    let series = series::counts(&c);
     Ok(json!({
         "enabled": !app.cfg.offline,
         "sources": count("SELECT COUNT(*) FROM live_sources"),
@@ -944,6 +950,8 @@ pub fn summary(app: &App) -> Result<Value> {
         "recordings_library": dvr::library_id(&app.db, &c),
         "recording": count("SELECT COUNT(*) FROM live_recordings WHERE state IN ('recording', 'saving')"),
         "scheduled": count("SELECT COUNT(*) FROM live_recordings WHERE state='scheduled'"),
+        "series": series.0,
+        "series_missing": series.1,
     }))
 }
 
@@ -1172,6 +1180,17 @@ pub fn guide(c: &Connection, id: i64, from: i64, to: i64, at: i64) -> Result<Val
             programme_json(start, stop, r, ch.shift, asked.get(&(id, start + ch.shift)))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    // The airings a rule records every week say so.
+    let rules = series::of_channel(c, id)?;
+    let programmes: Vec<Value> = programmes
+        .into_iter()
+        .map(|mut p| {
+            let title = p["title"].as_str().unwrap_or_default().to_string();
+            let found = series::rule_for(&rules, &title, p["subtitle"].as_str(), p["start"].as_i64().unwrap_or(0));
+            p["series"] = json!(found);
+            p
+        })
+        .collect();
     let (first, last): (Option<i64>, Option<i64>) = c.query_row(
         "SELECT MIN(start), MAX(stop) FROM guide.programmes WHERE source_id=?1 AND channel=?2",
         params![ch.source_id, guide],

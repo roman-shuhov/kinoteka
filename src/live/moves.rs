@@ -289,6 +289,8 @@ pub struct Place {
 /// A recording as the guide told it.
 pub struct Told<'a> {
     pub title: &'a str,
+    /// The show it goes under, where something knows it better than its own name does (a series being recorded).
+    pub show: Option<&'a str>,
     pub subtitle: Option<&'a str>,
     pub description: Option<&'a str>,
     /// When it was on: `(year, "YYYY-MM-DD", "YYYY-MM-DD HH.MM")` by the server's own clock.
@@ -303,7 +305,10 @@ pub fn place(shelf: Shelf, folder: &Path, told: &Told, ext: &str) -> Place {
             Place { path: crate::portal::save::place_for(folder, &title, year, ext), nfo: None }
         }
         Shelf::Shows => {
-            let ep = episode_of(told.title, told.subtitle);
+            let mut ep = episode_of(told.title, told.subtitle);
+            if let Some(name) = told.show.filter(|s| !s.trim().is_empty()) {
+                ep.show = name.to_string();
+            }
             let show = show_folder(folder, &ep.show);
             // Without numbers from the guide: the year it was on as its season, the next number in it.
             let season = ep.season.unwrap_or(told.when.0);
@@ -346,6 +351,11 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// its kind unless another is asked for). Answers at once: it is moved in the background, and is "moving" until it
 /// is there.
 pub fn ask(app: &Arc<App>, id: i64, shelf: Shelf, library: Option<i64>) -> Result<Value> {
+    ask_as(app, id, shelf, library, None)
+}
+
+/// The same, under a show's name given: a series' recordings all go under the name its rule keeps.
+pub fn ask_as(app: &Arc<App>, id: i64, shelf: Shelf, library: Option<i64>, show: Option<String>) -> Result<Value> {
     let c = app.db.get()?;
     let (title, subtitle, description, start, state, path): (String, Option<String>, Option<String>, i64, String, Option<String>) = c
         .query_row("SELECT title, subtitle, description, start, state, path FROM live_recordings WHERE id=?1", [id], |r| {
@@ -382,7 +392,7 @@ pub fn ask(app: &Arc<App>, id: i64, shelf: Shelf, library: Option<i64>) -> Resul
     let stamp = dvr::local_stamp(start);
     let when = (stamp[..4].parse().unwrap_or(1970), stamp[..10].to_string(), stamp.clone());
     let ext = from.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "mkv".into());
-    let told = Told { title: &title, subtitle: subtitle.as_deref(), description: description.as_deref(), when };
+    let told = Told { title: &title, show: show.as_deref(), subtitle: subtitle.as_deref(), description: description.as_deref(), when };
     let to = place(shelf, &folder, &told, &ext);
     c.execute("UPDATE live_recordings SET state='moving', note=?2 WHERE id=?1 AND state='recorded'", params![id, name])?;
     let out = dvr::one(&c, id)?;
@@ -459,6 +469,9 @@ pub fn after_scan(app: &Arc<App>, rt: &tokio::runtime::Handle) -> Vec<i64> {
                 .flatten();
             match row {
                 Some((kind, _, tmdb)) if kind == "movie" || kind == "show" => {
+                    if kind == "show" {
+                        super::series::learn_show(&c, *id, here);
+                    }
                     // One that has its details already keeps them.
                     title = tmdb.is_none().then_some(here);
                     break;
@@ -542,6 +555,7 @@ mod tests {
         std::fs::write(dir.join("Интерны (2010)").join("Сезон 2").join("Интерны - S02E04.mkv"), b"").unwrap();
         let when = (2026, "2026-12-14".to_string(), "2026-12-14 21.30".to_string());
         let told = |title: &'static str, subtitle: Option<&'static str>| Told {
+            show: None,
             title,
             subtitle,
             description: Some("Что было."),
@@ -574,7 +588,9 @@ mod tests {
         let p = place(
             Shelf::Films,
             &dir,
-            &Told { title: "Х/ф «Брат»", subtitle: None, description: Some("(Россия, 1997)"), when: when.clone() },
+            &Told {
+                title: "Х/ф «Брат»", show: None, subtitle: None, description: Some("(Россия, 1997)"), when: when.clone()
+            },
             "mkv",
         );
         assert_eq!((p.path, p.nfo), (dir.join("Брат (1997).mkv"), None));

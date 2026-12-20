@@ -812,6 +812,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     tokio::spawn(live::keep_fresh(app.clone()));
     tokio::spawn(app.live.streams.clone().keep());
     tokio::spawn(live::dvr::keep(app.clone()));
+    tokio::spawn(live::series::keep(app.clone()));
     // A recording the server stopped moving in the middle is to be moved again: its file is still where it was.
     live::moves::recover(&app);
     tokio::spawn(portal::keep_tidy(app.clone()));

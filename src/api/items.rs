@@ -98,6 +98,8 @@ pub async fn detail(State(app): State<AppState>, Extension(who): Extension<Who>,
                 &[id.into()],
             )?;
             o.insert("play_next".into(), json!(next.into_iter().next()));
+            // Airings to come of a series recorded every week that files into this show, from the television guide.
+            o.insert("airings".into(), json!(crate::live::series::upcoming_of_show(&c, id).unwrap_or_default()));
         }
         if summary.kind == "episode" {
             let (root, season, index) = (summary.root_id.unwrap_or(0), summary.season.unwrap_or(0), summary.index.unwrap_or(0));

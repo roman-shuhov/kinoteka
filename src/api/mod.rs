@@ -328,6 +328,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/live/play/{id}"
         | "/live/play/{id}/{file}"
         | "/live/recordings"
+        | "/live/series"
             if read =>
         {
             Need::Viewer
@@ -781,6 +782,8 @@ pub fn router(state: AppState) -> Router {
         .route("/live/recordings/{id}", delete(live::recording_remove))
         .route("/live/recordings/{id}/stop", post(live::recording_stop))
         .route("/live/recordings/{id}/move", post(live::recording_move))
+        .route("/live/series", get(live::series).post(live::series_add))
+        .route("/live/series/{id}", put(live::series_change).delete(live::series_remove))
         .route("/portal", get(portal::summary))
         .route("/portal/source", put(portal::source_set).delete(portal::source_remove))
         .route("/portal/check", post(portal::check))
@@ -884,6 +887,7 @@ mod tests {
             (Method::GET, "/live/play/{id}/{file}"),
             (Method::DELETE, "/live/play/{id}"),
             (Method::GET, "/live/recordings"),
+            (Method::GET, "/live/series"),
         ] {
             assert_eq!(need_of(method.clone(), pattern), Need::Viewer, "{method} {pattern}");
         }
@@ -900,6 +904,9 @@ mod tests {
             (Method::DELETE, "/live/recordings/{id}"),
             (Method::POST, "/live/recordings/{id}/stop"),
             (Method::POST, "/live/recordings/{id}/move"),
+            (Method::POST, "/live/series"),
+            (Method::PUT, "/live/series/{id}"),
+            (Method::DELETE, "/live/series/{id}"),
             (Method::POST, "/live/channels"),
             (Method::PUT, "/live/play/{id}"),
         ] {

@@ -999,6 +999,18 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .rec.due .title { color: var(--ink-2); }
 .rec > .sub { color: var(--ink-3); font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rec > .sub.warn { color: var(--brass); }
+.prog-recs { display: inline-flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.prog-series:empty { display: none; }
+.rec.series.warned .art { border-color: var(--brass); color: var(--brass); }
+.rec a.plain { color: inherit; text-decoration: none; display: block; }
+a.rec.airing { color: inherit; text-decoration: none; display: block; }
+a.rec.airing:hover .art, a.rec.airing:focus-visible .art { border-color: var(--ink-3); color: var(--ink-2); }
+.rec > .sub a { color: inherit; }
+.rec > .filed-in { display: inline-flex; align-items: center; gap: .35rem; margin-top: .25rem; color: var(--ink-3); text-decoration: none; max-width: 100%; }
+.rec > .filed-in:hover { color: var(--ink); }
+.rec > .filed-in svg { width: .95rem; height: .95rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.series-row > .note { margin-bottom: .7rem; }
+.airings .scroller > .rec { width: var(--wide); flex: none; }
 .rec-acts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
 /* A finished recording's moves into a library: round buttons on the picture's top right, shown on hover like the delete
    button on its left, each an arrow going into a film strip or a screen (the library is named in the tooltip). */

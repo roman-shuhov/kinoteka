@@ -2,7 +2,7 @@
 // records a programme, and what was recorded. Watching a channel is live-player.js.
 
 import { api } from './api.js';
-import { h, icon, fmt, toast, run, infinite, confirmDialog, wideCard } from './ui.js';
+import { h, icon, fmt, toast, run, infinite, confirmDialog, wideCard, locale } from './ui.js';
 import { t, tn, tServer, tAs } from './i18n.js';
 import { watchChannel } from './live-player.js';
 import { playItem, playError } from './player.js';
@@ -132,6 +132,7 @@ export async function liveView(ctx) {
   ctx.tab('live');
   // What was recorded, and what is to be, comes first: here rather than in a tab of its own.
   const recorded = await recordingsRow(ctx);
+  const weekly = await seriesRow(ctx);
   if (!live.channels) {
     const none = h('div', { class: 'empty' }, h('h1', {}, t('No television here yet')),
       h('p', {}, live.can_manage
@@ -139,7 +140,7 @@ export async function liveView(ctx) {
         : t('Whoever looks after this server has not added a playlist of channels.')),
       live.can_manage ? h('a', { class: 'btn primary', href: '#/settings' }, t('Open Settings')) : null);
     // The channels went, and what was recorded from them stayed.
-    return recorded ? h('div', { class: 'page live' }, h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'))), recorded, none) : none;
+    return recorded || weekly ? h('div', { class: 'page live' }, h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'))), recorded, weekly, none) : none;
   }
   const q = ctx.query;
   // `at`: a moment other than now, to see what every channel shows then.
@@ -155,6 +156,7 @@ export async function liveView(ctx) {
   const why = unwatchable();
   if (why) page.append(h('p', { class: 'note' }, why));
   if (recorded) page.append(recorded);
+  if (weekly) page.append(weekly);
 
   // Another moment: a day and a time, and what every channel shows then.
   const whenPanel = h('div', { class: 'when-panel', hidden: !state.at, role: 'group', 'aria-label': t('What is on at another time') });
@@ -374,6 +376,50 @@ function recordControl(ch, p, onChange) {
     }
   };
   paint();
+  return h('span', { class: 'prog-recs' }, box, seriesControl(ch, p, onChange));
+}
+
+/** The days a rule records on, and around what time: "Saturdays around 10:00", "every day", "Mondays and Fridays". */
+export function seriesWhen(r) {
+  const day = (d) => new Date(2023, 0, 1 + d).toLocaleDateString(locale(), { weekday: 'long' });
+  const list = (items) => (Intl.ListFormat ? new Intl.ListFormat(locale(), { type: 'conjunction' }).format(items) : items.join(', '));
+  const days = r.weekdays.length && r.weekdays.length < 7 ? list(r.weekdays.map(day)) : '';
+  const clock = r.minute === null || r.minute === undefined ? ''
+    : new Date(2023, 0, 1, Math.floor(r.minute / 60), r.minute % 60).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  if (days && clock) return t('{0}, around {1}', days, clock);
+  if (days) return days;
+  if (clock) return t('Every day, around {0}', clock);
+  return t('Whenever it is on');
+}
+
+/** Records a programme every week from the guide, at one press: whenever it is on the same day around the same time. */
+function seriesControl(ch, p, onChange) {
+  // Only a channel's own schedule says which airings a rule records.
+  if (!live.can_manage || live.enabled === false || !('series' in p)) return null;
+  const box = h('span', { class: 'prog-series' });
+  const paint = () => {
+    if (p.series) {
+      box.replaceChildren(h('button', { class: 'btn small due', type: 'button', title: t('Recorded every week. Press to stop that.'), onclick: async (e) => {
+        if (!await confirmDialog(t('Stop recording it every week?'), t('“{0}” is no longer recorded every week. What was recorded stays.', p.title), t('Stop'), true)) return;
+        await run(e.currentTarget, async () => {
+          await api.del(`/live/series/${p.series}`);
+          p.series = null;
+          if (p.recording && p.recording.state === 'scheduled') p.recording = null;
+          toast(t('It will not be recorded every week.'));
+          if (onChange) onChange(false, true);
+        });
+      } }, icon('repeat'), t('Every week')));
+    } else {
+      box.replaceChildren(h('button', { class: 'btn small quiet', type: 'button', title: t('Record it every week it is on, around this time'), onclick: (e) => run(e.currentTarget, async () => {
+        const first = !live.recordings_library;
+        const made = await api.post('/live/series', { channel: ch.id, start: p.start });
+        p.series = made.id;
+        toast(t('“{0}” will be recorded every week. {1}', made.title, seriesWhen(made)));
+        if (onChange) onChange(first, true);
+      }) }, icon('repeat'), t('Every week')));
+    }
+  };
+  paint();
   return box;
 }
 
@@ -420,7 +466,8 @@ export async function channelView(ctx, id) {
       class: 'chip-btn', href: `#/live/channel/${id}${dayKey(day) === dayKey(new Date()) ? '' : `?day=${dayKey(day)}`}`, 'aria-pressed': String(dayKey(day) === wanted),
     }, fmt.dayName(day.getTime() / 1000)))));
   }
-  const onRecorded = (first) => { if (first) ctx.reload(); };
+  // A rule for every week schedules other airings too: the schedule is drawn again to show them.
+  const onRecorded = (first, every) => { if (first) ctx.reload(); else if (every) ctx.refresh(); };
   if (!res.programmes.length) {
     page.append(h('p', { class: 'lede' }, !ch.guide ? t('The guide has nothing for this channel, so there is no schedule to show.')
       : t('The guide lists nothing for this day.')));
@@ -555,7 +602,12 @@ function moveButtons(r, places, ctx) {
 /** A finished recording: a press plays it; it can be moved into films or shows, or deleted. */
 function madeCard(r, it, places, play, ctx) {
   const sub = `${r.channel_name} · ${fmt.dayName(r.start)}, ${fmt.time(r.start)}`;
-  const moves = moveButtons(r, places, ctx);
+  const moves = r.state === 'moved' ? null : moveButtons(r, places, ctx);
+  if (r.state === 'moved' && it) {
+    // Filed into its show: it plays from there, and its episode page is a press away; it is deleted from the show.
+    return h('div', { class: 'rec filed' }, wideCard(it, { play: true, title: r.title, sub, onclick: () => play(it) }),
+      h('a', { class: 'sub filed-in', href: `#/item/${it.root_id || it.id}` }, icon('repeat'), it.root_title ? t('In {0}', it.root_title) : t('In its show')));
+  }
   if (!it) {
     // Its file is written, and the library has not looked at it yet; or its file is no longer where it was.
     return h('div', { class: 'rec due' }, h('div', { class: 'art' }, h('span', { class: 'rec-what' }, icon(r.missing ? 'unseen' : 'clock'), r.missing ? t('Its file is gone') : t('Nearly there'))),
@@ -590,7 +642,11 @@ async function recordingCards(ctx) {
   setClock(told.at);
   const recs = told.recordings || [];
   const byId = new Map(items.items.map((it) => [it.id, it]));
-  const made = recs.filter((r) => r.state === 'recorded');
+  // A series' recordings filed into their show are shown here too, the newest few, playing from the show.
+  const filed = recs.filter((r) => r.state === 'moved' && r.series && r.item && !r.missing).sort((a, b) => b.start - a.start).slice(0, 24);
+  const filedItems = await Promise.all(filed.map((r) => api.get(`/items/${r.item}`).catch(() => null)));
+  filed.forEach((r, i) => { if (filedItems[i]) byId.set(r.item, filedItems[i]); });
+  const made = [...recs.filter((r) => r.state === 'recorded'), ...filed.filter((r) => byId.has(r.item))].sort((a, b) => b.start - a.start);
   const mine = new Set(made.map((r) => r.item).filter(Boolean));
   const play = (it) => { stopMusic(); playItem(it, { onClose: ctx.refresh }).catch(playError); };
   const going = recs.filter((r) => ['recording', 'saving'].includes(r.state));
@@ -606,6 +662,43 @@ async function recordingCards(ctx) {
     // or written and not yet seen by the scan.
     soon: () => going.length > 0 || moving.length > 0 || due.some((r) => r.start - (told.lead || 0) - serverNow() < 90) || made.some((r) => !r.item && !r.missing),
   };
+}
+
+// ───────────────────────────── recorded every week ─────────────────────────────
+
+/** A rule that records a programme every week: when, what is next, and a warning when the guide does not have it. */
+function seriesCard(r, ctx) {
+  const next = r.upcoming && r.upcoming[0];
+  const lines = [h('div', { class: 'sub' }, `${r.channel_name} · ${seriesWhen(r)}`)];
+  if (r.channel_gone) lines.push(h('div', { class: 'sub warn' }, t('Its channel is no longer in the playlist.')));
+  else if (r.missing) lines.push(h('div', { class: 'sub warn' }, t('Not in the guide for {0}. It may have moved or be off that week.', `${fmt.dayName(r.missing)}, ${fmt.time(r.missing)}`)));
+  if (next) lines.push(h('div', { class: 'sub' }, t('Next: {0}', `${fmt.dayName(next.start)}, ${span(next)}`)));
+  else if (!r.missing && !r.channel_gone) lines.push(h('div', { class: 'sub' }, t('Not in the guide yet')));
+  const acts = live.can_manage ? h('div', { class: 'rec-acts' }, h('button', { class: 'btn small quiet', type: 'button', onclick: async (e) => {
+    if (!await confirmDialog(t('Stop recording it every week?'), t('“{0}” is no longer recorded every week. What was recorded stays.', r.title), t('Stop'), true)) return;
+    await run(e.currentTarget, async () => { await api.del(`/live/series/${r.id}`); toast(t('It will not be recorded every week.')); ctx.refresh(); });
+  } }, icon('close'), t('Stop'))) : null;
+  const art = h('div', { class: 'art' }, channelLogo({ name: r.channel_name, logo: r.logo }),
+    h('span', { class: 'rec-what' }, icon(r.missing || r.channel_gone ? 'unseen' : 'repeat'), r.missing || r.channel_gone ? t('Not found') : t('Every week')));
+  const target = next ? `#/live/channel/${next.channel}${api.query({ day: dayKey(new Date(next.start * 1000)), at: next.start })}` : r.show ? `#/item/${r.show}` : null;
+  return h('div', { class: `rec due series${r.missing || r.channel_gone ? ' warned' : ''}` },
+    target ? h('a', { href: target, class: 'plain' }, art) : art,
+    h('div', { class: 'title' }, r.title), ...lines,
+    r.recorded ? h('div', { class: 'sub' }, r.show ? h('a', { href: `#/item/${r.show}` }, tn(r.recorded, '{0} recorded', '{0} recorded')) : tn(r.recorded, '{0} recorded', '{0} recorded')) : null,
+    acts);
+}
+
+/** The programmes recorded every week, those the guide does not have where they were due first. */
+async function seriesRow(ctx) {
+  let told;
+  try { told = await api.get('/live/series'); } catch { return null; }
+  const rules = (told.series || []).slice().sort((a, b) => (!!b.missing - !!a.missing) || ((a.upcoming[0]?.start || 9e12) - (b.upcoming[0]?.start || 9e12)));
+  if (!rules.length) return null;
+  const missing = rules.filter((r) => r.missing || r.channel_gone);
+  return h('section', { class: 'row series-row' },
+    h('div', { class: 'row-head' }, h('h2', {}, t('Every week'), h('span', { class: 'count' }, String(rules.length)))),
+    missing.length ? h('p', { class: 'note warn' }, tn(missing.length, '{0} programme recorded every week is not in the guide where it was due.', '{0} programmes recorded every week are not in the guide where they were due.')) : null,
+    h('div', { class: 'scroller' }, rules.map((r) => seriesCard(r, ctx))));
 }
 
 /**
@@ -649,6 +742,8 @@ export async function recordedView(ctx, libraryId) {
     return page;
   }
   const shelf = (title, count, cards) => h('section', { class: 'shelf' }, title ? h('h2', {}, title, h('span', { class: 'count' }, String(count))) : null, h('div', { class: 'grid wide' }, cards));
+  const weekly = await seriesRow(ctx);
+  if (weekly) page.append(weekly);
   if (c.going.length || c.moving.length) page.append(shelf(t('Being recorded'), c.going.length + c.moving.length, [...c.going.map((r) => dueCard(r, ctx)), ...c.moving.map(movingCard)]));
   if (c.due.length) page.append(shelf(t('Coming up'), c.due.length, c.due.map((r) => dueCard(r, ctx))));
   if (c.made.length) page.append(shelf(c.going.length || c.due.length ? t('Recorded') : '', c.made.length, c.made_cards()));
@@ -658,4 +753,19 @@ export async function recordedView(ctx, libraryId) {
   // What is in progress moves on by itself; what is due starts by itself.
   if (c.going.length || c.moving.length || c.due.length || c.soon()) ctx.later(() => ctx.refresh(), c.soon() ? 3000 : 30000);
   return page;
+}
+
+/**
+ * A show's airings to come on television, greyed: the channel, when, and whether it will be recorded; a press opens
+ * the channel's schedule at that airing, to watch it there when it is on.
+ */
+export function airingCards(airings) {
+  return airings.map((a) => {
+    const rec = a.recording && a.recording.state;
+    return h('a', { class: 'rec due airing', href: `#/live/channel/${a.channel}${api.query({ day: dayKey(new Date(a.start * 1000)), at: a.start })}` },
+      h('div', { class: 'art' }, channelLogo({ name: a.channel_name, logo: `/api/v1/live/channels/${a.channel}/logo` }),
+        h('span', { class: 'rec-what' }, icon(rec ? 'check' : 'aerial'), rec === 'recording' ? t('Recording') : rec ? t('Will be recorded') : t('On air'))),
+      h('div', { class: 'title' }, a.subtitle || a.title),
+      h('div', { class: 'sub' }, `${a.channel_name} · ${fmt.dayName(a.start)}, ${span(a)}`));
+  });
 }

@@ -63,6 +63,11 @@ pub struct Dvr {
 impl Dvr {
     /// Lets every channel being recorded go, before the server stops. A recorder left to the very end would still
     /// be writing when a server started again in its place began the next piece of the same recording.
+    /// Has what was asked for seen to at once.
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
     pub async fn close(&self) {
         self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake.notify_one();
@@ -220,7 +225,11 @@ fn told(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let path: Option<String> = r.get(11)?;
     // The title it became in the library, once the scan has seen its file and it has been given the programme's name
     // (until then the library calls it by its file's name).
+    let filed: Option<i64> = r.get(16)?;
+    let series: Option<i64> = r.get(17)?;
     let item: Option<i64> = match &path {
+        // Filed into a show: the episode it became there.
+        Some(_) if state == "moved" => filed,
         Some(path) if state == "recorded" => c
             .query_row(
                 "SELECT f.item_id FROM files f JOIN live_recordings r ON r.item_id=f.item_id WHERE f.path=?1 AND r.id=?2",
@@ -255,13 +264,14 @@ fn told(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "item": item,
         "thumb": item.map(|item| format!("/api/v1/items/{item}/thumb")),
         // Its file is not where it was written: deleted by hand, or on a disk that is not there just now.
-        "missing": state == "recorded" && path.as_deref().is_some_and(|p| !Path::new(p).exists()),
+        "missing": matches!(state.as_str(), "recorded" | "moved") && path.as_deref().is_some_and(|p| !Path::new(p).exists()),
+        "series": series,
         "created_at": r.get::<_, i64>(14)?,
         "finished_at": r.get::<_, Option<i64>>(15)?,
     }))
 }
 
-const TOLD: &str = "id, channel_id, channel_name, title, subtitle, description, category, start, stop, state, note, path, size, duration, created_at, finished_at";
+const TOLD: &str = "id, channel_id, channel_name, title, subtitle, description, category, start, stop, state, note, path, size, duration, created_at, finished_at, item_id, series_id";
 
 pub(crate) fn one(c: &Connection, id: i64) -> Result<Value> {
     c.query_row(&format!("SELECT {TOLD} FROM live_recordings WHERE id=?1"), [id], |r| told(c, r))
@@ -274,7 +284,7 @@ pub(crate) fn one(c: &Connection, id: i64) -> Result<Value> {
 pub fn list(app: &App) -> Result<Value> {
     let c = app.db.get()?;
     let mut stmt = c.prepare(&format!(
-        "SELECT {TOLD} FROM live_recordings WHERE state<>'moved'
+        "SELECT {TOLD} FROM live_recordings WHERE state<>'moved' OR series_id IS NOT NULL
          ORDER BY CASE state WHEN 'recording' THEN 0 WHEN 'saving' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END,
                   CASE WHEN state='scheduled' THEN start ELSE -start END, id"
     ))?;
@@ -404,6 +414,8 @@ pub fn remove(app: &App, id: i64) -> Result<()> {
                 }
             }
         }
+        // One a series wrote down, taken off by hand: that airing is not written down again.
+        "scheduled" => super::series::skip(&c, id),
         _ => {}
     }
     c.execute("DELETE FROM live_recordings WHERE id=?1", [id])?;
@@ -599,6 +611,8 @@ async fn save(app: Arc<App>, rec: Recording, dir: PathBuf, why_short: Option<Str
             if let Some(library) = crate::api::blocking(|| app.db.get().ok().and_then(|c| library_id(&app.db, &c))) {
                 app.scanner.request(library);
             }
+            // A series' recording goes into its show.
+            crate::api::blocking(|| super::series::file_away(&app, rec.id));
         }
         Err(why) => {
             let why = why_short.map(|short| format!("{short}; {why}")).unwrap_or(why);

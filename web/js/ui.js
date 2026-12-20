@@ -3,7 +3,7 @@
 import { t, tn, tServer, language } from './i18n.js';
 
 // Dates in the language of the menus; in the browser's own way of writing them when that is the same language.
-const locale = () => ((navigator.language || '').slice(0, 2).toLowerCase() === language() ? undefined : language());
+export const locale = () => ((navigator.language || '').slice(0, 2).toLowerCase() === language() ? undefined : language());
 
 const SVG = {
   play: '<svg viewBox="0 0 24 24" class="solid"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l13-7.5a1 1 0 0 0 0-1.72l-13-7.5A1 1 0 0 0 7 4.5z"/></svg>',
@@ -55,6 +55,7 @@ const SVG = {
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
   pushpin: '<svg viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5l-.6 6.3L6.5 13h11l-2.9-3.2-.6-6.3M12 13v7.5"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5v-2h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24"><path d="M4 11V9.5A3.5 3.5 0 0 1 7.5 6H19M16 3l3 3-3 3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H5M8 21l-3-3 3-3"/></svg>',
   rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.7" style="fill:currentColor;stroke:none"/></svg>',
   stop: '<svg viewBox="0 0 24 24" class="solid"><rect x="6" y="6" width="12" height="12" rx="2.2"/></svg>',
   aerial: '<svg viewBox="0 0 24 24"><path d="M12 20.5v-9M8.5 20.5h7"/><circle cx="12" cy="9.5" r="1.6"/><path d="M8.2 13.3a5.4 5.4 0 0 1 0-7.6M15.8 5.7a5.4 5.4 0 0 1 0 7.6M5.4 16.1a9.4 9.4 0 0 1 0-13.2M18.6 2.9a9.4 9.4 0 0 1 0 13.2"/></svg>',

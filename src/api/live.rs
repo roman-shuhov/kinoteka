@@ -429,3 +429,39 @@ pub async fn recording_remove(State(app): State<AppState>, Path(id): Path<i64>) 
     tokio::task::spawn_blocking(move || dvr::remove(&app2, id)).await??;
     Ok(Json(json!({ "ok": true })))
 }
+
+/// `GET /live/series`: the series recorded every week, each with its airings to come and whether one is missing.
+pub async fn series(State(app): State<AppState>) -> Result<Json<Value>> {
+    Ok(Json(blocking(|| live::series::list(&app))?))
+}
+
+#[derive(Deserialize)]
+pub struct SeriesBody {
+    channel: i64,
+    /// When a programme of it starts, as the guide tells it: its name, day and time are what is looked for.
+    start: i64,
+}
+
+/// `POST /live/series`: records a programme every week from now on, starting with this airing.
+pub async fn series_add(State(app): State<AppState>, Json(body): Json<SeriesBody>) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let out = tokio::task::spawn_blocking(move || live::series::create(&app2, body.channel, body.start)).await??;
+    Ok(Json(out))
+}
+
+/// `PUT /live/series/{id}`: its days, time, how far an airing may move, and where its recordings are filed.
+pub async fn series_change(
+    State(app): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<live::series::Change>,
+) -> Result<Json<Value>> {
+    let app2 = app.clone();
+    let out = tokio::task::spawn_blocking(move || live::series::change(&app2, id, body)).await??;
+    Ok(Json(out))
+}
+
+/// `DELETE /live/series/{id}`: no longer recorded. What waits to be recorded of it goes; what was recorded stays.
+pub async fn series_remove(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    blocking(|| live::series::remove(&app, id))?;
+    Ok(Json(json!({ "ok": true })))
+}

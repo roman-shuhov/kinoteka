@@ -3264,6 +3264,41 @@ def main():
             check("a recording that waits can be taken back; what is over cannot be recorded, nor a channel without a guide unless for so many minutes",
                   waiting.get("state") == "scheduled" and taken_back.get("ok") is True and waiting.get("id") not in recordings()
                   and past.get("http_error") == 400 and unsaid.get("http_error") == 400, str([waiting.get("state"), taken_back, past, unsaid])[:400])
+            # A series: one press on a programme records it every week, wherever the guide has it around that day and time.
+            on_air(far_away)
+            upcoming_far = live("GET", f"/channels?ids={far_away}")["channels"][0]["next"]
+            rule = live("POST", "/series", {"channel": far_away, "start": upcoming_far["start"]}, headers=admin)
+            same_rule = live("POST", "/series", {"channel": far_away, "start": upcoming_far["start"]}, headers=admin)
+            by_viewer_rule = live("POST", "/series", {"channel": far_away, "start": upcoming_far["start"]})
+            seen_rules = live("GET", "/series")["series"]
+            its_rec = [r for r in recordings().values() if r.get("series") == rule.get("id")]
+            check("a programme can be recorded every week: the rule keeps its channel, name, day and time, and writes its next airing down at once",
+                  rule.get("title") == upcoming_far["title"] and same_rule.get("id") == rule.get("id") and by_viewer_rule.get("http_error") == 403
+                  and len(rule.get("weekdays") or []) == 1 and isinstance(rule.get("minute"), int) and rule.get("slack") == 180
+                  and [a["start"] for a in rule.get("upcoming", [])][:1] == [upcoming_far["start"]]
+                  and (rule.get("upcoming") or [{}])[0].get("recording", {}).get("state") == "scheduled"
+                  and [r["start"] for r in its_rec] == [upcoming_far["start"]] and [x["id"] for x in seen_rules] == [rule.get("id")],
+                  str([rule, its_rec])[:500])
+            marked = live("GET", f"/channels/{far_away}/guide?from={upcoming_far['start'] - 60}&to={upcoming_far['start'] + 86400}")["programmes"]
+            check("the channel's schedule marks the airings the rule records",
+                  [p.get("series") for p in marked if p["start"] == upcoming_far["start"]] == [rule.get("id")]
+                  and all("series" in p for p in marked), str([(p["start"], p.get("series")) for p in marked])[:300])
+            daily = live("PUT", f"/series/{rule.get('id')}", {"weekdays": [0, 1, 2, 3, 4, 5, 6], "slack": 0}, headers=admin)
+            daily_recs = sorted(r["start"] for r in recordings().values() if r.get("series") == rule.get("id"))
+            check("…on any day chosen: every airing the guide has at that time is written down, each once",
+                  len(daily.get("upcoming", [])) >= 2 and all((a["start"] - upcoming_far["start"]) % 86400 == 0 for a in daily["upcoming"])
+                  and daily_recs == sorted(set(daily_recs)) and len(daily_recs) >= 2 and daily.get("missing") is None,
+                  str([daily.get("upcoming"), daily_recs])[:500])
+            moved_time = live("PUT", f"/series/{rule.get('id')}", {"minute": (rule.get("minute", 0) + 30) % 1440}, headers=admin)
+            summary_missing = live("GET").get("series_missing")
+            check("…and when the guide reaches the day it is usually on and has nothing there, it says so ahead of time",
+                  moved_time.get("upcoming") == [] and isinstance(moved_time.get("missing"), int) and moved_time["missing"] > int(time.time()) - 3600
+                  and summary_missing == 1 and live("GET").get("series") == 1, str([moved_time, summary_missing])[:400])
+            gone_rule = live("DELETE", f"/series/{rule.get('id')}", headers=admin)
+            check("a series no longer recorded takes what it wrote down with it",
+                  gone_rule.get("ok") is True and live("GET", "/series")["series"] == []
+                  and not [r for r in recordings().values() if r.get("series") == rule.get("id") and r["state"] == "scheduled"],
+                  str(gone_rule))
             fetched = tv_stats()["channels"].get("106", {}).get("opened", 0)
             minute = live("POST", "/recordings", {"channel": flaky, "minutes": 1}, headers=admin)
             follow(minute.get("id"), ("recording",), 10)
