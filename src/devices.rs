@@ -72,6 +72,7 @@ fn clean_name(name: &str, platform: &str) -> String {
         "tvos" => "Apple TV",
         "android" => "Android phone",
         "androidtv" => "Android TV",
+        "quest" => "Meta Quest",
         "roku" => "Roku",
         "webos" => "LG TV",
         "tizen" => "Samsung TV",
