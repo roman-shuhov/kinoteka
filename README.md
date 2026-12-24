@@ -263,7 +263,7 @@ Kinoteka only reads your media folders. It never renames, moves or deletes media
 
 ## Language
 
-The menus, buttons and messages come in English and Russian. *Settings → Language* chooses one for everyone, or *Automatic*, where each browser gets its own language (English where there are no menus in it). Films and shows have a language of their own, chosen under *Fetching details*: Russian menus with English titles, or the other way round, are both fine.
+The menus, buttons and messages come in twenty languages. *Settings → Language* chooses one for everyone, or *Automatic*, where each browser gets its own language (English where there are no menus in it); *Settings → This device → Menus on this device* chooses one for a single browser, whatever everyone else has. Films and shows have a language of their own, chosen under *Fetching details*: Russian menus with English titles, or the other way round, are both fine.
 
 A new language is a file beside `web/js/lang/ru.js`, keyed by the English text, and its code in `web/js/i18n.js` and in `UI_LANGUAGES` in `src/api/system.rs`. Text without a translation stays English.
 
@@ -285,6 +285,7 @@ A copied picture can only be cut where the film has a keyframe, so its segments 
 - HDR sources are tone-mapped for SDR screens when ffmpeg has the `zscale` filter.
 - Text subtitles kept inside a Matroska film (SubRip, SubStation, WebVTT) are read where the film's index says each line is, two small reads a line, so they come at once even from a large film on a network drive. A film whose index does not say that, or whose subtitles are compressed, has them read out of the whole film once, which can take minutes on a network drive; either way they are kept for next time.
 - Image-based subtitles (PGS, VobSub) are listed but not rendered yet.
+- **What a film starts with, device by device.** *Settings → This device* keeps in the browser, for that device alone: the sound a film starts with (its own, the menus' language, or a language by name), when subtitles come on by themselves (never, only forced ones, when the sound is in another language, always) and in which language, the largest picture to ask for (a film kept in several sizes then plays from the one that fits, and a larger one is made smaller where the server converts), and whether the next episode follows by itself. Untouched, a film starts as before: its own sound, no subtitles, as it is. The player still changes any of it for the film that plays, and what is chosen there by hand goes on into the next episode. The apps and the television pages have the same settings of their own.
 - **How it travels.** The server counts what it sends of each film as it leaves: how much so far, how fast now, and how long the last piece asked for took to begin. The player's menu can show it in a corner of the picture (or press **I**): the picture that goes out and what the whole film comes to in it (a file's own size, or "about" so much for a conversion, reckoned from what it has weighed so far), the rate and the amount so far, how far away the server is, and how much the browser holds ahead. It takes no presses, sits clear of the middle and of the subtitles, and stays off until asked for. The quality menu says what each quality sends in a second and the most that comes to for this film.
 
 **On a television.** The television button in the player lists the Chromecasts and televisions with Google Cast that the server knows, and AirPlay in Safari.
@@ -557,6 +558,8 @@ python3 scripts/smoke-test.py                # end-to-end: first run, scan, play
 python3 scripts/fake-tv-provider.py --more 40   # a stand-in television provider: prints a playlist link to add in Settings
 python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 python3 scripts/tv-walkthrough.py http://127.0.0.1:8321   # the television pages with a remote's keys (needs playwright and Chrome; see its first lines)
+node scripts/web-checks.mjs                  # the web client's rules that need no page: what a film starts with on a device
+python3 scripts/web-walkthrough.py http://127.0.0.1:8321  # Settings → This device and the player in Chrome (needs playwright and Chrome; see its first lines)
 ```
 
 Run as root (in a container, say), the smoke test also checks that the server hands its data folder over and gives up root; otherwise it checks the message for a folder it cannot write to.

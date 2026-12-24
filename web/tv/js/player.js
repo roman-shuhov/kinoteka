@@ -266,11 +266,16 @@
         if (a.duration) duration = a.duration;
         paintTracks();
         attach(a, at);
-        if (subId === null && !subsChosen) {
-          // The subtitles Settings ask for: untouched, those in the language chosen the last time.
+        if (!subsChosen) {
+          // The subtitles Settings ask for: untouched, those in the language chosen the last time, which only ever
+          // come on. A rule is asked again when the sound changes: subtitles for a foreign sound go with it.
           var heard = KT.find(a.audio || [], function (s, i) { return a.audio_selected !== undefined ? i === a.audio_selected : s['default']; }) || (a.audio || [])[0];
           var liked = KT.starts.subtitle(a.subtitles, KT.languages.short(heard && heard.language));
-          if (liked) setSubs(liked, true);
+          if (KT.prefs.subs() === 'last') {
+            if (subId === null && liked) setSubs(liked, true);
+          } else if ((liked ? liked.id : null) !== subId) {
+            setSubs(liked, true);
+          }
         }
       }, function (err) { fail(err.message); });
     }

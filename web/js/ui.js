@@ -390,11 +390,11 @@ export function searchPick(options, current, attrs = {}) {
   let shown = [];
   const { onchange, ...rest } = attrs;
   const label = h('span', { class: 'grow' });
-  const button = h('button', { type: 'button', class: 'pick-now', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, label);
-  const search = h('input', { type: 'search', class: 'pick-search', placeholder: t('Search'), autocomplete: 'off', spellcheck: 'false', 'aria-label': t('Search') });
-  const list = h('div', { class: 'pick-list', role: 'listbox' });
-  const panel = h('div', { class: 'pick-panel', hidden: true }, search, list);
-  const root = h('div', { ...rest, class: `pick ${rest.class || ''}`.trim() }, button, panel);
+  const button = h('button', { type: 'button', class: 'spick-now', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, label);
+  const search = h('input', { type: 'search', class: 'spick-search', placeholder: t('Search'), autocomplete: 'off', spellcheck: 'false', 'aria-label': t('Search') });
+  const list = h('div', { class: 'spick-list', role: 'listbox' });
+  const panel = h('div', { class: 'spick-panel', hidden: true }, search, list);
+  const root = h('div', { ...rest, class: `spick ${rest.class || ''}`.trim() }, button, panel);
 
   const drawNow = () => {
     const o = options.find((x) => x.value === value);
@@ -411,7 +411,7 @@ export function searchPick(options, current, attrs = {}) {
       type: 'button', role: 'option', 'aria-selected': String(o.value === value), class: i === active ? 'active' : '',
       onclick: () => take(o),
     }, h('span', { class: 'grow' }, o.label), o.also && o.also !== o.label ? h('small', {}, o.also) : null))
-      : [h('p', { class: 'pick-none' }, t('Nothing matches'))]));
+      : [h('p', { class: 'spick-none' }, t('Nothing matches'))]));
     const on = list.children[active];
     if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
   };

@@ -361,6 +361,12 @@ def main():
         tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
         check("English sound for someone who reads Russian: subtitles", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: Russian",
               tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent"))
+        took = button("Sound") and (tv.press("Enter") or tv.wait(400) or True) and tv.js(
+            "(function () { var o = KT.find(document.querySelectorAll('.opt'), function (o) { return o.firstChild.textContent.indexOf('Russian') === 0; }); if (!o) return false; o._act(); return true; })()")
+        tv.wait(6000)
+        check("and they go when the sound is changed to Russian while watching", took and tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: off"
+              and "Russian" in tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent"), tv.js("KT.map(document.querySelectorAll('.pbtns .btn'), function (b) { return b.textContent; })"))
+        tv.js("KT.store.set('sound', null)")
         tv.press("Backspace"); tv.wait(700)
         choose("Sound", "Russian")
         tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)

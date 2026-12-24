@@ -5,7 +5,8 @@ import { api } from './api.js';
 import { h, icon, fmt, toast, sized } from './ui.js';
 import { openOverlay } from './overlay.js';
 import { refreshTelevisions, findTelevisions } from './castbar.js';
-import { t, tn, tServer } from './i18n.js';
+import { t, tn, tServer, language } from './i18n.js';
+import { startPrefs, wanted, startAudio, startSubtitle, startQuality, fitVersion, sameSubtitle, short } from './starts.js';
 import { picture, gone, whole, upTo, wait, distance, SLOW_MS } from './flow.js';
 import { openForPlay } from './pin.js';
 
@@ -65,7 +66,9 @@ export function autoVersion(files, c = capabilities()) {
     return opens || repackaged;
   };
   const fit = (files || []).filter(untouched).sort((a, b) => b.video.height - a.video.height);
-  return fit[0] || (files || [])[0];
+  // Where this device asks for a smaller picture (Settings → This device), the largest version no larger than that:
+  // a film kept in two sizes is not made smaller from the large one.
+  return fitVersion(fit, startPrefs.quality) || (files || [])[0];
 }
 
 // ── an app's own screen ──
@@ -96,25 +99,32 @@ function labels(detail, file, isExtra) {
  * (`portal`) is asked of the provider's door and kept track of by its own number, as in the page's player.
  */
 async function toCinema(detail, file, isExtra, start, caps, opts, portal = null) {
+  // What this device asks a film to start with (Settings → This device), as in the page's own player.
+  const mine = wanted(language());
+  const audio = startAudio(file.audio, mine.sound);
+  const quality = startQuality(file, startPrefs.quality);
   let info;
   try {
     info = portal
       ? await api.post('/portal/play', { id: detail.id, version: portal.version || null, caps, quality: 'auto', start })
-      : await api.post(`/files/${file.id}/playback`, { caps, quality: 'auto', start });
+      : await api.post(`/files/${file.id}/playback`, { caps, audio, quality, start });
   } catch {
     return false; // the page's own player asks again, and says what went wrong
   }
+  // The subtitles to begin with, by their id: an app that knows `text` shows them from the start.
+  const heard = (info.audio || []).find((a) => a.ord === info.audio_selected) || (info.audio || []).find((a) => a.default);
+  const text = portal ? null : startSubtitle(info.subtitles, mine.rule, mine.subtitles, short(heard && heard.language));
   const whole = (u) => (u ? new URL(u, location.href).href : u);
   const words = labels(detail, file, isExtra);
   // Where the app asks for a conversion when the headset fails at the film after all (an app that knows `again`).
   const again = portal
     ? { url: whole('/api/v1/portal/play'), body: { id: detail.id, version: info.version || portal.version || null, caps, quality: 'auto', force_transcode: true } }
-    : { url: whole(`/api/v1/files/${file.id}/playback`), body: { caps, quality: 'auto', force_transcode: true } };
+    : { url: whole(`/api/v1/files/${file.id}/playback`), body: { caps, audio, quality, force_transcode: true } };
   let handed = false;
   try {
     handed = window.KinotekaApp.cinema(JSON.stringify({
       origin: location.origin, item: detail.id, file: file.id, extra: isExtra, start, portal: !!portal, again,
-      title: words.title, subtitle: words.subtitle, userAgent: navigator.userAgent,
+      title: words.title, subtitle: words.subtitle, userAgent: navigator.userAgent, text: text ? text.id : null,
       info: { ...info, url: whole(info.url), subtitles: (info.subtitles || []).map((x) => ({ ...x, url: whole(x.url) })) },
     }));
   } catch { handed = false; }
@@ -150,7 +160,7 @@ window.KinotekaCinema = {
     const sessions = new Set([c && c.info.session, r.session].filter(Boolean));
     for (const id of sessions) api.del(`/hls/${id}`).catch(() => {});
     if (c && c.info.relay) api.del(`/portal/relay/${c.info.relay}`).catch(() => {});
-    const next = c && r.ended && !c.isExtra && c.detail && c.detail.next;
+    const next = c && r.ended && !c.isExtra && startPrefs.next && c.detail && c.detail.next;
     if (next) {
       const go = c.portal
         ? playItem({ id: next.id }, { portal: { ...c.portal, ...next, list: c.portal.list, version: c.portal.version }, start: 0, onClose: c.onClose })
@@ -213,7 +223,39 @@ export async function playItem(item, opts = {}) {
     // away the server is, and whether to show any of it in the corner.
     tvQuality: 'auto', flow: null, away: distance(), stats: statsWanted(), statsTimer: 0,
     // Which of the versions the provider gives a film in ("HD", "1080p"…), once one is chosen.
-    version: portal ? portal.version || null : null };
+    version: portal ? portal.version || null : null,
+    // What was chosen by hand while this player is open: `sound` (a language), `sub` (a track, or null for off) and
+    // `quality`. It goes on into the next episode; `moved` says a new file has begun since.
+    chose: {}, moved: false };
+  // What this device asks a film to start with (Settings → This device): the sound and the picture, and then the
+  // subtitles. A film of the provider's library is left as the provider gives it.
+  const mine = wanted(language());
+  const startOf = (f) => {
+    if (portal) return;
+    st.audio = startAudio(f.audio, st.chose.sound !== undefined ? st.chose.sound : mine.sound);
+    if (st.chose.quality === undefined) st.quality = startQuality(f, startPrefs.quality);
+  };
+  /** The subtitles to show: those chosen by hand (in another file, those like them), else what Settings ask for. */
+  const chooseSubtitle = (texts, tracks, selected) => {
+    if (portal) return;
+    const moved = st.moved;
+    st.moved = false;
+    if (st.chose.sub !== undefined) {
+      if (moved) {
+        const like = sameSubtitle(texts, st.chose.sub);
+        st.sub = like ? like.id : null;
+      }
+      return;
+    }
+    const list = tracks || [];
+    const heard = list.find((a) => a.ord === selected) || list.find((a) => a.default) || list[0];
+    const pick = startSubtitle(texts, mine.rule, mine.subtitles, short(heard && heard.language));
+    st.sub = pick ? pick.id : null;
+  };
+  startOf(file);
+  // Before the server has answered, from what the title's page knows of the file: a television is handed the film
+  // with these.
+  chooseSubtitle(file.subtitles, file.audio, st.audio);
   // A television. The server plays on a Chromecast, or a television with Google Cast, by itself, and this
   // page is then only its remote: any browser will do, and the film plays on when this device sleeps.
   // Safari, and every browser on an iPhone or iPad, can also hand what plays here to an AirPlay device,
@@ -444,7 +486,7 @@ export async function playItem(item, opts = {}) {
   }
   function tvEnded() {
     const tv = { id: st.tv.id, name: st.tv.name };
-    if (detail.next && !isExtra) { playNext(tv); return; }
+    if (detail.next && !isExtra && startPrefs.next) { playNext(tv); return; }
     clearTimeout(st.tvTimer);
     clearInterval(st.tvTick);
     st.tv = null;
@@ -504,6 +546,7 @@ export async function playItem(item, opts = {}) {
     if (portal) st.version = info.version || null;
     st.duration = info.duration || 0;
     st.audio = info.audio_selected;
+    chooseSubtitle(info.subtitles, info.audio, info.audio_selected);
     seek.setAttribute('aria-valuemax', String(Math.round(st.duration)));
     const startAt = () => { if (at > 0) video.currentTime = at; };
 
@@ -547,6 +590,7 @@ export async function playItem(item, opts = {}) {
       track.dataset.id = s.id;
       video.append(track);
     }
+    subGuard = performance.now() + 4000;
     applySubtitle();
     pollStats();
     if (paused) showBigPlay();
@@ -605,6 +649,18 @@ export async function playItem(item, opts = {}) {
     for (const el of video.querySelectorAll('track')) el.track.mode = el.dataset.id === st.sub ? 'showing' : 'disabled';
     watchSubtitle();
   }
+  // A browser may switch a track on by itself as a film's tracks arrive: Chrome shows the first of them as well
+  // once any is showing, which subtitles that are on from the start are. For a moment after a film is loaded only
+  // the track chosen here stays on. After that the tracks are left alone, so that a browser's own controls (the
+  // player an iPhone puts over the page) can still change them.
+  let subGuard = 0;
+  video.textTracks.addEventListener('change', () => {
+    if (performance.now() > subGuard) return;
+    for (const el of video.querySelectorAll('track')) {
+      const mode = el.dataset.id === st.sub ? 'showing' : 'disabled';
+      if (el.track.mode !== mode) el.track.mode = mode;
+    }
+  });
 
   // Subtitles inside a film are read out of the whole file the first time they are asked for: for a large film on a
   // network drive that takes minutes, and a player that shows nothing meanwhile looks broken. So the picture says
@@ -729,10 +785,15 @@ export async function playItem(item, opts = {}) {
     }
     if (info.audio.length > 1) {
       columns.push(column('audio', 'sound', t('Audio'), null,
-        info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
+        info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; st.chose.sound = short(a.language); if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
     }
     // A television takes subtitles with the film: changing them hands it over again, from where it is.
-    const subtitle = (id) => { st.sub = id; if (st.tv) castTo(st.tv, tvPosition()); else applySubtitle(); };
+    const subtitle = (id) => {
+      st.sub = id;
+      st.chose.sub = id === null ? null : info.subtitles.find((s) => s.id === id) || null;
+      if (st.tv) castTo(st.tv, tvPosition());
+      else applySubtitle();
+    };
     columns.push(column('subtitles', 'subtitles', t('Subtitles'), null, [item(t('Off'), st.sub === null, () => subtitle(null)),
       ...info.subtitles.map((s) => item(s.label, s.id === st.sub, () => subtitle(s.id), !s.supported))]));
     // Each quality with what it sends in a second; and, on pointing at it, the most the whole film comes to in it:
@@ -750,8 +811,9 @@ export async function playItem(item, opts = {}) {
       }
     } else if (info.qualities.length) {
       const now = info.method !== 'hls' ? t('original file') : info.transcode.copy ? t('original picture, repackaged') : t`converting to ${info.transcode.height}p`;
-      columns.push(column('quality', 'quality', t('Quality'), now, [item(t('Automatic'), st.quality === 'auto', () => { st.quality = 'auto'; load(video.currentTime); }),
-        ...info.qualities.map((q, i) => item(`${q}p`, st.quality === String(q), () => { st.quality = String(q); load(video.currentTime); }, false,
+      const quality = (q) => { st.quality = q; st.chose.quality = q; load(video.currentTime); };
+      columns.push(column('quality', 'quality', t('Quality'), now, [item(t('Automatic'), st.quality === 'auto', () => quality('auto')),
+        ...info.qualities.map((q, i) => item(`${q}p`, st.quality === String(q), () => quality(String(q)), false,
           rate(info.quality_kbps, i), `${q}p: ${about(info.quality_kbps, i)}`))]));
     }
     // How the film travels, in numbers in the corner of the picture: one icon switches them on and off.
@@ -880,7 +942,8 @@ export async function playItem(item, opts = {}) {
   });
   video.addEventListener('ended', () => {
     report('ended');
-    if (detail.next && !isExtra) playNext();
+    // The next episode by itself, unless this device asks not to (Settings → This device).
+    if (detail.next && !isExtra && startPrefs.next) playNext();
     else close();
   });
   video.addEventListener('error', () => {
@@ -912,6 +975,13 @@ export async function playItem(item, opts = {}) {
     detail = await api.get(`/items/${next.id}`);
     file = tv ? detail.files[0] : autoVersion(detail.files);
     st.audio = null;
+    if (file) {
+      // The next episode starts as this device asks, or as was chosen by hand in the last one.
+      startOf(file);
+      st.sub = null;
+      st.moved = true;
+      if (tv) chooseSubtitle(file.subtitles, file.audio, st.audio);
+    }
     describe();
     if (file && tv) castTo(tv, 0);
     else if (file) load(0);

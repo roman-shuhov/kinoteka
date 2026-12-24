@@ -20,6 +20,8 @@ jobs:
         run: |
           shellcheck scripts/install.sh scripts/release-install.sh scripts/demo.sh
           python3 -m py_compile scripts/smoke-test.py scripts/test-image.py
+      # The web client's rules that need no page: what a film starts with on a device.
+      - run: node scripts/web-checks.mjs
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

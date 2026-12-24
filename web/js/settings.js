@@ -8,7 +8,8 @@ import { themePref } from './music.js';
 import { fetchDetails, mediaCost } from './editor.js';
 import { LIVE } from './castbar.js';
 import { pinInput } from './pin.js';
-import { t, tn, tServer, followSetting, language, LANGUAGES } from './i18n.js';
+import { t, tn, tServer, followSetting, language, LANGUAGES, deviceLanguage, setDeviceLanguage } from './i18n.js';
+import { startPrefs, SAME, RULES, QUALITIES, OFFERED } from './starts.js';
 import { onlineSection } from './portal.js';
 
 const KINDS = { movies: t('Movies'), shows: t('TV shows'), photos: t('Photos'), homevideos: t('Home videos') };
@@ -532,8 +533,35 @@ function deviceSection() {
   // Shown inside one of Kinoteka's own apps (the Meta Quest app shows this web client): the app keeps the server's
   // address and opens it by itself, so it is the app that can go back to choosing one.
   const app = window.KinotekaApp && typeof window.KinotekaApp.chooseServer === 'function' ? window.KinotekaApp : null;
+  // The menus here, apart from the server's setting for everyone: "as the server says" until chosen.
+  const menus = searchPick([{ value: '', label: t('As the server says') },
+    ...LANGUAGES.map(([code, own]) => (own
+      ? { value: code, label: own, also: code === language() ? '' : nameIn(language(), code) || '', keys: nameIn('en', code) || '' }
+      : { value: code, label: t('Automatic: this browser’s language') }))],
+  deviceLanguage() || '', { onchange: (e) => { if (!setDeviceLanguage(e.target.value || null)) toast(t('Saved changes')); } });
+  // What a film starts with: a language by its name in the menus' language, its own name beside it.
+  const tongues = OFFERED.map((code) => ({ value: code, label: nameIn(language(), code) || code.toUpperCase(), also: nameIn(code, code) || '', keys: `${nameIn('en', code) || ''} ${code}` }))
+    .sort((a, b) => a.label.localeCompare(b.label, language()));
+  const sound = searchPick([{ value: '', label: t('The film’s own') }, { value: SAME, label: t('Same as the menus') }, ...tongues], startPrefs.sound,
+    { onchange: (e) => { startPrefs.sound = e.target.value; } });
+  const RULE_NAMES = { off: t('Off'), forced: t('Only forced ones'), foreign: t('When the sound is in another language'), always: t('Always') };
+  const theirs = searchPick([{ value: SAME, label: t('Same as the menus') }, ...tongues], startPrefs.subtitleLanguage,
+    { onchange: (e) => { startPrefs.subtitleLanguage = e.target.value; } });
+  const theirField = field(t('Subtitle language'), theirs);
+  theirField.hidden = startPrefs.subtitles === 'off';
+  const rule = h('select', { 'aria-label': t('Subtitles'), onchange: (e) => { startPrefs.subtitles = e.target.value; theirField.hidden = e.target.value === 'off'; } },
+    RULES.map((r) => h('option', { value: r, selected: r === startPrefs.subtitles }, RULE_NAMES[r])));
+  const quality = h('select', { 'aria-label': t('Quality'), onchange: (e) => { startPrefs.quality = e.target.value; } },
+    QUALITIES.map((q) => h('option', { value: q, selected: q === startPrefs.quality }, q === 'auto' ? t('Automatic') : `${q}p`)));
   return h('section', {}, h('h2', {}, t('This device')),
+    h('p', { class: 'lede' }, t('Kept in this browser, for this device alone. What a film starts with here; the player still lets you choose while it plays.')),
+    h('div', { class: 'cols' }, field(t('Menus on this device'), menus), field(t('Audio'), sound),
+      field(t('Quality'), quality, t('A larger film is made smaller, where the server converts.'))),
+    h('div', { class: 'cols' }, field(t('Subtitles'), rule, t('Forced subtitles show a film’s signs and what is said in another language.')), theirField, h('span', {})),
     h('ul', { class: 'list' },
+      h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Next episode by itself')), h('span', {}, t('When an episode ends, the next one starts.'))),
+        h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: startPrefs.next, 'aria-label': t('Next episode by itself'),
+          onchange: (e) => { startPrefs.next = e.target.checked; } }))),
       h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Theme music')), h('span', {}, t('Play a title’s theme quietly when its page opens.'))),
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: themePref.on, 'aria-label': t('Play theme music on title pages'),
           onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? t('Theme music on') : t('Theme music off')); } }))),

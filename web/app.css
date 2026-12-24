@@ -132,24 +132,25 @@ textarea { min-height: 7rem; resize: vertical; line-height: 1.45; }
 select { appearance: none; padding-right: 2.2rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
   background-position: calc(100% - 1.05rem) 55%, calc(100% - .75rem) 55%; background-size: .3rem .3rem; background-repeat: no-repeat; }
 /* A choice among many, with a search (ui.js searchPick): looks like a select, opens a list under it. */
-.pick { position: relative; min-width: 0; }
-.pick-now { display: flex; align-items: center; width: 100%; min-height: 2.6rem; text-align: left; background: var(--raise); border: 1px solid var(--line);
+/* Its names are its own (spick): .pick and .pick-list are the editor's list of matches, further down. */
+.spick { position: relative; min-width: 0; }
+.spick-now { display: flex; align-items: center; width: 100%; min-height: 2.6rem; text-align: left; background: var(--raise); border: 1px solid var(--line);
   border-radius: 10px; padding: .5rem 2.2rem .5rem .75rem; color: var(--ink);
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
   background-position: calc(100% - 1.05rem) 55%, calc(100% - .75rem) 55%; background-size: .3rem .3rem; background-repeat: no-repeat; }
-.pick-now .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick-panel { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + .3rem); min-width: 15rem; background: var(--bg); border: 1px solid var(--line);
+.spick-now .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spick-panel { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + .3rem); min-width: 15rem; background: var(--bg); border: 1px solid var(--line);
   border-radius: 12px; padding: .45rem; box-shadow: 0 12px 32px rgb(0 0 0 / .45); }
-.pick-panel[hidden] { display: none; }
-.pick-search { margin-bottom: .35rem; }
-.pick-list { max-height: min(18rem, 50vh); overflow-y: auto; overscroll-behavior: contain; }
-.pick-list button { display: flex; width: 100%; gap: .6rem; align-items: baseline; text-align: left; background: none; border: 0; padding: .45rem .6rem;
+.spick-panel[hidden] { display: none; }
+.spick-search { margin-bottom: .35rem; }
+.spick-list { max-height: min(18rem, 50vh); overflow-y: auto; overscroll-behavior: contain; }
+.spick-list button { display: flex; width: 100%; gap: .6rem; align-items: baseline; text-align: left; background: none; border: 0; padding: .45rem .6rem;
   border-radius: 8px; color: var(--ink); }
-.pick-list button .grow { flex: 1; min-width: 0; }
-.pick-list button small { color: var(--ink-3); font-size: .8rem; white-space: nowrap; }
-.pick-list button:hover, .pick-list button.active { background: var(--raise); }
-.pick-list button[aria-selected="true"] { color: var(--brass); }
-.pick-none { color: var(--ink-3); padding: .45rem .6rem; font-size: .875rem; }
+.spick-list button .grow { flex: 1; min-width: 0; }
+.spick-list button small { color: var(--ink-3); font-size: .8rem; white-space: nowrap; }
+.spick-list button:hover, .spick-list button.active { background: var(--raise); }
+.spick-list button[aria-selected="true"] { color: var(--brass); }
+.spick-none { color: var(--ink-3); padding: .45rem .6rem; font-size: .875rem; }
 .toolbar { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
 .toolbar select { width: auto; min-height: 2.3rem; padding-top: .3rem; padding-bottom: .3rem; }
 .switch { display: inline-flex; align-items: center; gap: .55rem; cursor: pointer; color: var(--ink-2); }

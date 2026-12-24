@@ -22,6 +22,8 @@ const NAMES = [
 ];
 const CODES = NAMES.map(([code]) => code);
 const STORE = 'ui.language';
+// The language chosen for the menus on this device alone (Settings → This device): it goes before the server's.
+const OWN = 'ui.language.device';
 let lang = 'en';
 let dict = null;
 let rules = new Intl.PluralRules('en');
@@ -67,9 +69,19 @@ async function use(code) {
   document.documentElement.lang = code;
 }
 
+/** This device's own choice for the menus: "auto" (this browser's language) or a language; null where it follows the server. */
+export function deviceLanguage() {
+  try {
+    const own = localStorage.getItem(OWN);
+    return own === 'auto' || CODES.includes(own) ? own : null;
+  } catch {
+    return null;
+  }
+}
+
 let stored = null;
 try { stored = localStorage.getItem(STORE); } catch { /* storage unavailable */ }
-await use(resolve(stored));
+await use(resolve(deviceLanguage() || stored));
 
 export const language = () => lang;
 /** Languages the menus can be shown in, each by its own name; "auto" first, named by the page. */
@@ -85,10 +97,29 @@ export function followSetting(setting) {
     localStorage.setItem(STORE, setting || 'auto');
     same = localStorage.getItem(STORE) === (setting || 'auto');
   } catch { /* storage unavailable */ }
-  const code = resolve(setting);
+  // This device's own choice goes before the server's, which is still kept for when the device follows it again.
+  const code = resolve(deviceLanguage() || setting);
   if (code === lang) return false;
   // Without storage the next load would not know the language either: the menus stay as they are.
   if (!same) return false;
+  location.reload();
+  return true;
+}
+
+/**
+ * Sets the menus' language for this device alone: "auto", a language, or null to follow the server's setting again.
+ * As with the server's, the page is loaded again when the language changes: true when that is about to happen.
+ */
+export function setDeviceLanguage(value) {
+  let kept = false;
+  let servers = null;
+  try {
+    if (value) localStorage.setItem(OWN, value);
+    else localStorage.removeItem(OWN);
+    kept = (localStorage.getItem(OWN) || null) === (value || null);
+    servers = localStorage.getItem(STORE);
+  } catch { /* storage unavailable */ }
+  if (!kept || resolve(value || servers) === lang) return false;
   location.reload();
   return true;
 }

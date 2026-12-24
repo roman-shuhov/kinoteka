@@ -1039,6 +1039,18 @@ export default {
   'It is saved as it is, nothing converted; its details, trailer and extras follow.': 'Сохраняется как есть, без перекодирования; сведения, трейлер и дополнительные материалы подтянутся следом.',
   'Saved to your films': 'Сохранено в ваши фильмы',
   'Nothing matches': 'Ничего не подходит',
+  "As the server says": "Как на сервере",
+  "Menus on this device": "Меню на этом устройстве",
+  "The film’s own": "Как в фильме",
+  "Same as the menus": "Как язык меню",
+  "Only forced ones": "Только форсированные",
+  "When the sound is in another language": "Когда звук на другом языке",
+  "Subtitle language": "Язык субтитров",
+  "Next episode by itself": "Следующая серия сама",
+  "When an episode ends, the next one starts.": "Когда серия заканчивается, начинается следующая.",
+  "Kept in this browser, for this device alone. What a film starts with here; the player still lets you choose while it plays.": "Хранится в этом браузере, только для этого устройства. С чего здесь начинается фильм; при просмотре по-прежнему можно выбрать другое.",
+  "Forced subtitles show a film’s signs and what is said in another language.": "Форсированные субтитры показывают надписи и реплики на другом языке.",
+  "A larger film is made smaller, where the server converts.": "Фильм большего размера уменьшается, если сервер перекодирует видео.",
   $server: {
     // what the check of the provider's library found
     'No provider\'s library is set up.': 'Онлайн-кинотеатр не подключён.',

@@ -351,9 +351,11 @@ An app may also play the films itself, on a screen of its own (the immersive Kin
 ```json
 {"origin": "http://192.168.1.20:8321", "item": 42, "file": 12, "extra": false, "start": 754.7, "portal": false,
  "again": {"url": "http://192.168.1.20:8321/api/v1/files/12/playback", "body": {"caps": {…}, "quality": "auto", "force_transcode": true}},
- "title": "Sintel", "subtitle": "2010", "userAgent": "…",
+ "title": "Sintel", "subtitle": "2010", "userAgent": "…", "text": "s0",
  "info": {"method": "direct", "url": "http://192.168.1.20:8321/api/v1/files/12/stream?play=9c41…", "subtitles": [{"id": "s0", "url": "http://…"}], …}}
 ```
+
+The page has asked the server as the device's own settings say (*Settings → This device*): the sound to start with is `info.audio_selected`, the picture what `quality` asked for, and `text` is the `id` of the subtitles to show from the start (`null` for none). An app that does not know `text` starts without subtitles, as before.
 
 `info` is the server's answer with its addresses made whole. `cinema` answers `true` when the app takes the film; otherwise the page plays it, and lets the conversion go if there was one. The app fetches the film and the subtitles with the page's own cookies and user agent, and tells the page how far it got through `window.KinotekaCinema.report(json)`, `{"item", "file", "position", "duration", "event"}` with the page player's events (`start`, `pause`, `resume`, `progress` every ten seconds, `ended`, `stop`); the page passes each on as `POST /items/{id}/progress`, nothing for an extra. When the film closes the app calls `window.KinotekaCinema.closed(json)`, `{"item", "file", "position", "ended", "session"}`: the page lets the conversion go (`DELETE /hls/{session}`), with any the app asked for itself, `session` (the app asks for one with `"force_transcode": true` when the headset fails at a file after all), and brings its pages up to date. A provider's film (`portal`: `item` is its number in the provider's library, `file` 0) is told to `POST /portal/progress` and its relay let go. `again` is where the app asks for the film converted when the headset fails at it after all, the body with `start` added. An episode that `closed` says `ended` is followed by the next one, handed to the app the same way.
 
