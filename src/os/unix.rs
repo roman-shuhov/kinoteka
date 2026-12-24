@@ -76,7 +76,7 @@ pub fn cpu_seconds(pid: u32) -> Option<f64> {
     let ticks = fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?;
     // SAFETY: no arguments, no failure mode beyond -1, which is caught below.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    (per_second > 0.0).then(|| ticks / per_second)
+    (per_second > 0.0).then_some(ticks / per_second)
 }
 
 /// Waits for a program to end and tells the seconds of CPU it used in all, if it ended well.
