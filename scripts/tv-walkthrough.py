@@ -287,7 +287,7 @@ def main():
         check("Settings open on what the television is set to, each as it was before there were settings",
               tv.top("h1") == "Settings" and tv.js(rows) == ["Language: The television’s", "Sound: As last chosen while watching",
                                                             "Subtitles: As last chosen while watching", "Quality: Automatic", "Theme music: Off",
-                                                            "Next episode by itself: Off"], tv.js(rows))
+                                                            "Next episode by itself: Off", "Tabs: All"], tv.js(rows))
         check("the remote starts on the first of them", (tv.on() or "").startswith("Language"), tv.on())
 
         def go(row):
@@ -373,7 +373,8 @@ def main():
         check("Russian sound: none", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: off", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent"))
         tv.press("Backspace"); tv.wait(700)
         choose("Subtitles", "Off")
-        check("with subtitles off their language is not asked for", len(tv.js(rows)) == 6 and tv.js("KT.prefs.subs()") == "off", tv.js(rows))
+        check("with subtitles off their language is not asked for",
+              not any(r.startswith("Subtitle language") for r in tv.js(rows)) and tv.js("KT.prefs.subs()") == "off", tv.js(rows))
         choose("Subtitles", "As last chosen while watching"); choose("Sound", "As last chosen while watching")
         check("and both can go back to what was last chosen while watching", tv.js("[KT.store.get('sound.pref', null), KT.store.get('subs.pref', null)]") == [None, None])
 
@@ -478,6 +479,86 @@ def main():
         for e in (one, two):
             api("DELETE", f"/items/{e['id']}/played")
 
+        print("The tabs")
+        bar = "KT.map(KT.filter(document.querySelectorAll('.browse .tab'), function (x) { return !x.classList.contains('off'); }), function (x) { return x.textContent; })"
+        lit = "(function () { var x = document.querySelector('.browse .tab.now'); return x ? x.textContent : null; })()"
+        tabrows = "KT.map(document.querySelectorAll('.tabset .set'), function (s) { return s.firstChild.textContent + ': ' + s.lastChild.textContent; })"
+        tv.js("(KT.store.set('mode', 'movies'), 1)")
+        tv.reload()
+        before = tv.js(bar)
+        check("the bar has the tabs the server has", before[:1] == ["Movies"] and "Collections" in before and "Calendar" in before, before)
+
+        def tabs_page():
+            """Opens Settings over the first page, and the tabs' page from its line."""
+            tv.js("(KT.nav.open(KT.settingsPage()), 1)"); tv.wait(400)
+            found = go("Tabs")
+            tv.press("Enter"); tv.wait(400)
+            return found and tv.top("h1") == "Tabs"
+
+        tv.js("(KT.nav.open(KT.settingsPage()), 1)"); tv.wait(400)
+        check("Settings have a line for them", go("Tabs") and tv.on() == "TabsAll", tv.on())
+        tv.press("Enter"); tv.wait(400)
+        check("it opens each on a line of its own, all on, and where the first page opens",
+              tv.top("h1") == "Tabs" and tv.js(tabrows) == [name + ": On" for name in before] + ["Opens on: Where it was left"], tv.js(tabrows))
+        check("the remote starts on the first", tv.on() == "MoviesOn", tv.on())
+        go("Calendar"); tv.press("Enter"); tv.wait(200)
+        check("OK switches a tab off", tv.on() == "CalendarOff" and tv.js("KT.prefs.hiddenTabs()") == ["calendar"], [tv.on(), tv.js("KT.prefs.hiddenTabs()")])
+        tv.shot("09-tabs")
+        tv.press("Backspace"); tv.wait(400)
+        check("Settings say how many are left", tv.top("h1") == "Settings" and tv.on() == f"Tabs{len(before) - 1} of {len(before)}", tv.on())
+        tv.press("Backspace"); tv.wait(700)
+        check("and the bar no longer has it", tv.js(bar) == [n for n in before if n != "Calendar"], tv.js(bar))
+        tv.press("ArrowUp", 3); tv.press("ArrowLeft", 12)
+        walked = []
+        for _ in range(len(before) + 1):
+            walked.append(tv.on())
+            tv.press("ArrowRight")
+        check("the remote passes over where it was", walked[0] == "Movies" and "Calendar" not in walked and "Collections" in walked, walked)
+
+        check("the tabs' page opens again", tabs_page())
+        for name in before:
+            if name not in ("Movies", "Calendar"):
+                go(name); tv.press("Enter"); tv.wait(150)
+        shown = "KT.tabs.shown(KT.tabs.there(), KT.prefs.hiddenTabs())"
+        check("all but one can be switched off", tv.js(shown) == ["movies"], tv.js(shown))
+        go("Movies"); tv.press("Enter"); tv.wait(200)
+        check("the last one in sight stays on", tv.on() == "MoviesOn" and tv.js(shown) == ["movies"], [tv.on(), tv.js(shown)])
+        for name in before:
+            if name != "Movies":
+                go(name); tv.press("Enter"); tv.wait(150)
+        check("and they come back one by one", tv.js(tabrows)[:len(before)] == [name + ": On" for name in before] and tv.js("KT.store.get('tabs.hidden', null)") is None, tv.js(tabrows))
+
+        go("Opens on"); tv.press("Enter"); tv.wait(400)
+        opts = tv.js("KT.map(document.querySelectorAll('.opt'), function (o) { return o.textContent; })")
+        check("the first page opens where it was left, on the first tab, or on a tab by name", opts == ["Where it was left", "The first tab"] + before, opts)
+        check("a tab by name is kept and shown", take("Collections") and tv.js("KT.prefs.opens()") == "collections" and tv.on() == "Opens onCollections", tv.on())
+        tv.reload()
+        check("the pages then open on it, though they were left on the films", tv.js(lit) == "Collections" and tv.on() == "Collections", [tv.js(lit), tv.on()])
+        tv.js("(KT.store.set('tabs.first', 'first'), 1)")
+        tv.reload()
+        check("or on the first tab, wherever they were left", tv.js(lit) == "Movies" and tv.js("KT.store.get('mode', null)") == "movies", tv.js(lit))
+        tv.js("(KT.store.set('tabs.first', null), KT.store.set('mode', 'calendar'), 1)")
+        tv.reload()
+        check("untouched, they open where they were left", tv.js(lit) == "Calendar", tv.js(lit))
+
+        check("with the calendar open, the tabs' page", tabs_page())
+        go("Calendar"); tv.press("Enter"); tv.wait(200)
+        tv.press("Backspace"); tv.wait(400); tv.press("Backspace"); tv.wait(1500)
+        check("a tab switched off while it is open gives way to the first", tv.js(lit) == "Movies" and "Calendar" not in tv.js(bar)
+              and tv.js("document.querySelectorAll('.browse .tile').length") >= 14, [tv.js(lit), tv.js(bar)])
+        tv.reload()
+        check("and the pages do not open on a hidden tab", tv.js(lit) == "Movies", tv.js(lit))
+        check("a tab the server lacks now stays hidden for when it is back, and the last one shown stays",
+              tv.js("KT.tabs.hiding('shows', true, ['movies', 'shows', 'collections'], ['live'])") == ["live", "shows"]
+              and tv.js("KT.tabs.hiding('movies', true, ['movies', 'shows'], ['shows'])") == ["shows"]
+              and tv.js("KT.tabs.hiding('shows', false, ['movies', 'shows'], ['shows', 'live'])") == ["live"]
+              and tv.js("KT.tabs.shown(['movies', 'shows'], ['movies', 'shows'])") == ["movies", "shows"]
+              and tv.js("KT.tabs.opening(['shows', 'collections'], 'last', 'live')") == "shows"
+              and tv.js("KT.tabs.opening(['shows', 'collections'], 'collections', 'shows')") == "collections")
+        tv.js("(KT.store.set('tabs.hidden', null), KT.store.set('tabs.first', null), KT.store.set('mode', 'movies'), 1)")
+        tv.reload()
+        check("all of it undone, the bar is as it was", tv.js(bar) == before and tv.js(lit) == "Movies", tv.js(bar))
+
         print("The pages' language")
         tv.js("(KT.nav.reset(KT.settingsPage()), 1)"); tv.wait(400)
         check("the language is chosen on the television too", choose("Language", "Русский"))
@@ -486,6 +567,7 @@ def main():
         tv.js("(KT.nav.open(KT.settingsPage()), 1)"); tv.wait(400)
         check("Settings say so in that language", tv.on() == "ЯзыкРусский" and tv.js(rows)[1] == "Звук: Как выбрано при последнем просмотре", [tv.on(), tv.js(rows)])
         check("a switch that is off says so as of one thing, not of many", "Музыкальная тема: Выкл." in tv.js(rows) and "Следующая серия сама: Выкл." in tv.js(rows), tv.js(rows))
+        check("and the tabs have their line", "Вкладки: Все" in tv.js(rows), tv.js(rows))
         check("and offer the way back", choose("Язык", "Как на телевизоре"))
         tv.settle()
         check("to the television's own", tv.on() == "Movies" and tv.js("KT.store.get('lang', null)") is None, tv.on())

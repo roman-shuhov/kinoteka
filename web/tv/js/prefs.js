@@ -77,7 +77,59 @@
     /** Whether a title's page plays its theme quietly as it opens. */
     theme: function () { return KT.store.get('theme', false) === true; },
     /** Whether the next episode starts by itself when one ends. */
-    next: function () { return KT.store.get('next', false) === true; }
+    next: function () { return KT.store.get('next', false) === true; },
+    /** The tabs hidden on this television, by their names: none at first. */
+    hiddenTabs: function () {
+      var kept = KT.store.get('tabs.hidden', null);
+      return kept && kept.length ? kept.slice() : [];
+    },
+    /** What the first page opens on: 'last' (the tab it was left on, as before there were settings), 'first', or a
+     *  tab's name. */
+    opens: function () { return String(KT.store.get('tabs.first', 'last')); }
+  };
+
+  /** The tabs of the first page: which this television shows, and which one it opens on. Settings is a button of the
+   *  bar, not a tab, so it is always there. */
+  KT.tabs = {
+    all: ['movies', 'shows', 'collections', 'calendar', 'live', 'online'],
+    names: { movies: 'Movies', shows: 'Shows', collections: 'Collections', calendar: 'Calendar', live: 'Live TV', online: 'Online' },
+    /** Those the server has, as far as these pages know by now: shows once the library has one, live television
+     *  and the provider's films where the server has them. */
+    there: function () {
+      var has = { shows: KT.store.get('shows', false), live: KT.store.get('live', false), online: KT.store.get('online', false) };
+      var out = [], i;
+      for (i = 0; i < KT.tabs.all.length; i++) {
+        if (!has.hasOwnProperty(KT.tabs.all[i]) || has[KT.tabs.all[i]]) out.push(KT.tabs.all[i]);
+      }
+      return out;
+    },
+    /** Those shown, of the ones the server has: all but the hidden ones. Hiding them all hides none. */
+    shown: function (there, hidden) {
+      var out = [], i;
+      for (i = 0; i < there.length; i++) if (hidden.indexOf(there[i]) < 0) out.push(there[i]);
+      return out.length ? out : there.slice();
+    },
+    /** What is kept as hidden once a tab is switched off (`hide`) or on again: the last one in sight stays. Names of
+     *  tabs the server does not have now are kept as they are: it may have them again. */
+    hiding: function (tab, hide, there, kept) {
+      var shown = KT.tabs.shown(there, kept), out = [], i;
+      for (i = 0; i < kept.length; i++) if (there.indexOf(kept[i]) < 0 && out.indexOf(kept[i]) < 0) out.push(kept[i]);
+      for (i = 0; i < there.length; i++) if (shown.indexOf(there[i]) < 0) out.push(there[i]);
+      var at = out.indexOf(tab);
+      if (!hide) {
+        if (at >= 0) out.splice(at, 1);
+      } else if (at < 0 && (shown.length > 1 || shown[0] !== tab)) {
+        out.push(tab);
+      }
+      return out;
+    },
+    /** The tab the first page opens on, of those shown: the one it was left on where that is asked for and there,
+     *  the one chosen where it is there, and otherwise the first. */
+    opening: function (shown, first, last) {
+      if (first === 'last' && shown.indexOf(last) >= 0) return last;
+      if (shown.indexOf(first) >= 0) return first;
+      return shown[0] || 'movies';
+    }
   };
 
   function wanted(kept) {

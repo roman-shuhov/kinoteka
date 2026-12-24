@@ -20,7 +20,10 @@
     // Everything under the bar is one place to the remote: coming down from the bar lands where it was left,
     // or on its first tile, not on whichever tile happens to hang under the tab.
     p.inner.classList.add('fg');
-    var mode = KT.store.get('mode', 'movies');
+    // The tabs in sight: those the server has, less the ones hidden on this television (Settings, Tabs).
+    function inSight() { return KT.tabs.shown(KT.tabs.there(), KT.prefs.hiddenTabs()); }
+    // The page opens on the tab it was left on, unless Settings say the first one or name another.
+    var mode = KT.tabs.opening(inSight(), KT.prefs.opens(), KT.store.get('mode', 'movies'));
     var sorts = KT.store.get('sorts', {});
     var folded = KT.store.get('folded', {});
     var generation = 0;
@@ -64,10 +67,13 @@
     var liveGroup = KT.store.get('liveGroup', null), liveGroups = [];
 
     function paintBar() {
-      for (var id in tabs) if (tabs.hasOwnProperty(id)) KT.toggle(tabs[id], 'now', id === mode);
-      KT.toggle(tabs.shows, 'off', !anyShows);
-      KT.toggle(tabs.live, 'off', !anyLive);
-      KT.toggle(tabs.online, 'off', !anyOnline);
+      var sight = inSight();
+      for (var id in tabs) {
+        if (tabs.hasOwnProperty(id)) {
+          KT.toggle(tabs[id], 'now', id === mode);
+          KT.toggle(tabs[id], 'off', sight.indexOf(id) < 0);
+        }
+      }
       var titles = mode === 'movies' || mode === 'shows';
       KT.toggle(sortBtn, 'off', !titles);
       KT.toggle(lucky, 'off', !titles);
@@ -314,12 +320,12 @@
         anyLive = (live.channels || 0) > 0 && live.watchable !== false;
         liveGroups = KT.filter(live.groups || [], function (g) { return g.count > 0; });
         KT.store.set('live', anyLive);
-        if (!anyLive && mode === 'live') show('movies'); else paintBar();
+        if (!anyLive && mode === 'live') show(inSight()[0]); else paintBar();
       }, function () { /* no television here */ });
       KT.api('GET', 'portal').then(function (portal) {
         anyOnline = !!portal.set && portal.watchable !== false;
         KT.store.set('online', anyOnline);
-        if (!anyOnline && mode === 'online') show('movies'); else paintBar();
+        if (!anyOnline && mode === 'online') show(inSight()[0]); else paintBar();
       }, function () { /* no provider's library here */ });
     }
 
@@ -358,7 +364,7 @@
         anyShows = any;
         KT.store.set('shows', any);
         // The tab that was open is gone with the last show: the films take its place.
-        if (!any && mode === 'shows') show('movies'); else paintBar();
+        if (!any && mode === 'shows') show(inSight()[0]); else paintBar();
       }, function () { /* the tiles say what is wrong */ });
     }
 
@@ -408,6 +414,8 @@
         setTimeout(fitBar, 1500);
       },
       again: function () {
+        // Settings may have hidden the tab that was open: the first one in sight takes its place.
+        if (inSight().indexOf(mode) < 0) show(inSight()[0], true); else paintBar();
         loadResume();
         lookForShows();
         lookForMore();

@@ -47,6 +47,56 @@
   };
 
   // ── Settings ────────────────────────────────────────────────────────────
+  /** Which of the first page's tabs this television shows, and which one it opens on. */
+  KT.tabsPage = function () {
+    var p = KT.page('settings tabset');
+    var sets = h('div', { 'class': 'sets fg' });
+    function cap(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+    function row(label, value, act) {
+      var shown = h('b', {}, value());
+      var el = h('div', { 'class': 'set f', role: 'button' }, h('span', {}, label), shown);
+      el._paint = function () { shown.textContent = value(); };
+      el._act = function () { act(el._paint); };
+      sets.appendChild(el);
+      return el;
+    }
+    var there = KT.tabs.there();
+    function sight() { return KT.tabs.shown(there, KT.prefs.hiddenTabs()); }
+    var switches = [];
+    KT.each(there, function (id) {
+      switches.push(row(t(KT.tabs.names[id]), function () { return cap(sight().indexOf(id) >= 0 ? t('on') : t('off')); }, function () {
+        var kept = KT.tabs.hiding(id, sight().indexOf(id) >= 0, there, KT.prefs.hiddenTabs());
+        KT.store.set('tabs.hidden', kept.length ? kept : null);
+        // The last one in sight stays on, and a tab that was hidden with the others comes back with them.
+        KT.each(switches, function (s) { s._paint(); });
+        opens._paint();
+      }));
+    });
+    function choices() {
+      return [{ label: t('Where it was left'), value: 'last' }, { label: t('The first tab'), value: 'first' }].concat(
+        KT.map(sight(), function (id) { return { label: t(KT.tabs.names[id]), value: id }; }));
+    }
+    function opening() {
+      var now = KT.prefs.opens();
+      var one = KT.find(choices(), function (o) { return o.value === now; });
+      // A tab chosen and hidden since: the page opens on the first, and the line says so.
+      return one ? one.label : t('The first tab');
+    }
+    var opens = row(t('Opens on'), opening, function (paint) {
+      var now = KT.prefs.opens();
+      KT.pick(t('Opens on'), KT.map(choices(), function (o) { return { label: o.label, value: o.value, on: o.value === now }; })).then(function (choice) {
+        if (choice === undefined) return;
+        KT.store.set('tabs.first', choice === 'last' ? null : choice);
+        paint();
+      });
+    });
+    KT.put(p.inner,
+      h('h1', {}, t('Tabs')),
+      sets,
+      h('p', { 'class': 'note' }, t('Tabs switched off are hidden on this television only.')));
+    return { el: p.el, start: function () { F.first(); } };
+  };
+
   KT.settingsPage = function () {
     var p = KT.page('settings');
     function line(label, value) {
@@ -133,6 +183,16 @@
     setting(t('Theme music'), onOff(KT.prefs.theme), toggle('theme', KT.prefs.theme, function () { KT.music.stop(); }));
     setting(t('Next episode by itself'), onOff(KT.prefs.next), toggle('next', KT.prefs.next));
 
+    // Which tabs the first page has here, and where it opens: a page of their own.
+    var paintTabs = null;
+    setting(t('Tabs'), function () {
+      var there = KT.tabs.there(), shown = KT.tabs.shown(there, KT.prefs.hiddenTabs());
+      return shown.length === there.length ? t('All') : t('{0} of {1}', shown.length, there.length);
+    }, function (repaint) {
+      paintTabs = repaint;
+      KT.nav.open(KT.tabsPage());
+    });
+
     var buttons = h('div', { 'class': 'answers fg' });
     buttons.appendChild(KT.button(t('Pair this television again'), function () {
       KT.ask(t('Pair this television again?'), [t('No'), t('Pair again')],
@@ -157,6 +217,6 @@
         line(t('Server version'), KT.serverVersion)),
       h('p', { 'class': 'note' }, t('Films are added, fetched and tidied in the web client, on a computer or a phone. The television only watches.')),
       buttons);
-    return { el: p.el, start: function () { F.first(); } };
+    return { el: p.el, start: function () { F.first(); }, again: function () { if (paintTabs) paintTabs(); } };
   };
 })();
