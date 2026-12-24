@@ -169,6 +169,14 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
 .line span { color: #a9b8ab; }
 .line b { font-weight: 500; }
 .settings .note { font-size: 1.25rem; max-width: 52rem; }
+/* What the television is set to: a line each, picked out with the remote like a button. */
+.sets { margin: 1.6rem 0 1rem; }
+.set { display: -webkit-flex; display: flex; -webkit-justify-content: space-between; justify-content: space-between;
+  font-size: 1.35rem; padding: .7rem 1rem; margin: 0 -1rem .3rem; border: .15rem solid transparent; border-radius: .6rem; }
+.set span { color: #a9b8ab; }
+.set b { font-weight: 500; margin-left: 2rem; text-align: right; }
+.set.on { border-color: #d9b76c; background: #1f372e; }
+.set.on span { color: #f1e9d6; }
 .message .inner { padding-top: 14rem; }
 .message p { font-size: 1.45rem; color: #a9b8ab; max-width: 52rem; }
 .mark { width: 6rem; height: 6rem; margin-bottom: 2rem; background: url("img/mark.svg") center / contain no-repeat; }

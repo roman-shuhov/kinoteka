@@ -1,4 +1,4 @@
-/* Search, and the little there is to set on a television. */
+/* Search, and what there is to set on a television. */
 (function () {
   'use strict';
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
@@ -53,6 +53,86 @@
       return h('div', { 'class': 'line' }, h('span', {}, label), h('b', {}, value || '—'));
     }
     var me = KT.me || {};
+
+    // What this television is set to: each a line with what is chosen; OK opens the choices, or turns a switch.
+    var sets = h('div', { 'class': 'sets fg' });
+    function setting(label, value, act, kind) {
+      var shown = h('b', {}, value());
+      var row = h('div', { 'class': 'set f' + (kind ? ' ' + kind : ''), role: 'button' }, h('span', {}, label), shown);
+      row._act = function () { act(function () { shown.textContent = value(); }); };
+      sets.appendChild(row);
+      return row;
+    }
+    function choose(title, list, now, keep) {
+      return function (repaint) {
+        KT.pick(title, KT.map(list(), function (o) { return { label: o.label, value: o.value, on: o.value === now() }; })).then(function (choice) {
+          if (choice === undefined || choice === now()) return;
+          keep(choice);
+          repaint();
+        });
+      };
+    }
+    function toggle(key, now, then) {
+      return function (repaint) {
+        KT.store.set(key, now() ? null : true);
+        if (then) then();
+        repaint();
+      };
+    }
+    // A switch says the words the player's buttons say ("Subtitles: off"), with a capital. Russian's "Off" in the
+    // list of subtitles is the word for many, which a theme or an episode is not.
+    function cap(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+    function onOff(now) { return function () { return cap(now() ? t('on') : t('off')); }; }
+    function languages(first) {
+      return function () {
+        return first.concat(KT.map(KT.languages.choices(), function (l) { return { label: l.name, value: l.code }; }));
+      };
+    }
+    function named(list, value) {
+      var one = KT.find(list, function (o) { return o.value === value; });
+      return one ? one.label : value;
+    }
+
+    var LANGS = [{ label: t('The television’s'), value: 'auto' }, { label: 'English', value: 'en' }, { label: 'Русский', value: 'ru' }];
+    var langNow = function () { return KT.prefs.lang() || 'auto'; };
+    setting(t('Language'), function () { return named(LANGS, langNow()); }, choose(t('Language'), function () { return LANGS; }, langNow, function (choice) {
+      KT.store.set('lang', choice === 'auto' ? null : choice);
+      // The pages are drawn again, in the language chosen.
+      window.location.reload();
+    }), 'first');
+
+    var SOUND = [{ label: t('As last chosen while watching'), value: 'last' }, { label: t('The film’s own'), value: 'own' },
+      { label: t('Same as these pages'), value: 'app' }];
+    var soundList = languages(SOUND);
+    setting(t('Sound'), function () { return named(soundList(), KT.prefs.sound()); }, choose(t('Sound'), soundList, KT.prefs.sound, function (choice) {
+      KT.store.set('sound.pref', choice === 'last' ? null : choice);
+    }));
+
+    var RULES = [{ label: t('As last chosen while watching'), value: 'last' }, { label: t('Off'), value: 'off' },
+      { label: t('Only forced ones'), value: 'forced' }, { label: t('When the sound is in another language'), value: 'foreign' },
+      { label: t('Always'), value: 'always' }];
+    var subsLang = null;
+    function ruled() { return KT.prefs.subs() !== 'last' && KT.prefs.subs() !== 'off'; }
+    setting(t('Subtitles'), function () { return named(RULES, KT.prefs.subs()); }, choose(t('Subtitles'), function () { return RULES; }, KT.prefs.subs, function (choice) {
+      KT.store.set('subs.pref', choice === 'last' ? null : choice);
+      // Their language is asked for only by the rules that have one.
+      KT.toggle(subsLang, 'off', !ruled());
+    }));
+    var subsList = languages([{ label: t('Same as these pages'), value: 'app' }]);
+    subsLang = setting(t('Subtitle language'), function () { return named(subsList(), KT.prefs.subsLang()); },
+      choose(t('Subtitle language'), subsList, KT.prefs.subsLang, function (choice) {
+        KT.store.set('subs.lang', choice === 'app' ? null : choice);
+      }));
+    KT.toggle(subsLang, 'off', !ruled());
+
+    var QUALITY = KT.map(KT.prefs.qualities, function (q) { return { label: q === 'auto' ? t('Automatic') : q + 'p', value: q }; });
+    setting(t('Quality'), function () { return named(QUALITY, KT.prefs.quality()); }, choose(t('Quality'), function () { return QUALITY; }, KT.prefs.quality, function (choice) {
+      KT.store.set('quality', choice === 'auto' ? null : choice);
+    }));
+
+    setting(t('Theme music'), onOff(KT.prefs.theme), toggle('theme', KT.prefs.theme, function () { KT.music.stop(); }));
+    setting(t('Next episode by itself'), onOff(KT.prefs.next), toggle('next', KT.prefs.next));
+
     var buttons = h('div', { 'class': 'answers fg' });
     buttons.appendChild(KT.button(t('Pair this television again'), function () {
       KT.ask(t('Pair this television again?'), [t('No'), t('Pair again')],
@@ -62,12 +142,14 @@
         KT.token = null;
         KT.boot();
       });
-    }, 'first'));
+    }));
     if (KT.platform.inShell || KT.base) {
       buttons.appendChild(KT.button(t('Choose another server'), function () { KT.leaveServer(); }));
     }
     KT.put(p.inner,
       h('h1', {}, t('Settings')),
+      sets,
+      h('p', { 'class': 'note' }, t('What a film starts with; the player still lets you choose while it plays. A theme plays quietly when a title’s page opens.')),
       h('div', { 'class': 'lines' },
         line(t('Home server'), me.name),
         line(t('Its address'), KT.base || window.location.host),

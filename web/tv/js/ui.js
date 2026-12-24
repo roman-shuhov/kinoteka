@@ -11,6 +11,9 @@
   nav.open = function (page) {
     var under = nav.stack[nav.stack.length - 1];
     if (under) under.el.classList.add('under');
+    // A page's theme does not play on under the page that covers it, least of all under a film. (The apps' first
+    // page shares this file without the music: there is none to stop there.)
+    if (KT.music) KT.music.stop();
     nav.stack.push(page);
     app().appendChild(page.el);
     page.layer = F.push(page.el, {
@@ -39,6 +42,7 @@
       return;
     }
     var page = nav.stack.pop();
+    if (KT.music) KT.music.stop();
     if (page.stop) page.stop();
     F.pop(page.layer);
     page.el.parentNode.removeChild(page.el);
@@ -50,6 +54,7 @@
 
   /** Takes every page away and starts over with this one. */
   nav.reset = function (page) {
+    if (KT.music) KT.music.stop();
     while (nav.stack.length) {
       var old = nav.stack.pop();
       if (old.stop) old.stop();
@@ -217,24 +222,39 @@
     });
   };
 
-  /** A question with a few answers. Answers the position of the one chosen; Back is the first. */
-  KT.ask = function (text, answers, detail) {
+  /** A question with a few answers. Answers the position of the one chosen; Back is the first. With `auto`
+   *  ({seconds, answer, says}) it answers itself once the seconds have run out, saying meanwhile how many are left
+   *  (`says(left)`), and the remote starts on that answer. */
+  KT.ask = function (text, answers, detail, auto) {
     return new Promise(function (resolve) {
       var buttons = h('div', { 'class': 'answers fg' });
-      var box = h('div', { 'class': 'sheet ask' }, h('h2', {}, text), detail ? h('p', {}, detail) : null, buttons);
+      var said = detail || auto ? h('p', {}, auto ? auto.says(auto.seconds) : detail) : null;
+      var box = h('div', { 'class': 'sheet ask' }, h('h2', {}, text), said, buttons);
       var veil = h('div', { 'class': 'veil' }, box);
-      var layer;
+      var layer, timer = null, left = auto ? auto.seconds : 0, answered = false;
       var done = function (i) {
+        if (answered) return;
+        answered = true;
+        if (timer) clearInterval(timer);
         F.pop(layer);
         document.body.removeChild(veil);
         resolve(i);
       };
-      KT.each(answers, function (label, i) {
-        buttons.appendChild(KT.button(label, function () { done(i); }, i === answers.length - 1 ? 'primary' : ''));
+      var made = KT.map(answers, function (label, i) {
+        var b = KT.button(label, function () { done(i); }, i === answers.length - 1 ? 'primary' : '');
+        buttons.appendChild(b);
+        return b;
       });
       document.body.appendChild(veil);
       layer = F.push(veil, { onBack: function () { done(0); } });
-      F.first(veil);
+      if (!auto || !F.set(made[auto.answer])) F.first(veil);
+      if (auto) {
+        timer = setInterval(function () {
+          left -= 1;
+          if (left <= 0) done(auto.answer);
+          else said.textContent = auto.says(left);
+        }, 1000);
+      }
     });
   };
 

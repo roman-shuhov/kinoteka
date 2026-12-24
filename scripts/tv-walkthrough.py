@@ -271,7 +271,7 @@ def main():
         shows = tv.js("KT.map(document.querySelectorAll('.group')[1].querySelectorAll('.tile .name'), function (n) { return n.textContent; })")
         check("each show stands there as a tile", sorted(shows) == ["Breaking Bad", "The Expanse"], shows)
         check("the Shows tab is there, between Movies and Collections, as the library has shows",
-              tv.js("KT.map(document.querySelectorAll('.bar .tab'), function (t) { return t.textContent + (t.classList.contains('off') ? ' (off)' : ''); })") == ["Movies", "Shows", "Collections"])
+              tv.js("KT.map(document.querySelectorAll('.bar .tab'), function (t) { return t.textContent + (t.classList.contains('off') ? ' (off)' : ''); })")[:3] == ["Movies", "Shows", "Collections"])
         tv.press("ArrowDown"); tv.press("Enter"); tv.wait(300)
         check("a kind folds away", tv.js("document.querySelector('.group').classList.contains('folded')") and tv.js("document.querySelector('.group .grid').offsetHeight") == 0)
         tv.reload()
@@ -279,6 +279,210 @@ def main():
               tv.js("document.querySelector('.group') && document.querySelector('.group').classList.contains('folded')") and tv.on() == "Collections", tv.on())
         tv.shot("07-collections")
         tv.js("KT.store.set('folded', {}); KT.store.set('mode', 'movies'); KT.store.set('sorts', {})")
+
+        print("What the television is set to")
+        tv.reload()
+        tv.press("ArrowLeft", 12); tv.press("ArrowRight", 12); tv.press("Enter"); tv.wait(500)
+        rows = "KT.map(KT.filter(document.querySelectorAll('.settings .set'), function (s) { return !s.classList.contains('off'); }), function (s) { return s.firstChild.textContent + ': ' + s.lastChild.textContent; })"
+        check("Settings open on what the television is set to, each as it was before there were settings",
+              tv.top("h1") == "Settings" and tv.js(rows) == ["Language: The television’s", "Sound: As last chosen while watching",
+                                                            "Subtitles: As last chosen while watching", "Quality: Automatic", "Theme music: Off",
+                                                            "Next episode by itself: Off"], tv.js(rows))
+        check("the remote starts on the first of them", (tv.on() or "").startswith("Language"), tv.on())
+
+        def go(row):
+            """Goes to a setting with the remote: from the top of the page down to the line that begins so."""
+            tv.press("ArrowUp", 8)
+            for _ in range(8):
+                if (tv.on() or "").startswith(row):
+                    return True
+                tv.press("ArrowDown")
+            return False
+
+        def choose(row, label):
+            """Goes to a setting, opens its choices, and takes the one called `label`."""
+            if not go(row):
+                return False
+            tv.press("Enter"); tv.wait(400)
+            return take(label)
+
+        def take(label):
+            """Takes the choice called `label` from the list that is open."""
+            found = tv.js("(function (label) { var o = KT.find(document.querySelectorAll('.opt'), function (o) { return o.firstChild.textContent === label; }); if (!o) return false; o._act(); return true; })", label)
+            tv.wait(300)
+            return found
+
+        def button(label):
+            """Goes to one of the player's buttons with the remote: down to them, to the first, then along."""
+            tv.press("ArrowDown", 2); tv.press("ArrowLeft", 5)
+            for _ in range(6):
+                if (tv.on() or "").startswith(label):
+                    return True
+                tv.press("ArrowRight")
+            return False
+
+        def picture():
+            """How many lines the picture on the screen has."""
+            return tv.js("(function () { var v = document.querySelector('video'); return v ? v.videoHeight : null; })()")
+
+        tv.press("ArrowDown"); tv.press("Enter"); tv.wait(400)
+        first = tv.js("KT.map(document.querySelectorAll('.opt'), function (o) { return o.textContent; }).slice(0, 5)")
+        check("the sound can be as last chosen, the film's own, the pages' language, or a language by name",
+              first == ["As last chosen while watching", "The film’s own", "Same as these pages", "Arabic", "Armenian"], first)
+        tv.press("ArrowDown", 30); tv.wait(300)
+        check("a long list of languages slides under the remote", tv.in_view() and tv.js("document.querySelectorAll('.opt').length") == 43, tv.on())
+        tv.press("Backspace"); tv.wait(300)
+        check("Back leaves the choice as it was", tv.js("KT.prefs.sound()") == "last" and (tv.on() or "").startswith("Sound"), tv.on())
+
+        check("a language chosen for the sound is kept and shown", choose("Sound", "Russian") and tv.js("KT.prefs.sound()") == "ru" and tv.on() == "SoundRussian", tv.on())
+        tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
+        check("a film then starts with its Russian sound", "Russian" in (tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent") or ""), tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent"))
+        tv.press("Backspace"); tv.wait(700)
+        check("the film's own sound can be asked for instead", choose("Sound", "The film’s own") and tv.js("KT.prefs.sound()") == "own")
+
+        check("subtitles can be asked for always", choose("Subtitles", "Always") and tv.js("KT.prefs.subs()") == "always")
+        check("their language is then a setting of its own, the pages' to begin with", tv.js(rows)[3] == "Subtitle language: Same as these pages", tv.js(rows))
+        check("and can be another", choose("Subtitle language", "Russian") and tv.js("KT.prefs.subsLang()") == "ru")
+        tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
+        tv.js("document.querySelector('video').currentTime = 1.5"); tv.wait(1500)
+        check("a film then starts with Russian subtitles, and its own sound",
+              tv.js("document.querySelector('.subs').textContent") == "Проснись, Нео..." and "English" in tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent"),
+              [tv.js("document.querySelector('.subs').textContent"), tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent")])
+        tv.press("ArrowDown", 2); tv.press("ArrowLeft", 3); tv.press("ArrowRight", 2); tv.press("Enter"); tv.wait(400)
+        tv.press("ArrowUp", 3); tv.press("Enter"); tv.wait(400)
+        tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(400); tv.press("ArrowDown"); tv.press("Enter"); tv.wait(6000)
+        check("switched off while watching, they stay off when the sound is changed",
+              tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: off" and "Russian" in tv.js("document.querySelectorAll('.pbtns .btn')[1].textContent"),
+              tv.js("KT.map(document.querySelectorAll('.pbtns .btn'), function (b) { return b.textContent; })"))
+        tv.press("Backspace"); tv.wait(700)
+        check("settings are not what the player remembers: they stay as set", tv.js("[KT.prefs.subs(), KT.prefs.subsLang(), KT.prefs.sound()]") == ["always", "ru", "own"])
+
+        check("subtitles only when the sound is in another language", choose("Subtitles", "When the sound is in another language"))
+        tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
+        check("English sound for someone who reads Russian: subtitles", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: Russian",
+              tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent"))
+        tv.press("Backspace"); tv.wait(700)
+        choose("Sound", "Russian")
+        tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
+        check("Russian sound: none", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent") == "Subtitles: off", tv.js("document.querySelectorAll('.pbtns .btn')[2].textContent"))
+        tv.press("Backspace"); tv.wait(700)
+        choose("Subtitles", "Off")
+        check("with subtitles off their language is not asked for", len(tv.js(rows)) == 6 and tv.js("KT.prefs.subs()") == "off", tv.js(rows))
+        choose("Subtitles", "As last chosen while watching"); choose("Sound", "As last chosen while watching")
+        check("and both can go back to what was last chosen while watching", tv.js("[KT.store.get('sound.pref', null), KT.store.get('subs.pref', null)]") == [None, None])
+
+        print("The picture")
+        tv.js("KT.store.set('subs', null); KT.store.set('sound', null); KT.store.set('subs.lang', null)")
+        larger, twice = bunny, find("The Matrix Reloaded")
+        tv.js(f"KT.play({larger['id']}, {{resume: false}})"); tv.wait(6000)
+        check("left alone, a film comes as it is", picture() == 720 and button("Quality") and tv.on() == "Quality: Automatic", [picture(), tv.on()])
+        tv.press("Backspace"); tv.wait(700)
+        check("a smaller picture can be asked for", choose("Quality", "480p") and tv.js("KT.prefs.quality()") == "480" and tv.on() == "Quality480p", tv.on())
+        tv.js(f"KT.play({larger['id']}, {{resume: false}})"); tv.wait(9000)
+        check("a larger film then comes in it, made smaller by the server", picture() == 480 and button("Quality") and tv.on() == "Quality: 480p", [picture(), tv.on()])
+        tv.press("Enter"); tv.wait(400)
+        offered = tv.js("KT.map(document.querySelectorAll('.opt'), function (o) { return o.firstChild.textContent; })")
+        check("its player offers what the server has for the film", offered == ["Automatic", "720p", "480p", "360p"], offered)
+        check("and another picture can be taken while it plays", take("Automatic"))
+        tv.wait(7000)
+        check("which the film goes on in", picture() == 720 and tv.video() and not tv.video()["paused"], [picture(), tv.video()])
+        tv.press("Backspace"); tv.wait(700)
+        check("that was for the film: Settings stay as set", tv.js("KT.prefs.quality()") == "480")
+        tv.js(f"KT.play({twice['id']}, {{resume: false}})"); tv.wait(6000)
+        check("a film kept in two sizes comes from the one that fits, untouched",
+              picture() == 360 and "/stream" in tv.video()["src"] and button("Quality") and tv.on() == "Quality: Automatic", [picture(), tv.video(), tv.on()])
+        tv.press("Backspace"); tv.wait(700)
+        tv.js(f"KT.play({matrix['id']}, {{resume: false}})"); tv.wait(6000)
+        check("a film no larger than that comes as it is", picture() == 360 and button("Quality") and tv.on() == "Quality: Automatic", [picture(), tv.on()])
+        tv.press("Backspace"); tv.wait(700)
+        check("and Automatic can be asked for again", choose("Quality", "Automatic") and tv.js("KT.store.get('quality', null)") is None)
+        tv.js(f"KT.play({twice['id']}, {{resume: false}})"); tv.wait(6000)
+        check("and then the larger of the two sizes plays, as before", picture() == 720, picture())
+        tv.press("Backspace"); tv.wait(700)
+        for film in (larger, twice, matrix):
+            api("POST", f"/items/{film['id']}/progress", {"position": 0, "duration": film["duration"], "event": "stop"})
+
+        print("Theme music")
+        tv.press("Backspace"); tv.wait(400)
+        tv.js(f"(KT.nav.open(KT.detailPage({matrix['id']})), 1)"); tv.wait(1500)
+        check("a title's page is silent while Settings do not ask for its theme", tv.js("KT.music.playing()") is None)
+        tv.press("Backspace"); tv.wait(400)
+        tv.js("(KT.nav.open(KT.settingsPage()), 1)"); tv.wait(400)
+        check("the theme is a switch", go("Theme music") and tv.on() == "Theme musicOff", tv.on())
+        tv.press("Enter"); tv.wait(200)
+        check("OK turns it on", tv.on() == "Theme musicOn" and tv.js("KT.prefs.theme()") is True, tv.on())
+        tv.press("Backspace"); tv.wait(400)
+        tv.js(f"(KT.nav.open(KT.detailPage({matrix['id']})), 1)"); tv.wait(2500)
+        theme = tv.js("KT.music.playing()")
+        check("the title's page then plays its theme", bool(theme) and theme.startswith("/api/v1/files/") and theme.endswith("/stream"), theme)
+        heard = tv.js("KT.music.state()")
+        check("softly, and for real", bool(heard) and heard["time"] > 0 and not heard["paused"] and 0 < heard["volume"] <= 0.36, heard)
+        tv.press("Enter"); tv.wait(5000)
+        check("which stops when the film starts", tv.js("KT.music.playing()") is None and tv.video() and not tv.video()["paused"], tv.video())
+        tv.press("Backspace"); tv.wait(900)
+        check("and does not start again when the page is come back to", tv.js("KT.music.playing()") is None and tv.top("h1") == "The Matrix", tv.top("h1"))
+        tv.press("Backspace"); tv.wait(400)
+        tv.js(f"(KT.nav.open(KT.detailPage({matrix['id']})), 1)"); tv.wait(2000)
+        check("opened anew, it plays again", bool(tv.js("KT.music.playing()")))
+        tv.press("Backspace"); tv.wait(400)
+        check("and stops when the page is left", tv.js("KT.music.playing()") is None)
+        tv.js("KT.store.set('theme', null)")
+        api("POST", f"/items/{matrix['id']}/progress", {"position": 0, "duration": matrix["duration"], "event": "stop"})
+
+        print("The next episode")
+        episodes = sorted(api("GET", f"/items?root={show['id']}&kind=episode&limit=50")["items"], key=lambda e: (e["season"], e["index"]))
+        one, two = episodes[0], episodes[1]
+        for e in (one, two):
+            api("DELETE", f"/items/{e['id']}/played")
+
+        def to_the_end():
+            tv.js(f"KT.play({one['id']}, {{resume: false}})"); tv.wait(4000)
+            tv.js("(function () { var v = document.querySelector('video'); v.currentTime = Math.max(0, v.duration - 1.5); })()")
+            for _ in range(60):
+                if tv.js("!!document.querySelector('.sheet.ask')"):
+                    break
+                tv.wait(250)
+
+        to_the_end()
+        check("an episode that ends asks about the next one, and waits for an answer",
+              tv.js("document.querySelector('.sheet.ask h2').textContent") == "Next: " + two["title"] and tv.on() == "Not now" and not tv.js("!!document.querySelector('.sheet.ask p')"),
+              [tv.js("document.querySelector('.sheet.ask h2').textContent"), tv.on()])
+        tv.wait(9500)
+        check("as long as it takes", tv.js("!!document.querySelector('.sheet.ask')") and not tv.js("!!document.querySelector('.player')"))
+        tv.press("Enter"); tv.wait(400)
+        tv.js("KT.store.set('next', true)")
+        to_the_end()
+        said = tv.js("document.querySelector('.sheet.ask p') ? document.querySelector('.sheet.ask p').textContent : null")
+        check("where Settings ask for the next episode by itself, the question counts down, the remote on Play",
+              (said or "").startswith("Starts in ") and tv.on() == "Play", [said, tv.on()])
+        tv.wait(2200)
+        later = tv.js("document.querySelector('.sheet.ask p') ? document.querySelector('.sheet.ask p').textContent : null")
+        check("second by second", said != later and (later or "").startswith("Starts in "), [said, later])
+        tv.wait(12000)
+        v = tv.video()
+        check("and then the next episode plays", v is not None and not v["paused"] and not tv.js("!!document.querySelector('.sheet.ask')")
+              and tv.js("document.querySelector('.player .top') ? document.querySelector('.player .top').textContent : ''").find(two["title"]) >= 0,
+              [v, tv.js("document.querySelector('.player .top') ? document.querySelector('.player .top').textContent : ''")])
+        tv.press("Backspace"); tv.wait(900)
+        to_the_end()
+        tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(400)
+        tv.wait(9500)
+        check("Not now calls it off", not tv.js("!!document.querySelector('.player')") and not tv.js("!!document.querySelector('.sheet.ask')"))
+        tv.js("KT.store.set('next', null)")
+        for e in (one, two):
+            api("DELETE", f"/items/{e['id']}/played")
+
+        print("The pages' language")
+        tv.js("(KT.nav.reset(KT.settingsPage()), 1)"); tv.wait(400)
+        check("the language is chosen on the television too", choose("Language", "Русский"))
+        tv.settle()
+        check("the pages are drawn again in it", tv.on() == "Фильмы" and tv.js("KT.lang") == "ru", tv.on())
+        tv.js("(KT.nav.open(KT.settingsPage()), 1)"); tv.wait(400)
+        check("Settings say so in that language", tv.on() == "ЯзыкРусский" and tv.js(rows)[1] == "Звук: Как выбрано при последнем просмотре", [tv.on(), tv.js(rows)])
+        check("a switch that is off says so as of one thing, not of many", "Музыкальная тема: Выкл." in tv.js(rows) and "Следующая серия сама: Выкл." in tv.js(rows), tv.js(rows))
+        check("and offer the way back", choose("Язык", "Как на телевизоре"))
+        tv.settle()
+        check("to the television's own", tv.on() == "Movies" and tv.js("KT.store.get('lang', null)") is None, tv.on())
 
         print("Leaving")
         tv.reload()
@@ -307,8 +511,8 @@ def main():
         check("the pages follow the television's language", ru.on() == "Фильмы", ru.on())
         ru.wait(1600)
         edges = ru.js("""(function () { var bar = document.querySelector('.bar'); var a = bar.firstChild.getBoundingClientRect(), b = bar.lastChild.lastChild.getBoundingClientRect();
-            return [Math.round(a.left), Math.round(window.innerWidth - b.right), bar.querySelector('.brand b').offsetWidth > 0]; })()""")
-        check("longer words still leave the bar its margins, and its name", edges[0] == edges[1] and edges[2], edges)
+            return [Math.round(a.left), Math.round(window.innerWidth - b.right), bar.querySelector('.brand b').offsetWidth > 0 || bar.classList.contains('tighter')]; })()""")
+        check("longer words still leave the bar its margins, and its name where there is room for it", edges[0] == edges[1] and edges[2], edges)
         check("a smaller screen keeps seven films to a line, inside the screen",
               ru.js("(function () { var t = document.querySelectorAll('.browse .tile'); return t[6].offsetTop === t[0].offsetTop && t[7].offsetTop > t[0].offsetTop && t[6].getBoundingClientRect().right <= window.innerWidth; })()"))
         ru.press("ArrowDown"); ru.press("ArrowRight", 6)

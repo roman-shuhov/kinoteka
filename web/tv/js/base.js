@@ -141,7 +141,12 @@
   };
 
   // ── Words ───────────────────────────────────────────────────────────────
-  KT.lang = /^ru\b/i.test(window.navigator.language || '') ? 'ru' : 'en';
+  // The language chosen in Settings on this television, or else the television's own.
+  KT.lang = (function () {
+    var kept = KT.store.get('lang', null);
+    if (kept === 'en' || kept === 'ru') return kept;
+    return /^ru\b/i.test(window.navigator.language || '') ? 'ru' : 'en';
+  })();
   KT.words = { ru: {} };
   /** t('Resume {0}', '12:40'): the text in the television's language, English where a line is missing. */
   KT.t = function (text) {

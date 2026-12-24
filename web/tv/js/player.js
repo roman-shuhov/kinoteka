@@ -40,9 +40,12 @@
   };
   /** The version of a film this television takes best when nobody chose one: the largest whose picture goes untouched,
    *  as the file it is or repackaged by the server (H.264 in Matroska), so that nothing has to be converted for it;
-   *  failing that, the first, as before. The web player's rule (web/js/player.js, autoVersion), with the set's limits. */
+   *  failing that, the first, as before. The web player's rule (web/js/player.js, autoVersion), with the set's limits.
+   *  Where Settings ask for a smaller picture, the largest such version that is no larger than that comes first: a
+   *  film kept in two sizes is not made smaller from the large one. */
   KT.autoVersion = function (files) {
-    var c = KT.caps(), list = files || [], best = null;
+    var c = KT.caps(), list = files || [], best = null, small = null;
+    var limit = parseInt(KT.prefs.quality(), 10) || 0;
     for (var i = 0; i < list.length; i++) {
       var f = list[i], v = f.video, tracks = f.audio || [];
       if (!v || !v.codec || !v.height) continue;
@@ -52,9 +55,11 @@
       for (var j = 0; j < tracks.length; j++) if (c.audio.indexOf(tracks[j].codec) >= 0) sound = true;
       var opens = c.containers.indexOf(f.container) >= 0 && c.video.indexOf(v.codec) >= 0 && sound;
       var repackaged = f.container === 'mkv' && v.codec === 'h264' && c.video.indexOf('h264') >= 0 && depth <= 8 && !v.hdr;
-      if ((opens || repackaged) && (!best || v.height > best.video.height)) best = f;
+      if (!opens && !repackaged) continue;
+      if (!best || v.height > best.video.height) best = f;
+      if (limit && v.height <= limit && (!small || v.height > small.video.height)) small = f;
     }
-    return best || list[0] || null;
+    return small || best || list[0] || null;
   };
   /** Whether this browser plays the server's converted stream (HLS) by itself, as LG's and Samsung's own do. */
   function playsHls() {
@@ -167,8 +172,9 @@
     var toggle = KT.button(t('Pause'), function () { playPause(); }, 'lead');
     var soundBtn = KT.button('', function () { pickSound(); }, 'off');
     var subsBtn = KT.button('', function () { pickSubs(); }, 'off');
+    var qualityBtn = KT.button('', function () { pickQuality(); }, 'off');
     var restart = KT.button(t('From the start'), function () { jump(0); });
-    var buttons = h('div', { 'class': 'pbtns fg' }, toggle, soundBtn, subsBtn, restart);
+    var buttons = h('div', { 'class': 'pbtns fg' }, toggle, soundBtn, subsBtn, qualityBtn, restart);
     var wait = h('div', { 'class': 'wait show' }, h('i', {}));
     var trouble = h('div', { 'class': 'trouble' });
     var osd = h('div', { 'class': 'osd show' },
@@ -189,13 +195,11 @@
     var hideTimer = null, tick = null, lastReport = 0;
     var want = start;             // where the film should be once it has loaded
 
-    // A language chosen before is chosen again.
-    var likedSound = KT.store.get('sound', null), likedSubs = KT.store.get('subs', null);
-    if (likedSound && file.audio && file.audio.length > 1) {
-      for (var i = 0; i < file.audio.length; i++) {
-        if (file.audio[i].language === likedSound && !file.audio[i]['default']) { audio = i; break; }
-      }
-    }
+    // The sound Settings ask for: untouched, the language chosen the last time is chosen again.
+    audio = KT.starts.audio(file.audio);
+    var subsChosen = false;       // subtitles were chosen, or switched off, while this film played: they stay so
+    // The picture Settings ask for: untouched, the film as it is wherever the television plays it.
+    var quality = KT.starts.quality(file);
 
     function position() {
       return pending !== null ? pending : (video.currentTime || want || 0);
@@ -251,7 +255,7 @@
       want = at;
       wait.classList.add('show');
       trouble.classList.remove('show');
-      var body = { caps: useCaps || caps, quality: 'auto', start: at };
+      var body = { caps: useCaps || caps, quality: quality, start: at };
       if (forced) body.force_transcode = true;
       if (audio !== null) body.audio = audio;
       var old = answer;
@@ -262,8 +266,10 @@
         if (a.duration) duration = a.duration;
         paintTracks();
         attach(a, at);
-        if (subId === null && likedSubs) {
-          var liked = KT.find(a.subtitles || [], function (s) { return s.supported !== false && s.language === likedSubs; });
+        if (subId === null && !subsChosen) {
+          // The subtitles Settings ask for: untouched, those in the language chosen the last time.
+          var heard = KT.find(a.audio || [], function (s, i) { return a.audio_selected !== undefined ? i === a.audio_selected : s['default']; }) || (a.audio || [])[0];
+          var liked = KT.starts.subtitle(a.subtitles, KT.languages.short(heard && heard.language));
           if (liked) setSubs(liked, true);
         }
       }, function (err) { fail(err.message); });
@@ -335,6 +341,33 @@
       KT.toggle(subsBtn, 'off', texts.length === 0);
       var subOn = KT.find(texts, function (s) { return s.id === subId; });
       subsBtn.textContent = t('Subtitles') + ': ' + (subOn ? (subOn.label || subOn.language) : t('off'));
+      // A server that converts nothing offers no other picture, and there is no button for one.
+      KT.toggle(qualityBtn, 'off', !((answer && answer.qualities) || []).length);
+      qualityBtn.textContent = t('Quality') + ': ' + (quality === 'auto' ? t('Automatic') : quality + 'p');
+    }
+
+    /** Kilobits a second, as the web player says them: "6.2 Mbps", "850 kbps". */
+    function rate(kbps) {
+      kbps = Math.max(0, Math.round(kbps || 0));
+      if (!kbps) return '';
+      if (kbps < 1000) return t('{0} kbps', kbps);
+      var m = kbps / 1000;
+      return t('{0} Mbps', m >= 100 ? Math.round(m) : m.toFixed(1));
+    }
+
+    function pickQuality() {
+      var heights = answer.qualities || [], rates = answer.quality_kbps || [];
+      var list = [{ label: t('Automatic'), value: 'auto', on: quality === 'auto' }].concat(KT.map(heights, function (q, i) {
+        return { label: q + 'p', note: rate(rates[i]), value: String(q), on: quality === String(q) };
+      }));
+      show(true);
+      KT.pick(t('Quality'), list).then(function (choice) {
+        show();
+        if (choice === undefined || choice === quality) return;
+        quality = choice;
+        // Another picture means asking again and going on from the same place.
+        load(video.currentTime || want);
+      });
     }
 
     function pickSound() {
@@ -380,6 +413,7 @@
       KT.pick(t('Subtitles'), list).then(function (choice) {
         show();
         if (choice === undefined) return;
+        subsChosen = true;
         setSubs(choice === 'off' ? null : choice);
       });
     }
@@ -524,7 +558,9 @@
         for (var i = 0; i < all.length; i++) if (all[i].id === d.id) at = i;
         var next = at >= 0 ? all[at + 1] : null;
         if (!next) return;
-        KT.ask(t('Next: {0}', next.title), [t('Not now'), t('Play')]).then(function (yes) {
+        // Where Settings ask for the next episode by itself, the question answers itself after a few seconds.
+        var auto = KT.prefs.next() ? { seconds: 8, answer: 1, says: function (left) { return t('Starts in {0} s', left); } } : null;
+        KT.ask(t('Next: {0}', next.title), [t('Not now'), t('Play')], null, auto).then(function (yes) {
           if (yes === 1) KT.play(next.id, { resume: false });
         });
       }, function () {});

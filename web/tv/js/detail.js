@@ -45,6 +45,12 @@
     return KT.find(proper, function (e) { return !(e.state && e.state.played); }) || proper[0] || episodes[0] || null;
   }
 
+  /** Whether a page is the one in front still: what it asked for may come when the remote has moved on. */
+  function onTop(p) {
+    var top = KT.nav.stack[KT.nav.stack.length - 1];
+    return !!top && top.el === p.el;
+  }
+
   // ── A title ─────────────────────────────────────────────────────────────
   KT.detailPage = function (id, options) {
     options = options || {};
@@ -79,6 +85,8 @@
         if (!detail) return;
         if (first) KT.busy(false);
         draw();
+        // Its theme, softly, where Settings ask for one: when the page opens, not each time it is come back to.
+        if (first && onTop(p)) KT.music.quietly(KT.themeOf(d));
       }, function (err) {
         if (first) KT.busy(false);
         KT.put(p.inner, h('p', { 'class': 'empty' }, err.message));
@@ -336,6 +344,7 @@
         if (first) KT.busy(false);
         c = answer;
         draw();
+        if (first && c.theme && onTop(p)) KT.music.quietly(c.theme.url);
       }, function (err) {
         if (first) KT.busy(false);
         KT.put(p.inner, h('p', { 'class': 'empty' }, err.message));

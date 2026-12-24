@@ -131,6 +131,25 @@
     'In your library': 'В вашей библиотеке',
     'Coming out then': 'Выходят тогда',
     'Out then': 'Вышли тогда',
-    'No films came out then.': 'Тогда фильмы не выходили.'
+    'No films came out then.': 'Тогда фильмы не выходили.',
+    'Language': 'Язык',
+    'The television’s': 'Как на телевизоре',
+    'As last chosen while watching': 'Как выбрано при последнем просмотре',
+    'The film’s own': 'Как в фильме',
+    'Same as these pages': 'Как язык страниц',
+    'Only forced ones': 'Только форсированные',
+    'When the sound is in another language': 'Когда звук на другом языке',
+    'Always': 'Всегда',
+    'Subtitle language': 'Язык субтитров',
+    'Quality': 'Качество',
+    'Automatic': 'Автоматически',
+    '{0} kbps': '{0} кбит/с',
+    '{0} Mbps': '{0} Мбит/с',
+    'Theme music': 'Музыкальная тема',
+    'Next episode by itself': 'Следующая серия сама',
+    'on': 'вкл.',
+    'Starts in {0} s': 'Начнётся через {0} с',
+    'What a film starts with; the player still lets you choose while it plays. A theme plays quietly when a title’s page opens.':
+      'С чего начинается фильм; при просмотре по-прежнему можно выбрать другое. Тема тихо играет, когда открывается страница фильма или сериала.'
   };
 })();
