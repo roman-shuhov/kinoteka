@@ -6,7 +6,7 @@
 #
 #   curl -fsSL https://github.com/roman-shuhov/kinoteka/releases/latest/download/install.sh | sh
 #
-# Every release carries this file as install.sh. KINOTEKA_VERSION=0.4.1 takes
+# Every release carries this file as install.sh. KINOTEKA_VERSION=0.5.0 takes
 # that release instead of the latest; KINOTEKA_REPO=owner/name, a fork's;
 # KINOTEKA_BASE_URL, a copy of a release's files somewhere else. Words after
 # `sh -s --` go to `kinoteka install` (`--dry-run` shows what it would do).

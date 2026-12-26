@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+**Before you update, copy the data folder.** The first start of 0.5.0 brings the database forward (it keeps the series recorded every week), and 0.4.1 then refuses to open it: the copy is the way back. Stop the server first, so that the copy is whole.
+
+- As a service: `sudo systemctl stop kinoteka`, then `sudo cp -a /var/lib/kinoteka /var/lib/kinoteka-0.4.1` (or the folder you gave it with `--data`), then the install line again. It keeps the library and the settings.
+- As a container: `docker stop kinoteka`, copy the volume or folder that is its `/data`, pull the new image and start the container again as you started it.
+
+A server installed from 0.4.1's programs cannot update itself, so the new one is installed by hand. Kinoteka for Samsung televisions needs this version or a later one.
 
 ### Added
 

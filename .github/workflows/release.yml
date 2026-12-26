@@ -113,7 +113,11 @@ jobs:
           SIGNED: ${{ steps.key.outputs.signed }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          notes="What is new in $VERSION is in the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
+          # What the changelog says of the version before its lists (what to do before updating) stands first.
+          first="$(awk -v head="## $VERSION" '$0 == head { on = 1; next } on && /^##/ { exit } on' CHANGELOG.md)"
+          notes="${first:+$first
+
+          }What is new in $VERSION is in the [changelog](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
 
           - In one line, as a systemd service, from this release: \`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | KINOTEKA_VERSION=$GITHUB_REF_NAME sh\` (the program for the machine's processor, checked against SHA256SUMS; ffmpeg with apt-get where it is missing).
           - As a container: \`docker pull $image:$VERSION\`, or \`scripts/install.sh container\`.
