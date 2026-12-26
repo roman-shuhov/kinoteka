@@ -4,7 +4,8 @@
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
 
   // ── Pages ───────────────────────────────────────────────────────────────
-  // A page: {el, start(), again(), stop(), onKey, onBack, onEdge}. Pages pile up; Back takes the top one away.
+  // A page: {el, start(), again(), stop(), leave(), onKey, onBack, onEdge}. Pages pile up; Back takes the top one
+  // away. `leave` is for a page that plays: the app went into the background.
   var nav = KT.nav = { stack: [] };
   var app = function () { return document.getElementById('app'); };
 
@@ -51,6 +52,25 @@
     if (!F.current) F.first();
     if (now.again) now.again();
   };
+
+  // Kinoteka's own app put into the background (the set's Home key, another app) lets go of the film it was playing,
+  // as Back does, and is on the film's page when it comes back: Samsung asks this of every app, and a set gives the
+  // player to whatever is in front. A list open over the film goes first.
+  document.addEventListener('visibilitychange', function () {
+    var page = nav.stack[nav.stack.length - 1];
+    if (!document.hidden || !KT.base || !page || !page.leave) return;
+    for (var tries = 0; tries < 5; tries++) {
+      var over = F.layers[F.layers.length - 1];
+      if (!over || over === page.layer || !over.onBack) break;
+      over.onBack();
+    }
+    page.leave();
+  });
+
+  // The set lost its network, or found it again: said once each, over whatever is shown.
+  KT.platform.onNetwork(function (there) {
+    KT.say(there ? t('The network is back.') : t('The television is not connected to the network.'));
+  });
 
   /** Takes every page away and starts over with this one. */
   nav.reset = function (page) {

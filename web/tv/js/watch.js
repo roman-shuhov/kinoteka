@@ -62,6 +62,7 @@
 
     // ── What is shown over it ─────────────────────────────────────────────
     function show(stay) {
+      if (closed) return;
       osd.classList.add('show');
       el.classList.add('osd-on');
       if (hideTimer) clearTimeout(hideTimer);
@@ -264,6 +265,7 @@
       if (going && going['catch']) going['catch'](function () { paint(); show(true); });
     });
     video.addEventListener('playing', function () {
+      KT.platform.watching(true);
       wait.classList.remove('show');
       if (!started) {
         started = true;
@@ -271,7 +273,7 @@
       }
       paint();
     });
-    video.addEventListener('pause', function () { if (!closed) { paint(); show(true); } });
+    video.addEventListener('pause', function () { KT.platform.watching(false); if (!closed) { paint(); show(true); } });
     video.addEventListener('waiting', function () { wait.classList.add('show'); });
     video.addEventListener('seeking', function () { wait.classList.add('show'); });
     video.addEventListener('seeked', function () { wait.classList.remove('show'); paint(); });
@@ -291,6 +293,7 @@
     function close() {
       if (closed) return;
       closed = true;
+      KT.platform.watching(false);
       if (hideTimer) clearTimeout(hideTimer);
       if (tick) clearInterval(tick);
       commit.cancel();
@@ -306,6 +309,7 @@
       el: el,
       onKey: onKey,
       onBack: function () { close(); return true; },
+      leave: function () { close(); },
       start: function () {
         F.set(seek || toggle, { still: true });
         tick = setInterval(paint, 1000);

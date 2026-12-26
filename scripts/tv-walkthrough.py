@@ -4,7 +4,10 @@
     scripts/make-test-library.sh /tmp/kinoteka-media
     python3 scripts/more-test-films.py /tmp/kinoteka-media        # three dozen more films, for a full grid
     kinoteka --data /tmp/kinoteka-data --bind 127.0.0.1:8321 --offline   # with those folders as its libraries
-    python3 scripts/tv-walkthrough.py http://127.0.0.1:8321 [--shots DIR]
+    python3 scripts/tv-walkthrough.py http://127.0.0.1:8321 [--shots DIR] [--inside FOLDER]
+
+`--inside` tries the pages as the Samsung app carries them: files of the device, asking the server for data only. The
+folder is what kinoteka-apps' `shell/assemble.sh inside <folder>` makes.
 
 Nobody may have to sign in at home on that server. Needs Python's playwright and a Chrome that plays H.264 (set
 CHROME to its path; /usr/bin/google-chrome otherwise). Not part of the automatic checks: those have no browser.
@@ -15,7 +18,8 @@ from playwright.sync_api import sync_playwright
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8321"
 SHOTS = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
 CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
-URL = BASE + "/tv/"
+INSIDE = os.path.abspath(sys.argv[sys.argv.index("--inside") + 1]) if "--inside" in sys.argv else None
+URL = "file://" + INSIDE + "/index.html" if INSIDE else BASE + "/tv/"
 failures, checks = [], 0
 
 
@@ -46,6 +50,12 @@ class Remote:
     def __init__(self, browser, locale="en-US", size=(1920, 1080), query=""):
         self.ctx = browser.new_context(viewport={"width": size[0], "height": size[1]}, locale=locale)
         self.page = self.ctx.new_page()
+        if INSIDE:   # the server its first page found the last time
+            self.page.add_init_script("if (localStorage.getItem('kt.tv.server') === null) localStorage.setItem('kt.tv.server', JSON.stringify(%s))" % json.dumps(BASE))
+            # The Samsung app never needs hls.js, and a page of its own may not take it from the server; Chrome does here.
+            self.page.route("**/vendor/hls.light.min.js", lambda route: route.fulfill(
+                path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "vendor", "hls.light.min.js"),
+                content_type="text/javascript", headers={"Cross-Origin-Resource-Policy": "cross-origin"}))
         self.errors = []
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" and "favicon" not in m.text else None)
@@ -121,7 +131,7 @@ def main():
     api("POST", f"/items/{nolan['id']}/progress", {"position": 1290.5, "duration": nolan["duration"], "event": "pause"})
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--autoplay-policy=no-user-gesture-required", "--disable-background-networking", "--disable-sync", "--no-first-run", "--disable-component-update"])
+        browser = p.chromium.launch(executable_path=CHROME, headless=True, args=(["--allow-file-access-from-files"] if INSIDE else []) + ["--autoplay-policy=no-user-gesture-required", "--disable-background-networking", "--disable-sync", "--no-first-run", "--disable-component-update"])
         tv = Remote(browser)
 
         print("Starting up")

@@ -236,6 +236,7 @@
 
     // ── What is shown over the film ───────────────────────────────────────
     function show(stay) {
+      if (closed) return;
       osd.classList.add('show');
       el.classList.add('osd-on');
       if (hideTimer) clearTimeout(hideTimer);
@@ -496,6 +497,7 @@
       if (going && going['catch']) going['catch'](function () { paint(); show(true); });
     });
     video.addEventListener('playing', function () {
+      KT.platform.watching(true);
       wait.classList.remove('show');
       if (!started) {
         started = true;
@@ -507,6 +509,7 @@
       paint();
     });
     video.addEventListener('pause', function () {
+      KT.platform.watching(false);
       if (closed || ended) return;
       report('pause');
       paint();
@@ -543,6 +546,7 @@
     function close(finished) {
       if (closed) return;
       closed = true;
+      KT.platform.watching(false);
       if (hideTimer) clearTimeout(hideTimer);
       if (tick) clearInterval(tick);
       commit.cancel();
@@ -575,6 +579,7 @@
       el: el,
       onKey: onKey,
       onBack: function () { close(); return true; },
+      leave: function () { close(); },
       start: function () {
         F.set(seek, { still: true });
         // Subtitles change between the film's own ticks.

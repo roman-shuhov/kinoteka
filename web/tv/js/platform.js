@@ -74,6 +74,39 @@
     } catch (e) { /* not a Samsung set */ }
   };
 
+  /** Keeps a Samsung set's screen saver away while a film plays (`on`), and lets it come again once it does not.
+   *  Samsung's own script, which does it, is there only in an app that carries these pages itself. */
+  P.watching = function (on) {
+    try {
+      var common = window.webapis && window.webapis.appcommon;
+      if (!common || !common.setScreenSaver) return;
+      var state = common.AppCommonScreenSaverState;
+      common.setScreenSaver(on ? state.SCREEN_SAVER_OFF : state.SCREEN_SAVER_ON, function () {}, function () {});
+    } catch (e) { /* not that kind of set */ }
+  };
+
+  /** Calls `fn(false)` when the set loses its network and `fn(true)` when it has it again. */
+  P.onNetwork = function (fn) {
+    var there = true;
+    var tell = function (now) {
+      if (now === there) return;
+      there = now;
+      fn(now);
+    };
+    try {
+      var net = window.webapis && window.webapis.network;
+      if (net && net.addNetworkStateChangeListener) {
+        net.addNetworkStateChangeListener(function (state) {
+          if (state === net.NetworkState.GATEWAY_DISCONNECTED) tell(false);
+          else if (state === net.NetworkState.GATEWAY_CONNECTED) tell(true);
+        });
+        return;
+      }
+    } catch (e) { /* the browser's own word, then */ }
+    window.addEventListener('offline', function () { tell(false); });
+    window.addEventListener('online', function () { tell(true); });
+  };
+
   /** Leaves the app: back to the television's own screen. */
   P.exit = function () {
     try {

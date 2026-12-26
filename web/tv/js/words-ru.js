@@ -46,6 +46,8 @@
     '{0} watched': 'просмотрено: {0}',
     'One at random': 'Один наугад',
     'Try again': 'Повторить',
+    'The television is not connected to the network.': 'Телевизор не подключён к сети.',
+    'The network is back.': 'Сеть снова есть.',
     'This address is not a Kinoteka server.': 'По этому адресу нет сервера Kinoteka.',
     'This television cannot watch yet': 'Этот телевизор пока не может смотреть',
     'The server asks everyone at home to sign in, and a television cannot. In the web client, under Settings → Access, set “On the home network” to Open or Watch freely.':

@@ -823,6 +823,35 @@ def main():
         check("foreign Host headers are refused", st == 403)
         st, _, _ = call("POST", "/scan", {}, headers={"Origin": "http://evil.example"}, raw=True)
         check("cross-site requests are refused", st == 403)
+        # The screens an app carries inside itself: files on the television, which only watch.
+        file_page, asks = {"Origin": "file://"}, {"Access-Control-Request-Method": "POST"}
+        st, hd, _ = call("OPTIONS", "/devices", headers={**file_page, **asks}, raw=True)
+        check("an app's own page may use the API", st == 204 and hd.get("Access-Control-Allow-Origin") == "*"
+              and "authorization" in (hd.get("Access-Control-Allow-Headers") or ""), f"{st} {hd}")
+        st, hd, body = call("GET", "/auth/me", headers=file_page, raw=True)
+        me = json.loads(body)
+        check("and only watches, paired or not", me["role"] == "viewer" and hd.get("Access-Control-Allow-Origin") == "*", str(me)[:200])
+        check("it changes nothing", call("POST", "/scan", {}, headers=file_page, raw=True)[0] == 403)
+        st, _, body = call("POST", "/devices", {"name": "A set", "platform": "tizen"}, headers=file_page, raw=True)
+        paired = json.loads(body)
+        check("it pairs", st == 200 and bool(paired.get("token")), f"{st} {body[:120]}")
+        for what, headers in (("another site", {"Origin": "http://evil.example"}), ("a frame of any site", {"Origin": "null"})):
+            st, hd, _ = call("OPTIONS", "/devices", headers={**headers, **asks, "Access-Control-Request-Headers": "x-kinoteka-app"}, raw=True)
+            refused = call("POST", "/devices", {"name": "x", "platform": "tizen"}, headers=headers, raw=True)[0]
+            readable = call("GET", "/auth/me", headers=headers, raw=True)[1].get("Access-Control-Allow-Origin")
+            check(f"{what} neither pairs, nor is told it may ask, nor reads an answer",
+                  st >= 400 and hd.get("Access-Control-Allow-Origin") is None and refused == 403 and readable is None, f"{st} {refused} {readable}")
+        st, _, body = call("POST", "/devices", {"name": "An older set", "platform": "tizen"}, headers={"Origin": "null", "X-Kinoteka-App": "tizen"}, raw=True)
+        check("an older set, whose app's page has no origin, pairs by the app's header", st == 200, f"{st} {body[:120]}")
+        for d in call("GET", "/devices")["devices"]:
+            if d["platform"] == "tizen":
+                call("DELETE", f"/devices/{d['id']}")
+        picture = next(m["images"][k] for m in movies.values() for k in ("poster", "backdrop") if m["images"].get(k)).replace("/api/v1", "")
+        joined = picture + ("&" if "?" in picture else "?")
+        rule = lambda path: call("GET", path, raw=True)[1].get("Cross-Origin-Resource-Policy")
+        check("a picture is shown on another page only with the server's pass in its address",
+              (rule(picture), rule(joined + "pass=" + me["pass"]), rule(joined + "pass="), rule(joined + "pass=wrong")) ==
+              ("same-origin", "cross-origin", "same-origin", "same-origin"))
         r = call("GET", f"/items/{movies['Heat']['id']}/fetch/search")
         check("offline mode blocks fetching", r.get("http_error") == 403, str(r)[:120])
         r = call("POST", "/update/check")
@@ -1342,7 +1371,7 @@ def main():
         check("every file the pages name is there, and none of them is anywhere else", len(parts) >= 14 and not missing and not foreign, f"{missing} {foreign}")
         st, hd, hello = dl("GET", "/tv/hello", headers={"Origin": "file://"})
         check("an app's first page, which is a file on the television, may ask whether a server with these pages is here",
-              st == 200 and json.loads(hello) == {"product": "kinoteka", "tv": 1} and hd.get("Access-Control-Allow-Origin") == "*", f"{st} {hello[:120]}")
+              st == 200 and json.loads(hello) == {"product": "kinoteka", "tv": 1, "app": 1} and hd.get("Access-Control-Allow-Origin") == "*", f"{st} {hello[:120]}")
         check("and that is all it is: nothing is taken there", dl("POST", "/tv/hello", "{}", headers={"Content-Type": "application/json"})[0] in (403, 405))
         st, _, client = dl("GET", "/")
         sender = dl("GET", "/js/to-tv.js")[2]

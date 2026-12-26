@@ -652,7 +652,17 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     let (events, plugin_host) = plugins::start(cfg.clone(), db.clone(), plugin_token.clone());
     let scanner = scan::Scanner::start(db.clone(), cfg.clone(), events.clone());
     let hls = media::hls::HlsManager::new(cfg.transcode_dir(), cfg.ffmpeg.clone());
+    // Kept, so that an app's own page goes on showing pictures through a restart of the server.
+    let pass = match db.setting("app.pass").filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => {
+            let p = util::random_hex(16);
+            db.set_setting("app.pass", &p)?;
+            p
+        }
+    };
     let app: api::AppState = Arc::new(api::App {
+        pass,
         images: images::Images::new(cfg.clone()),
         updater: update::Updater::new(cfg.clone(), db.clone()),
         pull: pull::PullManager::start(cfg.clone(), db.clone(), events.clone()),

@@ -97,15 +97,19 @@
   };
 
   // ── Where the server is ─────────────────────────────────────────────────
-  // The pages are the server's own (/tv/), so they ask the address they came from.
+  // Served by the server (/tv/), the pages ask the address they came from. Carried inside an app (Kinoteka for
+  // Samsung televisions), they ask the server its first page found: KT.base then says where that is.
   KT.base = '';
   KT.token = null;
+  // What lets a page that is not the server's own show its pictures and films: the server tells it (auth/me).
+  KT.pass = null;
 
   /** A server path ("/api/v1/images/3") as an address, a picture at the width asked for. */
   KT.url = function (path, width) {
     if (!path) return '';
     var full = /^https?:/.test(path) ? path : KT.base + path;
     if (width) full += (full.indexOf('?') < 0 ? '?' : '&') + 'w=' + width;
+    if (KT.base && KT.pass && full.indexOf(KT.base + '/api/') === 0) full += (full.indexOf('?') < 0 ? '?' : '&') + 'pass=' + KT.pass;
     return full;
   };
 
@@ -119,6 +123,7 @@
       xhr.timeout = options.timeout || 20000;
       xhr.setRequestHeader('Accept', 'application/json');
       if (KT.token && !options.bare) xhr.setRequestHeader('Authorization', 'Bearer ' + KT.token);
+      if (KT.base) xhr.setRequestHeader('X-Kinoteka-App', KT.platform.platformId());
       if (body !== undefined && body !== null) xhr.setRequestHeader('Content-Type', 'application/json');
       xhr.onreadystatechange = function () {
         if (xhr.readyState !== 4) return;

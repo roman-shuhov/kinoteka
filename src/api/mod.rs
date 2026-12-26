@@ -58,6 +58,8 @@ pub struct App {
     pub autofetch: crate::autofetch::AutoFetch,
     /// Decides whether a connection comes from the home network.
     pub access: Access,
+    /// What an app's own page puts in the address of a picture or a film to be allowed to show it (`passed`).
+    pub pass: String,
     /// Televisions, and what plays on them.
     pub cast: Arc<crate::cast::Cast>,
     /// What goes out of each film a browser or an app plays itself.
@@ -204,10 +206,11 @@ async fn tv_index(req_headers: axum::http::HeaderMap) -> Response {
 }
 
 /// `GET /tv/hello`: tells the app on an LG or Samsung television that a Kinoteka server with television pages is at
-/// this address, before the app opens them. The app's own first page is a file on the television, so every origin
-/// may read this; it says nothing but that, not even the server's name.
+/// this address, before the app opens them, and that an app which carries its screens itself may use the API from them
+/// (`app`, see [`Page`]). The app's own first page is a file on the television, so every origin may read this; it says
+/// nothing but that, not even the server's name.
 async fn tv_hello() -> Response {
-    let mut res = Json(json!({ "product": "kinoteka", "tv": 1 })).into_response();
+    let mut res = Json(json!({ "product": "kinoteka", "tv": 1, "app": 1 })).into_response();
     let h = res.headers_mut();
     h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     h.insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
@@ -402,6 +405,70 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The header an app that carries its own screens sends with every call. A web site cannot send it here: a header of
+/// one's own makes a browser ask first (a preflight), and only an app's own page is answered yes.
+const APP_HEADER: &str = "x-kinoteka-app";
+
+/// Whether a request comes from the screens an app carries inside itself (Kinoteka for Samsung televisions): files on
+/// the device, not pages of this server, so what tells our own pages from another site's does not know them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    /// Not an app's own page.
+    Other,
+    /// A page whose origin is a file of the device (`file://`; some sets leave it empty). Browsers never let a web
+    /// page say that of itself (a file opened in one is `null`), so these are also answered as CORS asks.
+    File,
+    /// A page of no origin (`null`) that sent the app's header. Older sets call an app's page that, and so does a
+    /// frame any web site can make: it is let through because it could send the header, and a preflight from `null`
+    /// is never answered yes, so no web site's frame can.
+    Named,
+}
+
+impl Page {
+    fn of(h: &HeaderMap) -> Page {
+        match h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("?")) {
+            Some("file://" | "") => Page::File,
+            Some("null") if h.contains_key(APP_HEADER) => Page::Named,
+            _ => Page::Other,
+        }
+    }
+}
+
+/// Lets a page of another origin read this answer. Never with cookies: `*` rules them out.
+fn readable(res: &mut Response) {
+    let h = res.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-length, content-range, accept-ranges, retry-after"));
+    embeddable(res);
+}
+
+/// Lets a page of another origin show this answer as a picture or a film.
+fn embeddable(res: &mut Response) {
+    res.headers_mut().insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
+}
+
+/// The answer to a browser that asks, before a call from an app's own page, whether it may make it.
+fn preflight() -> Response {
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    let h = res.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, HEAD, POST, PUT, DELETE"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type, range, x-kinoteka-app"));
+    h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    readable(&mut res);
+    res
+}
+
+/// Whether this address of a picture or a film may be shown by a page of another origin. A picture is asked for with
+/// no word of the page it is for, so an app's own page puts the server's `pass` in the address (`GET /auth/me` tells
+/// it, which no other site can read). What a stream's address holds is as hard to guess, and its parts are named in
+/// playlists that know no pass.
+fn passed(app: &App, path: &str, query: Option<&str>) -> bool {
+    if ["/api/v1/hls/", "/api/v1/live/play/", "/api/v1/portal/relay/"].iter().any(|p| path.starts_with(p)) {
+        return true;
+    }
+    query.is_some_and(|q| q.split('&').filter_map(|part| part.strip_prefix("pass=")).any(|p| !p.is_empty() && p == app.pass))
+}
+
 /// How a connection reached the server: over its own TLS, or plain. Set for each connection by the listener.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Transport {
@@ -462,10 +529,29 @@ fn harden(res: &mut Response) {
     }
 }
 
-/// Every request passes here first. In order: where does it come from, is
-/// that allowed at all, was it forged by another site, who is signed in, and
-/// may they do this.
-async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+/// Every request passes here first: [`admit`] says whether it is let in, and what comes back says which pages of
+/// another origin may use it. Those are an app's own page and, in a public demo, any page: everything there is public.
+async fn guard(State(app): State<AppState>, peer: ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if !path.starts_with("/api/") {
+        return admit(app, peer, req, next).await;
+    }
+    let open = app.cfg.demo.is_some() || Page::of(req.headers()) == Page::File;
+    let shown = matches!(*req.method(), Method::GET | Method::HEAD) && passed(&app, path, req.uri().query());
+    let mut res = admit(app, peer, req, next).await;
+    if open {
+        readable(&mut res);
+    } else if shown {
+        embeddable(&mut res);
+    }
+    res
+}
+
+/// In order: where does a request come from, is that allowed at all, was it
+/// forged by another site, who is signed in, and may they do this.
+async fn admit(app: AppState, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+    let page = Page::of(req.headers());
+    let asking = *req.method() == Method::OPTIONS && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let path = req.uri().path().to_string();
     let is_api = path == "/api" || path.starts_with("/api/");
@@ -498,6 +584,9 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         seen.https = true;
     }
     if let (Some(demo), false) = (&app.cfg.demo, plugin) {
+        if asking && is_api {
+            return preflight();
+        }
         return demo_guard(demo, seen, req, next, &path, is_api).await;
     }
     let modes = app.auth.modes();
@@ -524,9 +613,13 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         }
     }
 
-    // Requests that change state must come from our own pages (or from a
-    // non-browser client, which sends neither header).
-    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+    if asking && is_api && page == Page::File {
+        return preflight();
+    }
+
+    // Requests that change state must come from our own pages, an app's own
+    // among them (or from a non-browser client, which sends neither header).
+    if page == Page::Other && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         let cross = match req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
             Some(origin) => !origin.split("://").nth(1).unwrap_or(origin).eq_ignore_ascii_case(host.trim()),
             None => req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site"),
@@ -560,6 +653,8 @@ async fn guard(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
         (None, true, Home::Watch) => Some(Role::Viewer),
         _ => None,
     };
+    // An app's own page only ever watches, before it is paired too.
+    let role = if page == Page::Other || plugin { role } else { role.map(|_| Role::Viewer) };
     let pattern = req.extensions().get::<MatchedPath>().map(|m| m.as_str().to_string());
     let denied = match (need(req.method(), pattern.as_deref(), &path), role) {
         (Need::Anyone, _) => None,
@@ -853,6 +948,28 @@ mod tests {
         assert!(html.contains("href=\"tv.css?v="), "{html}");
         assert!(!html.contains("src=\"js/ui.js\""), "{html}");
         assert!(html.contains("href=\"img/mark.svg\""), "only scripts and style sheets: {html}");
+    }
+
+    #[test]
+    fn an_apps_own_page_is_told_from_a_web_sites() {
+        let of = |headers: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (name, value) in headers {
+                h.insert(*name, HeaderValue::from_static(value));
+            }
+            Page::of(&h)
+        };
+        // A Samsung set says a file of its own asks; older ones leave the origin empty.
+        assert_eq!(of(&[("origin", "file://")]), Page::File);
+        assert_eq!(of(&[("origin", "")]), Page::File);
+        // "null" is what a frame of any web site can say as well: only the app's header, which such a frame would have
+        // to ask leave for, tells them apart.
+        assert_eq!(of(&[("origin", "null")]), Page::Other);
+        assert_eq!(of(&[("origin", "null"), (APP_HEADER, "tizen")]), Page::Named);
+        // A web site stays one, whatever else it says.
+        assert_eq!(of(&[("origin", "https://evil.example"), (APP_HEADER, "tizen")]), Page::Other);
+        assert_eq!(of(&[("origin", "http://file://"), (APP_HEADER, "tizen")]), Page::Other);
+        assert_eq!(of(&[(APP_HEADER, "tizen")]), Page::Other);
     }
 
     #[test]
