@@ -193,7 +193,7 @@
       // Coming into a bar or a row from elsewhere, go back to where it was left.
       var group = KT.closest(target, '.fg');
       if (group && group !== KT.closest(cur, '.fg')) {
-        var lead = group.querySelector('.f.lead');
+        var lead = leadOf(group);
         if (usable(group._last) && group.contains(group._last)) target = group._last;
         else if (usable(lead)) target = lead;
       }
@@ -201,6 +201,17 @@
     return F.set(target);
   }
   F.move = move;
+
+  /** Where a group is entered the first time: its own `.lead`, never that of a row inside it. (A page is a group
+   *  with rows in it: taking a row's start for the page's sent the remote back up into the row it was leaving, so
+   *  what stood under a row of chips or of things to go on with could not be reached.) */
+  function leadOf(group) {
+    var marked = group.querySelectorAll('.f.lead');
+    for (var i = 0; i < marked.length; i++) {
+      if (KT.closest(marked[i], '.fg') === group) return marked[i];
+    }
+    return null;
+  }
 
   /** Runs what the picked-out thing does. */
   F.act = function (el) {

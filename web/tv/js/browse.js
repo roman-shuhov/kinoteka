@@ -43,13 +43,17 @@
     var sortBtn = KT.button('', function () { pickSort(); }, 'tool');
     var lucky = KT.button(t('I’m lucky'), function () { feelLucky(); }, 'tool');
     var groupBtn = KT.button('', function () { pickGroup(); }, 'tool off');
+    // Search looks through the library; with the provider's library on the screen, through that (where it searches).
+    var onlineSearches = KT.store.get('onlineSearches', false);
+    function searchesOnline() { return mode === 'online' && onlineSearches; }
+    var searchBtn = KT.button(t('Search'), function () { KT.nav.open(KT.searchPage({ online: searchesOnline() })); }, 'tool');
     var bar = h('div', { 'class': 'bar fg' },
       h('div', { 'class': 'brand' }, h('i', { 'class': 'logo' }), h('b', {}, 'Kinoteka')),
       h('div', { 'class': 'tabs' }, tab('movies', 'Movies'), tab('shows', 'Shows'), tab('collections', 'Collections'),
         tab('calendar', 'Calendar'), tab('live', 'Live TV'), tab('online', 'Online')),
       h('div', { 'class': 'tools' },
         goOn,
-        KT.button(t('Search'), function () { KT.nav.open(KT.searchPage()); }, 'tool'),
+        searchBtn,
         sortBtn, lucky, groupBtn,
         KT.button(t('Settings'), function () { KT.nav.open(KT.settingsPage()); }, 'tool')));
     p.el.insertBefore(bar, p.view);
@@ -79,23 +83,28 @@
       KT.toggle(lucky, 'off', !titles);
       KT.toggle(groupBtn, 'off', mode !== 'live' || liveGroups.length < 2);
       groupBtn.textContent = liveGroup === null ? t('All channels') : (liveGroup || t('Other channels'));
+      searchBtn.textContent = searchesOnline() ? t('Search Online') : t('Search');
       sortBtn.textContent = t(sortOf().label);
       KT.toggle(goOn, 'off', resume.length === 0);
       goOn.textContent = t('Continue') + ' · ' + resume.length;
       fitBar();
     }
 
-    /** Keeps the bar inside the screen: when its words are too long for it, the gaps close up, and if that is
-     *  not enough the name beside the mark goes. */
+    /** Keeps the bar inside the screen: when its words are too long for it, the gaps close up; if that is not
+     *  enough the name beside the mark goes; and if that is not either (long words, and every tab a server can
+     *  have), the words are set a size smaller. */
     function fitBar() {
       var last = bar.lastChild.lastChild;
       var edge = bar.clientWidth - parseFloat(window.getComputedStyle(bar).paddingRight || '0');
       var over = function () { return !!last && last.offsetLeft + last.offsetWidth > edge + 1; };
       bar.classList.remove('tight');
       bar.classList.remove('tighter');
+      bar.classList.remove('tightest');
       if (!over()) return;
       bar.classList.add('tight');
-      if (over()) bar.classList.add('tighter');
+      if (!over()) return;
+      bar.classList.add('tighter');
+      if (over()) bar.classList.add('tightest');
     }
 
     // ── Films and shows ───────────────────────────────────────────────────
@@ -277,7 +286,11 @@
         return KT.api('GET', 'portal/root');
       }).then(function (root) {
         KT.busy(false);
+        // Whether the provider's library searches: the bar's Search then looks through it while this tab shows.
+        onlineSearches = root.search !== false;
+        KT.store.set('onlineSearches', onlineSearches);
         if (mine !== generation) return;
+        paintBar();
         F.slide(p.inner, 0, 0);
         KT.clear(p.inner);
         if (going.length) {

@@ -4,12 +4,17 @@
 //!
 //! A film the library does not have can be looked at before it is pinned (`film`): what TMDB tells about it, and its
 //! trailer, which the server starts pulling the moment the film is looked at (`pull::PullManager::look_at`).
+//!
+//! The calendar is of films unless it is asked for shows (`kind=show`): then every stretch counts and lists the shows
+//! that first aired in it, TMDB's and the library's own, narrowed down the same ways. A show is looked at like a
+//! film, trailer and all; it is not pinned (a pin is a film's), and a country means where a show was made, since a
+//! show has no day of its own in each country's cinemas.
 
 use super::{blocking, AppState};
 use crate::auth::Who;
 use crate::error::{AppError, Result};
 use crate::model;
-use crate::tmdb::Tmdb;
+use crate::tmdb::{Kind, Tmdb};
 use crate::util::now;
 use axum::extract::{Path, Query, Request, State};
 use axum::response::{IntoResponse, Response};
@@ -50,9 +55,42 @@ pub struct Filters {
     /// Words of a title.
     #[serde(default)]
     q: Option<String>,
+    /// `show` for the calendar of shows; films without it.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// What a calendar is of, as a query string says it: shows for `show` (or `shows`, or TMDB's own `tv`), films otherwise.
+fn kind_of(text: Option<&str>) -> Kind {
+    match text.map(str::trim) {
+        Some("show" | "shows" | "tv") => Kind::Tv,
+        _ => Kind::Movie,
+    }
+}
+
+/// The word for it in an answer, and in the library: `movie` or `show`.
+fn word_of(of: Kind) -> &'static str {
+    match of {
+        Kind::Movie => "movie",
+        Kind::Tv => "show",
+    }
+}
+
+/// The number a look at a title goes by where trailers are pulled (`pull::PullManager::look_at`): TMDB's own for a
+/// film, and the same below nought for a show, since TMDB counts its films and its shows apart.
+fn look_of(of: Kind, tmdb: i64) -> i64 {
+    match of {
+        Kind::Movie => tmdb,
+        Kind::Tv => -tmdb,
+    }
 }
 
 impl Filters {
+    /// Films, or shows.
+    fn of(&self) -> Kind {
+        kind_of(self.kind.as_deref())
+    }
+
     fn region(&self) -> Option<String> {
         let c = self.country.as_deref()?.trim();
         (c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic())).then(|| c.to_ascii_uppercase())
@@ -91,11 +129,12 @@ impl Filters {
 
     /// The part of a kept answer's name these filters make.
     fn key(&self) -> String {
+        let of = if self.of() == Kind::Tv { "shows:" } else { "" };
         if self.listed() {
             let words = self.words().map(|w| crate::util::search_key(&[Some(&w)])).unwrap_or_default();
-            format!("list:{}:{}:{words}", self.actor().unwrap_or(0), self.director().unwrap_or(0))
+            format!("{of}list:{}:{}:{words}", self.actor().unwrap_or(0), self.director().unwrap_or(0))
         } else {
-            format!("all:{}", self.region().unwrap_or_default())
+            format!("{of}all:{}", self.region().unwrap_or_default())
         }
     }
 
@@ -166,24 +205,29 @@ fn ranges(text: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// The library's films that came out in a stretch (`?1` to `?2`): by the day they came out, or, for a film without
-/// one, by its year where the stretch holds the whole year. Where asked, only an actor's (`?3`, TMDB's id), a
-/// director's (`?4`) and those whose title has the words (`?5`, as `LIKE` takes them).
-fn own_condition() -> String {
+/// The library's films that came out in a stretch (`?1` to `?2`), or its shows that first aired in it: by the day,
+/// or, for a title without one, by its year where the stretch holds the whole year. Where asked, only an actor's
+/// (`?3`, TMDB's id), a director's (`?4`; of a show, whoever directed or created it) and those whose title has the
+/// words (`?5`, as `LIKE` takes them).
+fn own_condition(of: Kind) -> String {
+    let (kind, directed) = match of {
+        Kind::Movie => ("movie", "cr.role='director'"),
+        Kind::Tv => ("show", "cr.role IN ('director', 'creator')"),
+    };
     format!(
-        "i.kind='movie' AND i.hidden=0 AND i.wanted=0 AND {} AND (i.release_date BETWEEN ?1 AND ?2
+        "i.kind='{kind}' AND i.hidden=0 AND i.wanted=0 AND {} AND (i.release_date BETWEEN ?1 AND ?2
            OR (i.release_date IS NULL AND i.year IS NOT NULL AND printf('%04d-01-01', i.year) >= ?1 AND printf('%04d-12-31', i.year) <= ?2))
          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM credits cr JOIN people pe ON pe.id=cr.person_id
                                    WHERE cr.item_id=i.id AND cr.role='actor' AND pe.tmdb_id=?3))
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM credits cr JOIN people pe ON pe.id=cr.person_id
-                                   WHERE cr.item_id=i.id AND cr.role='director' AND pe.tmdb_id=?4))
+                                   WHERE cr.item_id=i.id AND {directed} AND pe.tmdb_id=?4))
          AND (?5 IS NULL OR kt_fold(i.title) LIKE ?5 ESCAPE '\\' OR kt_fold(COALESCE(i.original_title, '')) LIKE ?5 ESCAPE '\\')",
         model::not_a_copy("i")
     )
 }
 
 fn own_counts(conn: &Connection, ranges: &[(String, String)], f: &Filters) -> rusqlite::Result<Vec<i64>> {
-    let mut stmt = conn.prepare(&format!("SELECT COUNT(*) FROM items i WHERE {}", own_condition()))?;
+    let mut stmt = conn.prepare(&format!("SELECT COUNT(*) FROM items i WHERE {}", own_condition(f.of())))?;
     let [actor, director, like] = f.own_args();
     ranges.iter().map(|(from, to)| stmt.query_row(params![from, to, actor, director, like], |r| r.get(0))).collect()
 }
@@ -208,6 +252,7 @@ fn tmdb_counts(app: &AppState, ranges: &[(String, String)], f: &Filters) -> (Vec
     };
     let region = f.region();
     let key = f.key();
+    let of = f.of();
     let mut out: Vec<Option<i64>> = vec![None; ranges.len()];
     let mut note = None;
     let wanted: Vec<usize> = (0..ranges.len())
@@ -229,7 +274,7 @@ fn tmdb_counts(app: &AppState, ranges: &[(String, String)], f: &Filters) -> (Vec
                 .map(|&n| {
                     let (tmdb, region) = (&tmdb, region.as_deref());
                     let (from, to) = &ranges[n];
-                    scope.spawn(move || (n, tmdb.releases(from, to, region, 1)))
+                    scope.spawn(move || (n, stretch_of(tmdb, of, from, to, region, 1)))
                 })
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
@@ -251,24 +296,58 @@ fn tmdb_counts(app: &AppState, ranges: &[(String, String)], f: &Filters) -> (Vec
     (out, note)
 }
 
-/// The films of a list: an actor's parts, a director's films (those of both, where both are asked), or, without
+/// A stretch's titles as TMDB lists them, a page of twenty: films by the day they came out (`Tmdb::releases`), or
+/// shows by the day they first aired (`Tmdb::premieres`), named as films are.
+fn stretch_of(tmdb: &Tmdb, of: Kind, from: &str, to: &str, region: Option<&str>, page: u32) -> Result<Value> {
+    match of {
+        Kind::Movie => tmdb.releases(from, to, region, page),
+        Kind::Tv => {
+            let mut answer = tmdb.premieres(from, to, region, page)?;
+            if let Some(results) = answer["results"].as_array_mut() {
+                results.iter_mut().for_each(as_film);
+            }
+            Ok(answer)
+        }
+    }
+}
+
+/// Names a show as TMDB lists it the way it names a film: its `name` as `title`, its `original_name` as
+/// `original_title`, and the day it first aired as `release_date`, so that the rest reads either alike.
+fn as_film(show: &mut Value) {
+    for (films, shows) in [("title", "name"), ("original_title", "original_name"), ("release_date", "first_air_date")] {
+        if show[films].is_null() {
+            show[films] = show[shows].take();
+        }
+    }
+}
+
+/// The titles of a list: an actor's parts, a director's films (those of both, where both are asked), or, without
 /// either, those TMDB's search finds for the words; with words beside a person, theirs whose title has them. Each once,
-/// with the day it first came out. Kept a day.
+/// with the day it first came out. Of shows: those someone plays in, and those they directed or created. Kept a day.
 fn listed_films(app: &AppState, f: &Filters, lang: &str) -> Result<Vec<Value>> {
     let key = format!("{}:{lang}", f.key());
     if let Some(v) = kept(&key) {
         return Ok(v.as_array().cloned().unwrap_or_default());
     }
     let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(lang);
+    let of = f.of();
+    let theirs = |id: i64| match of {
+        Kind::Movie => tmdb.person_films(id),
+        Kind::Tv => tmdb.person_shows(id),
+    };
+    let directed = |c: &Value| matches!((of, c["job"].as_str()), (_, Some("Director")) | (Kind::Tv, Some("Creator")));
     let mut lists: Vec<Vec<Value>> = Vec::new();
     if let Some(id) = f.actor() {
-        let answer = tmdb.person_films(id)?;
+        let answer = theirs(id)?;
         lists.push(answer["cast"].as_array().cloned().unwrap_or_default());
     }
     if let Some(id) = f.director() {
-        let answer = tmdb.person_films(id)?;
+        let answer = theirs(id)?;
         let crew = answer["crew"].as_array().cloned().unwrap_or_default();
-        lists.push(crew.into_iter().filter(|c| c["job"].as_str() == Some("Director")).collect());
+        lists.push(crew.into_iter().filter(directed).collect());
+    }
+    if of == Kind::Tv {
+        lists.iter_mut().flatten().for_each(as_film);
     }
     let words = f.words();
     let mut list: Vec<Value> = match lists.len() {
@@ -276,7 +355,15 @@ fn listed_films(app: &AppState, f: &Filters, lang: &str) -> Result<Vec<Value>> {
             let words = words.clone().unwrap_or_default();
             let mut found = Vec::new();
             for page in 1..=SEARCH_PAGES {
-                let answer = tmdb.search_movies(&words, page)?;
+                let mut answer = match of {
+                    Kind::Movie => tmdb.search_movies(&words, page)?,
+                    Kind::Tv => tmdb.search_shows(&words, page)?,
+                };
+                if of == Kind::Tv {
+                    if let Some(results) = answer["results"].as_array_mut() {
+                        results.iter_mut().for_each(as_film);
+                    }
+                }
                 let results = answer["results"].as_array().cloned().unwrap_or_default();
                 let last = results.is_empty() || answer["total_pages"].as_u64().unwrap_or(1) <= u64::from(page);
                 found.extend(results);
@@ -325,7 +412,8 @@ pub struct CountsQuery {
 
 /// How many films came out in each stretch asked: `tmdb`, TMDB's count (rough, and `null` where it could not be
 /// asked), and `own`, the library's; narrowed down as `Filters` say. `country` is the country whose dates were gone
-/// by, `null` where films go by the day they first came out anywhere.
+/// by, `null` where films go by the day they first came out anywhere. Asked for shows (`kind=show`), how many first
+/// aired in each stretch, and `country` is where those counted were made.
 pub async fn counts(State(app): State<AppState>, Query(q): Query<CountsQuery>) -> Result<Json<Value>> {
     let ranges = ranges(&q.ranges)?;
     let filters = q.filters;
@@ -337,7 +425,7 @@ pub async fn counts(State(app): State<AppState>, Query(q): Query<CountsQuery>) -
         .zip(own.iter().zip(tmdb.iter()))
         .map(|((from, to), (own, tmdb))| json!({ "from": from, "to": to, "own": own, "tmdb": tmdb }))
         .collect();
-    Ok(Json(json!({ "counts": counts, "tmdb_note": note, "country": filters.dates_of() })))
+    Ok(Json(json!({ "kind": word_of(filters.of()), "counts": counts, "tmdb_note": note, "country": filters.dates_of() })))
 }
 
 #[derive(Deserialize)]
@@ -348,8 +436,6 @@ pub struct FilmsQuery {
     filters: Filters,
 }
 
-/// The films of a stretch: the library's own (`own`, in the order they came out) and TMDB's best known
-/// (`films`, each with the library's title where the library has it), with how many TMDB knows in all.
 #[derive(Deserialize)]
 pub struct PinFilm {
     tmdb: i64,
@@ -381,18 +467,22 @@ pub async fn unpin_film(State(app): State<AppState>, Extension(who): Extension<W
     Ok(Json(json!({ "ok": true })))
 }
 
+/// The films of a stretch: the library's own (`own`, in the order they came out) and TMDB's best known
+/// (`films`, each with the library's title where the library has it), with how many TMDB knows in all. Asked for
+/// shows (`kind=show`), the shows that first aired in it, told the same way; `kind` says which the answer is of.
 pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, Query(q): Query<FilmsQuery>) -> Result<Json<Value>> {
     let (from, to) = match (day(&q.from), day(&q.to)) {
         (Some(from), Some(to)) if from <= to => (from, to),
         _ => return Err(AppError::bad("from and to are days, YYYY-MM-DD, the first not after the second")),
     };
     let filters = q.filters;
+    let of = filters.of();
     let own = blocking(|| -> Result<Vec<model::ItemSummary>> {
         let c = app.db.get()?;
         let [actor, director, like] = filters.own_args();
         Ok(model::select_items(
             &c,
-            &format!("WHERE {} ORDER BY COALESCE(i.release_date, printf('%04d-12-31', i.year)), i.sort_title", own_condition()),
+            &format!("WHERE {} ORDER BY COALESCE(i.release_date, printf('%04d-12-31', i.year)), i.sort_title", own_condition(of)),
             &[from.clone().into(), to.clone().into(), actor, director, like],
         )?)
     })?;
@@ -417,7 +507,7 @@ pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, 
                 let mut list: Vec<Value> = Vec::new();
                 let mut total = None;
                 for page in 1..=FILM_PAGES {
-                    let v = tmdb.releases(&f, &t, region.as_deref(), page)?;
+                    let v = stretch_of(&tmdb, of, &f, &t, region.as_deref(), page)?;
                     total = total.or(v["total_results"].as_i64());
                     let results = v["results"].as_array().cloned().unwrap_or_default();
                     let last = results.is_empty() || v["total_pages"].as_u64().unwrap_or(1) <= u64::from(page);
@@ -439,14 +529,15 @@ pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, 
         Err(e) => (Vec::new(), None, Some(e.message())),
     };
     // Which of TMDB's films the library has, or has pinned: those open their page. A pinned film is not the library's
-    // own: it stays among TMDB's, marked as pinned.
+    // own: it stays among TMDB's, marked as pinned. (TMDB counts its films and its shows apart, so the kind is asked.)
     let ids: Vec<i64> = list.iter().filter_map(|f| f["id"].as_i64()).collect();
     let mine: HashMap<i64, (i64, bool)> = blocking(|| -> Result<HashMap<i64, (i64, bool)>> {
         let c = app.db.get()?;
         let mut stmt = c.prepare(&format!(
             "SELECT i.tmdb_id, i.id, i.wanted FROM items i
-             WHERE i.kind='movie' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))
+             WHERE i.kind='{}' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))
              ORDER BY i.wanted DESC",
+            word_of(of),
             model::not_a_copy("i")
         ))?;
         let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
@@ -474,10 +565,11 @@ pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, 
         })
         .collect();
     Ok(Json(json!({
+        "kind": word_of(of),
         "from": from, "to": to, "own": own, "films": films, "count": total, "tmdb_note": note, "country": filters.dates_of(),
         // Whoever may watch may pin one of these films, but a guest's phone, and where nothing may be fetched (offline, or
-        // the public demo).
-        "can_pin": !app.cfg.offline && !who.is_guest(),
+        // the public demo). A show is not pinned: a pin is a film's.
+        "can_pin": of == Kind::Movie && !app.cfg.offline && !who.is_guest(),
     })))
 }
 
@@ -488,6 +580,9 @@ pub struct PeopleQuery {
     /// `actor` or `director`: who is wanted, and listed first.
     #[serde(default)]
     role: Option<String>,
+    /// `show` where the calendar is of shows: the library's shows are counted, not its films.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// People to narrow the calendar to, for a name being typed: the library's own first (those whose TMDB id a fetch
@@ -516,18 +611,26 @@ pub async fn people(State(app): State<AppState>, Query(q): Query<PeopleQuery>) -
         return Ok(Json(json!({ "people": [], "tmdb_note": null })));
     }
     let role = if q.role.as_deref() == Some("director") { "director" } else { "actor" };
+    let of = kind_of(q.kind.as_deref());
+    // Of a show, whoever created it counts with whoever directed it, as on the calendar itself.
+    let roles = match (of, role) {
+        (Kind::Tv, "director") => "cr.role IN ('director', 'creator')",
+        (_, "director") => "cr.role='director'",
+        _ => "cr.role='actor'",
+    };
     let like = format!("%{}%", like_escape(&crate::util::search_key(&[Some(&words)])));
     let mine: Vec<Value> = blocking(|| -> Result<Vec<Value>> {
         let c = app.db.get()?;
         let mut stmt = c.prepare(&format!(
             "SELECT pe.tmdb_id, MIN(pe.name), MAX(pe.id * (pe.image IS NOT NULL)), COUNT(DISTINCT cr.item_id)
                FROM people pe JOIN credits cr ON cr.person_id=pe.id JOIN items i ON i.id=cr.item_id
-              WHERE pe.tmdb_id IS NOT NULL AND cr.role=?1 AND kt_fold(pe.name) LIKE ?2 ESCAPE '\\'
-                AND i.kind='movie' AND i.hidden=0 AND {}
+              WHERE pe.tmdb_id IS NOT NULL AND {roles} AND kt_fold(pe.name) LIKE ?1 ESCAPE '\\'
+                AND i.kind='{}' AND i.hidden=0 AND {}
               GROUP BY pe.tmdb_id ORDER BY COUNT(DISTINCT cr.item_id) DESC, MAX(pe.popularity) DESC LIMIT 8",
+            word_of(of),
             model::not_a_copy("i")
         ))?;
-        let rows = stmt.query_map(params![role, like], |r| {
+        let rows = stmt.query_map(params![like], |r| {
             let face: i64 = r.get(2)?;
             Ok(json!({
                 "tmdb": r.get::<_, i64>(0)?,
@@ -575,8 +678,20 @@ pub async fn people(State(app): State<AppState>, Query(q): Query<PeopleQuery>) -
 
 /// What a look at a film shows of TMDB's answer about it (`Tmdb::film_at_a_glance`): its names, its story and
 /// tagline (the English ones where the language asked in has none), the day it comes out, its length, genres, score
-/// and rating, its poster and backdrop, who directed it and the first of its cast.
-fn glance(details: &Value) -> Value {
+/// and rating, its poster and backdrop, who directed it and the first of its cast. Of a show
+/// (`Tmdb::show_at_a_glance`) the same, with the day it first aired, an episode's length, who created it
+/// (`creators`, where a film has `directors`), how many seasons and episodes it has, and who shows it (`networks`).
+fn glance(details: &Value, of: Kind) -> Value {
+    let named;
+    let details = match of {
+        Kind::Movie => details,
+        Kind::Tv => {
+            let mut show = details.clone();
+            as_film(&mut show);
+            named = show;
+            &named
+        }
+    };
     let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let english = crate::tmdb::english(details);
     let or_english = |field: &str| text(&details[field]).or_else(|| english.and_then(|e| text(&e[field])));
@@ -588,10 +703,15 @@ fn glance(details: &Value) -> Value {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let directors: Vec<String> = list(&details["credits"]["crew"])
         .iter()
-        .filter(|c| c["job"].as_str() == Some("Director"))
+        .filter(|c| of == Kind::Movie && c["job"].as_str() == Some("Director"))
         .filter_map(|c| text(&c["name"]))
         .take(3)
         .collect();
+    let names = |v: &Value| list(v).iter().filter_map(|c| text(&c["name"])).take(3).collect::<Vec<_>>();
+    let (runtime, certification) = match of {
+        Kind::Movie => (&details["runtime"], crate::tmdb::movie_certification(details)),
+        Kind::Tv => (&details["episode_run_time"][0], crate::tmdb::tv_certification(details)),
+    };
     let cast: Vec<Value> = list(&details["credits"]["cast"])
         .iter()
         .filter_map(|c| {
@@ -601,42 +721,74 @@ fn glance(details: &Value) -> Value {
         .collect();
     let title = text(&details["title"]).or_else(|| text(&details["original_title"]));
     json!({
+        "kind": word_of(of),
         "tmdb": details["id"].as_i64(),
         "original_title": text(&details["original_title"]).filter(|o| Some(o) != title.as_ref()),
         "title": title,
         "tagline": or_english("tagline"),
         "overview": or_english("overview"),
         "date": text(&details["release_date"]),
-        "runtime": details["runtime"].as_i64().filter(|minutes| *minutes > 0),
+        "runtime": runtime.as_i64().filter(|minutes| *minutes > 0),
         "genres": list(&details["genres"]).iter().filter_map(|g| text(&g["name"])).collect::<Vec<_>>(),
         "rating": details["vote_average"].as_f64().filter(|r| *r > 0.0),
         "votes": details["vote_count"].as_i64().unwrap_or(0),
-        "certification": crate::tmdb::movie_certification(details),
+        "certification": certification,
         "poster": picture(&details["poster_path"], "w342"),
         "backdrop": picture(&details["backdrop_path"], "w780"),
         "directors": directors,
+        "creators": if of == Kind::Tv { names(&details["created_by"]) } else { Vec::new() },
+        "seasons": details["number_of_seasons"].as_i64().filter(|n| of == Kind::Tv && *n > 0),
+        "episodes": details["number_of_episodes"].as_i64().filter(|n| of == Kind::Tv && *n > 0),
+        "networks": if of == Kind::Tv { names(&details["networks"]) } else { Vec::new() },
         "cast": cast,
     })
 }
 
 /// What is said of a film rated for older than the adult PIN lets through, in place of its trailer.
 const ASKS_FOR_PIN: &str = "This film asks for the PIN: pin it, and its trailer plays from its page.";
+/// The same of a show, which is not pinned.
+const SHOW_ASKS_FOR_PIN: &str = "This show asks for the PIN, so its trailer does not play here.";
 
-/// TMDB's answer about one film (`Tmdb::film_at_a_glance`) in a language, kept for a day. Blocking.
-fn film_details(app: &AppState, tmdb: i64, lang: &str) -> Result<Value> {
-    let key = format!("film:{tmdb}:{lang}");
+/// What is said in place of a trailer that the adult PIN holds back.
+fn asks_for_pin_text(of: Kind) -> &'static str {
+    match of {
+        Kind::Movie => ASKS_FOR_PIN,
+        Kind::Tv => SHOW_ASKS_FOR_PIN,
+    }
+}
+
+/// TMDB's answer about one film (`Tmdb::film_at_a_glance`) or one show (`Tmdb::show_at_a_glance`) in a language,
+/// kept for a day. Blocking.
+fn film_details(app: &AppState, of: Kind, tmdb: i64, lang: &str) -> Result<Value> {
+    let key = format!("{}:{tmdb}:{lang}", if of == Kind::Tv { "show" } else { "film" });
     if let Some(v) = kept(&key) {
         return Ok(v);
     }
-    let v = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(lang).film_at_a_glance(tmdb)?;
+    let asked = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(lang);
+    let v = match of {
+        Kind::Movie => asked.film_at_a_glance(tmdb)?,
+        Kind::Tv => asked.show_at_a_glance(tmdb)?,
+    };
     keep(key, "9999-12-31", v.clone());
     Ok(v)
 }
 
 /// Whether a film the library does not have is rated for older than the adult PIN lets through (`limit`: its age, or
 /// none while no PIN is set). Nothing of such a film plays before it is pinned: pinned, its page asks for the PIN.
-fn rated_past(limit: Option<u8>, details: &Value) -> bool {
-    limit.is_some_and(|limit| crate::pin::locks(limit, crate::tmdb::movie_certification(details).as_deref(), false, None, false))
+/// A show goes by its own rating (TV-14, TV-MA), and plays nothing here at all.
+fn rated_past(limit: Option<u8>, details: &Value, of: Kind) -> bool {
+    let rated = match of {
+        Kind::Movie => crate::tmdb::movie_certification(details),
+        Kind::Tv => crate::tmdb::tv_certification(details),
+    };
+    limit.is_some_and(|limit| crate::pin::locks(limit, rated.as_deref(), false, None, false))
+}
+
+/// What a look at one title is of: `kind=show` for a show, a film without it.
+#[derive(Deserialize, Default)]
+pub struct OneQuery {
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// `GET /calendar/films/{tmdb}`: one film TMDB knows, for a look at it before it is pinned. What TMDB tells about it
@@ -645,20 +797,30 @@ fn rated_past(limit: Option<u8>, details: &Value) -> bool {
 /// `queued`, `running` (with `percent`), `ready` (with `url`, the trailer itself), `failed` (with `why`), or `none`
 /// where TMDB lists no trailer, nothing can be pulled or the film is rated for older than the adult PIN lets through
 /// (`why` says so), or the library has the film. Asked again, it says how far the trailer is; TMDB's answer is kept
-/// for a day.
-pub async fn film(State(app): State<AppState>, Extension(who): Extension<Who>, Path(tmdb): Path<i64>) -> Result<Json<Value>> {
+/// for a day. With `kind=show` the same of a show TMDB knows: its trailer is pulled for whoever may pin a film, and
+/// `can_pin` is false, since a show is not pinned.
+pub async fn film(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Path(tmdb): Path<i64>,
+    Query(one): Query<OneQuery>,
+) -> Result<Json<Value>> {
     let downloader = app.probed_tools().await.ytdlp.is_some();
-    let may_pin = !app.cfg.offline && !who.is_guest();
+    let of = kind_of(one.kind.as_deref());
+    // Whoever may pin a film may have a trailer pulled for a look, at a film or at a show.
+    let may_pull = !app.cfg.offline && !who.is_guest();
+    let may_pin = may_pull && of == Kind::Movie;
     let out = tokio::task::spawn_blocking(move || -> Result<Value> {
         let lang = language(&app);
-        let details = film_details(&app, tmdb, &lang)?;
-        let mut out = glance(&details);
+        let details = film_details(&app, of, tmdb, &lang)?;
+        let mut out = glance(&details, of);
         // The library's own title of it, where it has the film or has it pinned; the film itself before its pin.
         let mine: Option<(i64, bool)> = {
             let c = app.db.get()?;
             let found = c.query_row(
                 &format!(
-                    "SELECT i.id, i.wanted FROM items i WHERE i.kind='movie' AND i.hidden=0 AND {} AND i.tmdb_id=?1 ORDER BY i.wanted, i.id LIMIT 1",
+                    "SELECT i.id, i.wanted FROM items i WHERE i.kind='{}' AND i.hidden=0 AND {} AND i.tmdb_id=?1 ORDER BY i.wanted, i.id LIMIT 1",
+                    word_of(of),
                     model::not_a_copy("i")
                 ),
                 [tmdb],
@@ -676,23 +838,29 @@ pub async fn film(State(app): State<AppState>, Extension(who): Extension<Who>, P
         // Its trailer: the best TMDB lists, as a pin would get first. Pulled for whoever may pin a film the library lacks.
         let trailer = crate::pull::video_refs(&details["videos"], &lang).into_iter().find(|v| v.extra_type == "trailer");
         // A film rated for older than the adult PIN lets through plays nothing here: once pinned, its page asks for the PIN.
-        let asks_for_pin = rated_past(crate::pin::limit(), &details);
+        let asks_for_pin = rated_past(crate::pin::limit(), &details, of);
+        // Whether TMDB lists a trailer at all: said where none is offered, so that "none" can be told from "not for you".
+        let listed = trailer.is_some();
         out["trailer"] = match trailer {
-            Some(_) if may_pin && mine.is_none() && asks_for_pin => {
-                json!({ "state": "none", "why": ASKS_FOR_PIN })
+            Some(_) if may_pull && mine.is_none() && asks_for_pin => {
+                json!({ "state": "none", "why": asks_for_pin_text(of) })
             }
-            Some(video) if may_pin && mine.is_none() && downloader => {
+            Some(video) if may_pull && mine.is_none() && downloader => {
                 let title = out["title"].as_str().unwrap_or_default().to_string();
-                match app.pull.look_at(tmdb, &title, &video) {
+                match app.pull.look_at(look_of(of, tmdb), &title, &video) {
                     Ok(look) => json!({
                         "state": look.state, "percent": look.percent, "name": look.name, "why": look.error,
-                        "url": (look.state == "ready").then(|| format!("/api/v1/calendar/films/{tmdb}/trailer?v={}", crate::util::url_encode(&look.key))),
+                        "url": (look.state == "ready").then(|| format!(
+                            "/api/v1/calendar/films/{tmdb}/trailer?v={}{}",
+                            crate::util::url_encode(&look.key),
+                            if of == Kind::Tv { "&kind=show" } else { "" }
+                        )),
                     }),
                     Err(e) => json!({ "state": "none", "why": e.message() }),
                 }
             }
-            Some(_) if may_pin && mine.is_none() => json!({ "state": "none", "why": "yt-dlp is not installed on the server, so no videos can be pulled" }),
-            _ => json!({ "state": "none" }),
+            Some(_) if may_pull && mine.is_none() => json!({ "state": "none", "why": "yt-dlp is not installed on the server, so no videos can be pulled" }),
+            _ => json!({ "state": "none", "listed": listed }),
         };
         Ok(out)
     })
@@ -703,16 +871,25 @@ pub async fn film(State(app): State<AppState>, Extension(who): Extension<Who>, P
 /// `GET /calendar/films/{tmdb}/trailer`: the trailer pulled for a look at the film, once its `state` is `ready`.
 /// Refused (403) for a film rated for older than the adult PIN lets through, as `film` would not offer it: a PIN may
 /// have been set, or its age lowered, since the trailer came down.
-pub async fn film_trailer(State(app): State<AppState>, Path(tmdb): Path<i64>, req: Request) -> Result<Response> {
-    let path = app.pull.look_file(tmdb).ok_or_else(|| AppError::not_found("no trailer of this film is here; ask for the film first"))?;
+pub async fn film_trailer(
+    State(app): State<AppState>,
+    Path(tmdb): Path<i64>,
+    Query(one): Query<OneQuery>,
+    req: Request,
+) -> Result<Response> {
+    let of = kind_of(one.kind.as_deref());
+    let path = app
+        .pull
+        .look_file(look_of(of, tmdb))
+        .ok_or_else(|| AppError::not_found("no trailer of this title is here; ask for the title first"))?;
     if let Some(limit) = crate::pin::limit() {
         let app = app.clone();
         let locked = tokio::task::spawn_blocking(move || -> Result<bool> {
-            Ok(rated_past(Some(limit), &film_details(&app, tmdb, &language(&app))?))
+            Ok(rated_past(Some(limit), &film_details(&app, of, tmdb, &language(&app))?, of))
         })
         .await??;
         if locked {
-            return Err(AppError::Forbidden(ASKS_FOR_PIN.into()));
+            return Err(AppError::Forbidden(asks_for_pin_text(of).into()));
         }
     }
     Ok(super::play::serve_path(&path, Some("video/mp4"), req, "private, max-age=600").await)
@@ -720,9 +897,14 @@ pub async fn film_trailer(State(app): State<AppState>, Path(tmdb): Path<i64>, re
 
 /// `DELETE /calendar/films/{tmdb}/trailer`: nobody looks at the film any more. Its trailer is not pulled where it
 /// still waited for its turn; one that is coming down is left to finish, and is there for the next look.
-pub async fn drop_trailer(State(app): State<AppState>, Extension(who): Extension<Who>, Path(tmdb): Path<i64>) -> Result<Json<Value>> {
+pub async fn drop_trailer(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Path(tmdb): Path<i64>,
+    Query(one): Query<OneQuery>,
+) -> Result<Json<Value>> {
     who.not_a_guest()?;
-    Ok(Json(json!({ "ok": true, "stopped": app.pull.look_away(tmdb) })))
+    Ok(Json(json!({ "ok": true, "stopped": app.pull.look_away(look_of(kind_of(one.kind.as_deref()), tmdb)) })))
 }
 
 #[derive(Deserialize)]
@@ -783,7 +965,7 @@ mod tests {
             "release_dates": { "results": [{ "iso_3166_1": "US", "release_dates": [{ "certification": "PG-13" }] }] },
             "translations": { "translations": [{ "iso_639_1": "en", "iso_3166_1": "US", "data": { "overview": "In English.", "tagline": "A line." } }] },
         });
-        let g = glance(&details);
+        let g = glance(&details, Kind::Movie);
         assert_eq!((g["tmdb"].as_i64(), g["title"].as_str(), g["original_title"].as_str()), (Some(77), Some("Фильм"), Some("The Film")));
         // No story in the language asked in: the English one, rather than none.
         assert_eq!((g["overview"].as_str(), g["tagline"].as_str()), (Some("In English."), Some("A line.")));
@@ -802,7 +984,7 @@ mod tests {
         assert_eq!(g["poster"].as_str(), Some("/api/v1/calendar/picture?path=/p.jpg&size=w342"));
         assert_eq!(g["backdrop"], Value::Null, "a path TMDB would not name is no picture");
         // A film TMDB says little of: nothing made up.
-        let bare = glance(&json!({ "id": 5, "original_title": "Only This", "runtime": 0, "vote_average": 0.0 }));
+        let bare = glance(&json!({ "id": 5, "original_title": "Only This", "runtime": 0, "vote_average": 0.0 }), Kind::Movie);
         assert_eq!((bare["title"].as_str(), bare["original_title"].as_str()), (Some("Only This"), None));
         assert!(bare["runtime"].is_null() && bare["rating"].is_null() && bare["overview"].is_null() && bare["cast"] == json!([]));
     }
@@ -810,13 +992,62 @@ mod tests {
     #[test]
     fn a_film_rated_past_the_adult_pin_plays_no_trailer_before_it_is_pinned() {
         let rated = |certification: &str| json!({ "release_dates": { "results": [{ "iso_3166_1": "US", "release_dates": [{ "certification": certification }] }] } });
+        let film = Kind::Movie;
         // No PIN: nothing is held back, whatever the film is rated.
-        assert!(!rated_past(None, &rated("NC-17")));
+        assert!(!rated_past(None, &rated("NC-17"), film));
         // A PIN for anything past twelve: a film for thirteen and up asks for it, one for ten and up does not.
-        assert!(rated_past(Some(12), &rated("PG-13")) && rated_past(Some(12), &rated("R")));
-        assert!(!rated_past(Some(12), &rated("PG")) && !rated_past(Some(13), &rated("PG-13")));
+        assert!(rated_past(Some(12), &rated("PG-13"), film) && rated_past(Some(12), &rated("R"), film));
+        assert!(!rated_past(Some(12), &rated("PG"), film) && !rated_past(Some(13), &rated("PG-13"), film));
         // A film nobody has rated yet, as most are before they come out, is not held back.
-        assert!(!rated_past(Some(0), &rated("")) && !rated_past(Some(0), &json!({ "id": 5 })));
+        assert!(!rated_past(Some(0), &rated(""), film) && !rated_past(Some(0), &json!({ "id": 5 }), film));
+        // A show goes by its own rating, which TMDB keeps elsewhere than a film's.
+        let show = |rating: &str| json!({ "content_ratings": { "results": [{ "iso_3166_1": "US", "rating": rating }] } });
+        assert!(rated_past(Some(12), &show("TV-MA"), Kind::Tv) && rated_past(Some(12), &show("TV-14"), Kind::Tv));
+        assert!(!rated_past(Some(12), &show("TV-PG"), Kind::Tv) && !rated_past(None, &show("TV-MA"), Kind::Tv));
+        assert!(!rated_past(Some(12), &show("TV-MA"), film), "a film's rating is not looked for where a show keeps its own");
+    }
+
+    #[test]
+    fn a_look_at_a_show_reads_what_tmdb_names_otherwise() {
+        let details = json!({
+            "id": 1399, "name": "Игра престолов", "original_name": "Game of Thrones", "overview": "Семь королевств.",
+            "first_air_date": "2011-04-17", "episode_run_time": [57, 60], "runtime": 999, "vote_average": 8.46, "vote_count": 25000,
+            "poster_path": "/got.jpg", "number_of_seasons": 8, "number_of_episodes": 73,
+            "genres": [{ "id": 10765, "name": "НФ и Фэнтези" }],
+            "created_by": [{ "id": 1, "name": "David Benioff" }, { "id": 2, "name": "D. B. Weiss" }],
+            "networks": [{ "id": 49, "name": "HBO" }],
+            "credits": {
+                "cast": [{ "name": "Emilia Clarke", "character": "Daenerys", "profile_path": "/e.jpg" }],
+                "crew": [{ "name": "Someone", "job": "Director" }],
+            },
+            "content_ratings": { "results": [{ "iso_3166_1": "DE", "rating": "16" }, { "iso_3166_1": "US", "rating": "TV-MA" }] },
+            "release_dates": { "results": [{ "iso_3166_1": "US", "release_dates": [{ "certification": "PG" }] }] },
+        });
+        let g = glance(&details, Kind::Tv);
+        assert_eq!((g["kind"].as_str(), g["tmdb"].as_i64()), (Some("show"), Some(1399)));
+        assert_eq!((g["title"].as_str(), g["original_title"].as_str()), (Some("Игра престолов"), Some("Game of Thrones")));
+        assert_eq!((g["date"].as_str(), g["runtime"].as_i64(), g["certification"].as_str()), (Some("2011-04-17"), Some(57), Some("TV-MA")));
+        assert_eq!((g["seasons"].as_i64(), g["episodes"].as_i64()), (Some(8), Some(73)));
+        assert_eq!(g["creators"], json!(["David Benioff", "D. B. Weiss"]));
+        assert_eq!(g["networks"], json!(["HBO"]));
+        assert_eq!(g["directors"], json!([]), "whoever directed an episode did not direct the show");
+        assert_eq!(g["cast"][0]["name"].as_str(), Some("Emilia Clarke"));
+        // The same answer read as a film's has none of a show's own, and a film says it is one.
+        let film = glance(&json!({ "id": 5, "title": "A Film", "number_of_seasons": 3, "created_by": [{ "name": "X" }] }), Kind::Movie);
+        assert_eq!(
+            (film["kind"].as_str(), film["seasons"].is_null(), &film["creators"], &film["networks"]),
+            (Some("movie"), true, &json!([]), &json!([]))
+        );
+        // A show as a list names it becomes what a film's entry is, and a film's entry is left as it is.
+        let mut listed = json!({ "id": 7, "name": "Шоу", "original_name": "A Show", "first_air_date": "2027-01-09" });
+        as_film(&mut listed);
+        assert_eq!(
+            (listed["title"].as_str(), listed["original_title"].as_str(), listed["release_date"].as_str()),
+            (Some("Шоу"), Some("A Show"), Some("2027-01-09"))
+        );
+        let mut is_film = json!({ "id": 8, "title": "Kept", "name": "Not this", "release_date": "2020-02-02" });
+        as_film(&mut is_film);
+        assert_eq!((is_film["title"].as_str(), is_film["release_date"].as_str()), (Some("Kept"), Some("2020-02-02")));
     }
 
     #[test]
@@ -842,6 +1073,12 @@ mod tests {
         assert!(!all.listed() && all.region().is_none() && all.dates_of().is_none());
         let us = read("country=US");
         assert_eq!((us.dates_of().as_deref(), us.key().as_str()), (Some("US"), "all:US"));
+        // Films unless shows are asked for; what is kept of shows is kept apart from what is kept of films.
+        assert!(us.of() == Kind::Movie && read("kind=movie").of() == Kind::Movie && read("kind=nonsense").of() == Kind::Movie);
+        let shows = read("kind=show&country=US");
+        assert_eq!((shows.of(), shows.key().as_str(), shows.dates_of().as_deref()), (Kind::Tv, "shows:all:US", Some("US")));
+        assert!(read("kind=tv").of() == Kind::Tv && read("kind=shows&actor=7").key() == "shows:list:7:0:");
+        assert_eq!((look_of(Kind::Movie, 603), look_of(Kind::Tv, 603)), (603, -603), "a film and a show of one number are two looks");
         let list = vec![
             json!({ "id": 1, "release_date": "1995-12-15" }),
             json!({ "id": 2, "release_date": "" }),
@@ -892,5 +1129,30 @@ mod tests {
         assert_eq!(only(Filters { q: text("toy"), ..Default::default() }), vec![0, 1, 0, 0]);
         assert_eq!(only(Filters { q: text("RA"), ..Default::default() }), vec![0, 0, 0, 1], "words of a title, in any case");
         assert_eq!(only(Filters { country: text("US"), ..Default::default() }), counts, "a country does not narrow the library's");
+
+        // The calendar of shows counts the library's shows, by the day each first aired; a season is not a show.
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(2, 'Shows', 'shows', 0)", []).unwrap();
+        let titled = |id: i64, kind: &str, title: &str, year: i64, date: Option<&str>| {
+            c.execute(
+                "INSERT INTO items(id, library_id, kind, path, title, sort_title, search, year, release_date, added_at, updated_at)
+                 VALUES(?1, 2, ?2, ?3, ?3, ?3, ?3, ?4, ?5, 0, 0)",
+                params![id, kind, title, year, date],
+            )
+            .unwrap();
+        };
+        titled(10, "show", "Heat: The Series", 1995, Some("1995-12-20"));
+        titled(11, "season", "Season 2", 1996, Some("1995-12-27"));
+        titled(12, "show", "Old Show", 1985, None);
+        c.execute("INSERT INTO credits(item_id, person_id, role) VALUES(10, 1, 'actor'), (10, 2, 'creator')", []).unwrap();
+        let shows = |f: Filters| own_counts(&c, &stretches, &Filters { kind: text("show"), ..f }).unwrap();
+        assert_eq!(shows(Filters::default()), vec![1, 1, 0, 1]);
+        assert_eq!(shows(Filters { actor: text("1158"), ..Default::default() }), vec![1, 1, 0, 0]);
+        assert_eq!(
+            shows(Filters { director: text("638"), ..Default::default() }),
+            vec![1, 1, 0, 0],
+            "whoever created a show counts as its director"
+        );
+        assert_eq!(shows(Filters { q: text("old"), ..Default::default() }), vec![0, 0, 0, 1]);
+        assert_eq!(only(Filters::default()), counts, "and the films are counted as before");
     }
 }

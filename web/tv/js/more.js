@@ -1,16 +1,20 @@
-/* Search, and what there is to set on a television. */
+/* Search (of the library, and of the provider's library where the first page shows that one), and what there is to
+ * set on a television. */
 (function () {
   'use strict';
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
 
   // ── Search ──────────────────────────────────────────────────────────────
-  KT.searchPage = function () {
+  /** `o.online`: the provider's library is searched (by name, as it searches), not the server's own. */
+  KT.searchPage = function (o) {
+    var online = !!(o && o.online);
     var p = KT.page('search');
-    var field = h('input', { 'class': 'field f first', type: 'text', placeholder: t('Title, year, actor, director…'), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    var field = h('input', { 'class': 'field f first', type: 'text', placeholder: online ? t('A film or a series…') : t('Title, year, actor, director…'),
+      autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
     var note = h('p', { 'class': 'note' }, t('Type with the remote. Down goes to what was found.'));
     var grid = h('div', { 'class': 'grid fg' });
     var asked = 0;
-    p.el.insertBefore(h('div', { 'class': 'bar' }, h('div', { 'class': 'brand' }, h('i', { 'class': 'logo' }), h('b', {}, t('Search'))), field), p.view);
+    p.el.insertBefore(h('div', { 'class': 'bar' }, h('div', { 'class': 'brand' }, h('i', { 'class': 'logo' }), h('b', {}, online ? t('Search Online') : t('Search'))), field), p.view);
     KT.put(p.inner, note, grid);
 
     var look = KT.later(function () {
@@ -21,16 +25,20 @@
         note.textContent = t('Type with the remote. Down goes to what was found.');
         return;
       }
-      KT.api('GET', 'items?kind=movie,show&limit=60&q=' + encodeURIComponent(q)).then(function (answer) {
+      var ask = online ? 'portal/search?q=' + encodeURIComponent(q) : 'items?kind=movie,show&limit=60&q=' + encodeURIComponent(q);
+      KT.api('GET', ask).then(function (answer) {
         if (mine !== asked) return;
+        var found = answer.items || [];
         F.slide(p.inner, 0, 0);
-        KT.put(grid, KT.map(answer.items, function (it, i) {
-          var tile = KT.tile(it, function () { KT.nav.open(KT.detailPage(it.id)); }, false);
+        KT.put(grid, KT.map(found, function (it, i) {
+          var tile = online ? KT.portalTile(it, function () { KT.openPortal(it); })
+            : KT.tile(it, function () { KT.nav.open(KT.detailPage(it.id)); }, false);
           if (i === 0) tile.classList.add('lead');
           return tile;
         }));
-        note.textContent = answer.items.length
-          ? KT.count(answer.total, ['title', 'titles'], ['название', 'названия', 'названий'])
+        // The provider says what it found, not how many more there are.
+        note.textContent = found.length
+          ? KT.count(online ? found.length : answer.total, ['title', 'titles'], ['название', 'названия', 'названий'])
           : t('Nothing found for “{0}”.', q);
       }, function (err) {
         if (mine === asked) note.textContent = err.message;

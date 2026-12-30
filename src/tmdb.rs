@@ -251,6 +251,50 @@ impl Tmdb {
         )
     }
 
+    /// Shows that first aired between two days, the best known first: twenty to a page. For a country (its
+    /// two-letter code), the shows made there: a show has no day of its own in each country, as a film has in each
+    /// country's cinemas.
+    pub fn premieres(&self, from: &str, to: &str, country: Option<&str>, page: u32) -> Result<Value> {
+        let page = page.to_string();
+        let mut query: Vec<(&str, &str)> = vec![
+            ("sort_by", "popularity.desc"),
+            ("include_adult", "false"),
+            ("language", &self.lang),
+            ("page", &page),
+            ("first_air_date.gte", from),
+            ("first_air_date.lte", to),
+        ];
+        if let Some(country) = country {
+            query.push(("with_origin_country", country));
+        }
+        self.get("/discover/tv", &query)
+    }
+
+    /// The shows a person played in (`cast`) and worked on (`crew`, each with the job), with the day each first aired.
+    pub fn person_shows(&self, id: i64) -> Result<Value> {
+        self.get(&format!("/person/{id}/tv_credits"), &[("language", &self.lang)])
+    }
+
+    /// Shows whose name has these words, the best match first: twenty to a page.
+    pub fn search_shows(&self, words: &str, page: u32) -> Result<Value> {
+        let page = page.to_string();
+        self.get("/search/tv", &[("query", words), ("include_adult", "false"), ("language", &self.lang), ("page", &page)])
+    }
+
+    /// A show for a look at it, in one answer, as `film_at_a_glance` is of a film: its own fields, who made it and
+    /// plays in it, its trailers, how it is rated where, and its texts in other languages.
+    pub fn show_at_a_glance(&self, id: i64) -> Result<Value> {
+        let langs = self.with_english();
+        self.get(
+            &format!("/tv/{id}"),
+            &[
+                ("language", &self.lang),
+                ("append_to_response", "credits,videos,content_ratings,translations"),
+                ("include_video_language", &langs),
+            ],
+        )
+    }
+
     /// A film's own fields alone: what studios made it, with TMDB's ids for them.
     pub fn movie(&self, id: i64) -> Result<Value> {
         self.get(&format!("/movie/{id}"), &[("language", &self.lang)])

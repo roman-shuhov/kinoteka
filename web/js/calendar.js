@@ -4,6 +4,9 @@
 // best known after them, dimmed, in the order chosen: best known, rating, date or title. Films still to come are in it too.
 // A film the library does not have opens in a window at a press: what TMDB tells of it, its trailer (pulled the
 // moment the window opens), and Pin.
+// The calendar is of films when it opens, and of TV shows at a press of the switch beside its name: then everything
+// counts and lists the shows that first aired, narrowed down the same ways (a country is where a show was made).
+// A show is looked at like a film; it is not pinned.
 
 import { api } from './api.js';
 import { h, icon, posterCard, dialog, toast, run, fmt, wantedBadge } from './ui.js';
@@ -180,7 +183,7 @@ function sector(cx, cy, r, R, a0, a1) {
 }
 
 /** The ring of a period's parts, each with how many films came out then; the picked one outlined. */
-function drawRing(list, counts, picked, pick, zoomInto, exact = false) {
+function drawRing(list, counts, picked, pick, zoomInto, exact = false, shows = false) {
   const C = 300, R = 292, r = 176;
   const n = list.length;
   const gap = n > 1 ? 1.4 : 0;
@@ -202,8 +205,7 @@ function drawRing(list, counts, picked, pick, zoomInto, exact = false) {
     const [lx, ly] = [mx, top];
     const [nx, ny] = [mx, top + 27];
     const [ox, oy] = [mx, top + 52];
-    const what = [label(p), amount == null ? null : (c.tmdb != null
-      ? (exact ? tn(c.tmdb, '{0} film', '{0} films', number(c.tmdb)) : tn(c.tmdb, 'about {0} film', 'about {0} films', number(c.tmdb))) : null),
+    const what = [label(p), amount == null ? null : (c.tmdb != null ? howMany(c.tmdb, shows, exact) : null),
       c && c.own ? tn(c.own, '{0} in your library', '{0} in your library') : null].filter(Boolean).join(', ');
     const seg = s('g', { class: `seg${same(p, picked) ? ' on' : ''}${ahead(p) ? ' future' : ''}`, tabindex: '0', role: 'button', 'aria-pressed': String(same(p, picked)), 'aria-label': what },
       s('path', { d: sector(C, C, r, R, a0, a1), fill }),
@@ -250,6 +252,8 @@ function fromQuery(query) {
   const country = query.has('country') ? query.get('country') : kept.get('country', DEFAULT_COUNTRY);
   const sort = ORDERS[kept.get('sort', '')] ? kept.get('sort', '') : 'known';
   return {
+    // Films when the calendar opens; shows where its address says so (the switch writes it there).
+    kind: query.get('kind') === 'show' ? 'show' : 'movie',
     period: p,
     picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list),
     sort,
@@ -266,9 +270,24 @@ function filterQuery(f) {
 /** Whether the calendar is someone's films, or a title's, rather than every film: those go by the day each first came out. */
 const listed = (f) => Boolean(f.actor || f.director || f.q.trim());
 
+/** Whether the calendar is of TV shows, not of films. */
+const ofShows = (state) => state.kind === 'show';
+
+/** What the calendar asks of the server: its filters, and shows where it is of shows. */
+function asked(state) {
+  return { ...filterQuery(state.filters), kind: ofShows(state) ? 'show' : '' };
+}
+
+/** How many of them, exactly or roughly: "3 films", "about 1,200 shows". */
+function howMany(n, shows, exact) {
+  if (shows) return exact ? tn(n, '{0} show', '{0} shows', number(n)) : tn(n, 'about {0} show', 'about {0} shows', number(n));
+  return exact ? tn(n, '{0} film', '{0} films', number(n)) : tn(n, 'about {0} film', 'about {0} films', number(n));
+}
+
 function address(state) {
   const f = state.filters;
   return `#/calendar${api.query({
+    kind: ofShows(state) ? 'show' : '',
     level: state.period.level, at: state.period.at ?? '', pick: state.picked ? state.picked.at : '',
     country: f.country, actor: f.actor ? f.actor.id : '', actor_name: f.actor ? f.actor.name : '',
     director: f.director ? f.director.id : '', director_name: f.director ? f.director.name : '', q: f.q,
@@ -283,20 +302,25 @@ function countryName(code) {
 /** The bar that narrows the calendar down: a country's cinemas, an actor, a director, words of a title. */
 function filterBar(state, change) {
   const f = state.filters;
+  const shows = ofShows(state);
   const names = COUNTRIES.map((c) => [c, countryName(c)]);
   const sorted = [names[0], ...names.slice(1).sort((a, b) => a[1].localeCompare(b[1], lang()))];
-  const country = h('select', { 'aria-label': t('Released in'), onchange: (e) => { kept.set('country', e.target.value); change({ country: e.target.value }); } },
-    h('option', { value: 'any', selected: f.country === 'any' }, t('Anywhere, first release')),
+  // A film has a day of its own in each country's cinemas; of a show, a country is where it was made.
+  const where = shows ? t('Made in') : t('Released in');
+  const country = h('select', { 'aria-label': where, onchange: (e) => { kept.set('country', e.target.value); change({ country: e.target.value }); } },
+    h('option', { value: 'any', selected: f.country === 'any' }, shows ? t('Anywhere') : t('Anywhere, first release')),
     sorted.map(([code, name]) => h('option', { value: code, selected: f.country === code }, name)));
   const person = (role) => {
     const who = f[role];
-    const word = role === 'actor' ? t('Actor') : t('Director');
+    // Whoever created a show is to it what a director is to a film.
+    const word = role === 'actor' ? t('Actor') : shows ? t('Creator') : t('Director');
+    const again = shows ? t('Show every show again') : t('Show every film again');
     if (who) {
       return h('span', { class: 'chip' }, h('span', { class: 'chip-label' }, `${word}: `, h('strong', {}, who.name || `#${who.id}`)),
-        h('button', { type: 'button', class: 'chip-x', 'aria-label': t('Show every film again'), title: t('Show every film again'), onclick: () => change({ [role]: null }) }, icon('close')));
+        h('button', { type: 'button', class: 'chip-x', 'aria-label': again, title: again, onclick: () => change({ [role]: null }) }, icon('close')));
     }
     return h('button', { type: 'button', class: 'pill', onclick: async () => {
-      const picked = await pickPerson(role);
+      const picked = await pickPerson(role, shows);
       if (picked) change({ [role]: picked });
     } }, icon('plus'), h('span', { class: 'pill-label' }, word));
   };
@@ -304,10 +328,11 @@ function filterBar(state, change) {
   const words = h('input', { type: 'search', value: f.q, placeholder: t('Words of a title'), 'aria-label': t('Words of a title'), autocomplete: 'off', spellcheck: 'false',
     oninput: (e) => { clearTimeout(typing); typing = setTimeout(() => change({ q: e.target.value }), 450); } });
   const hint = listed(f) && f.country !== 'any'
-    ? h('p', { class: 'hint cal-filter-hint' }, t('With an actor, a director or words, films go by the day each first came out, wherever.'))
+    ? h('p', { class: 'hint cal-filter-hint' }, shows ? t('With an actor, a creator or words, shows are listed wherever they were made.')
+      : t('With an actor, a director or words, films go by the day each first came out, wherever.'))
     : null;
   return h('div', { class: 'cal-filters' },
-    h('label', { class: 'cal-country' }, h('span', {}, t('Released in')), country),
+    h('label', { class: 'cal-country' }, h('span', {}, where), country),
     person('actor'), person('director'), h('label', { class: 'cal-words' }, icon('search'), words), hint);
 }
 
@@ -351,10 +376,11 @@ function inOrder(list, sort, order, own = false) {
 }
 
 /** A window that finds an actor or a director by name: the library's first, TMDB's after them. */
-function pickPerson(role) {
-  const title = role === 'actor' ? t('Narrow to an actor') : t('Narrow to a director');
+function pickPerson(role, shows = false) {
+  const title = role === 'actor' ? t('Narrow to an actor') : shows ? t('Narrow to a creator') : t('Narrow to a director');
   return dialog(title, (close) => {
-    const input = h('input', { type: 'search', placeholder: role === 'actor' ? t('An actor’s or actress’s name') : t('A director’s name'), autocomplete: 'off', spellcheck: 'false' });
+    const input = h('input', { type: 'search', placeholder: role === 'actor' ? t('An actor’s or actress’s name')
+      : shows ? t('A creator’s or a director’s name') : t('A director’s name'), autocomplete: 'off', spellcheck: 'false' });
     const list = h('ul', {});
     const note = h('p', { class: 'hint note', hidden: true });
     let asked = 0;
@@ -365,7 +391,7 @@ function pickPerson(role) {
       if (q.length < 2) { list.replaceChildren(); note.hidden = true; return; }
       let answer;
       try {
-        answer = await api.get(`/calendar/people${api.query({ q, role })}`);
+        answer = await api.get(`/calendar/people${api.query({ q, role, kind: shows ? 'show' : '' })}`);
       } catch (e) {
         if (mine === asked) { note.textContent = e.message; note.hidden = false; }
         return;
@@ -376,7 +402,8 @@ function pickPerson(role) {
       list.replaceChildren(...(answer.people.length ? answer.people.map((p) => h('li', {},
         p.image ? h('img', { class: 'face', src: p.image.includes('?') ? `${p.image}&w=120` : `${p.image}?w=120`, alt: '', loading: 'lazy' }) : h('span', { class: 'face blank' }, icon('user')),
         h('span', { class: 'who' }, h('strong', {}, p.name),
-          h('span', { class: 'hint' }, p.films ? tn(p.films, '{0} of your films', '{0} of your films') : t('On TMDB'))),
+          h('span', { class: 'hint' }, !p.films ? t('On TMDB') : shows ? tn(p.films, '{0} of your shows', '{0} of your shows')
+            : tn(p.films, '{0} of your films', '{0} of your films'))),
         h('button', { type: 'button', class: 'btn', onclick: () => close({ id: p.tmdb, name: p.name }) }, t('Choose'))))
         : [h('li', { class: 'empty' }, t('Nobody of that name.'))]));
     };
@@ -392,11 +419,31 @@ export async function calendarView(ctx) {
   const ringBox = h('div', { class: 'cal-ring' });
   const panel = h('div', { class: 'cal-panel', 'aria-live': 'polite' });
   const filters = h('div', {});
+  // Films or shows, as on the first page: films when the calendar opens.
+  const kinds = h('div', { class: 'seg kinds cal-kinds', role: 'group', 'aria-label': t('Movies or shows') });
   const page = h('div', { class: 'page calendar-page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar'))), filters, note,
+    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar')), kinds), filters, note,
     h('div', { class: 'calendar' }, ringBox, panel));
   let counts = [];
   let drawn = 0;
+
+  function drawKinds() {
+    kinds.replaceChildren(...[['movie', t('Movies'), 'film'], ['show', t('Shows'), 'show']].map(([kind, name, glyph]) =>
+      h('button', { type: 'button', 'aria-pressed': String(state.kind === kind), onclick: () => of(kind) }, icon(glyph), h('span', {}, name))));
+  }
+
+  /** Turns the calendar to films or to shows: the same stretch, counted and listed afresh. */
+  async function of(kind) {
+    if (state.kind === kind) return;
+    state.kind = kind;
+    history.replaceState(null, '', address(state));
+    drawKinds();
+    kinds.querySelector('[aria-pressed="true"]')?.focus();
+    drawFilters(false);
+    await draw();
+    showPart();
+  }
+  drawKinds();
 
   /** Narrows the calendar down, or widens it again: the ring is counted afresh. */
   async function narrow(change) {
@@ -445,10 +492,11 @@ export async function calendarView(ctx) {
     ring();
     try {
       const ranges = list.map((p) => { const { from, to } = span(p); return `${from}..${to}`; }).join(',');
-      const answer = await api.get(`/calendar/counts${api.query({ ranges, ...filterQuery(state.filters) })}`);
+      const answer = await api.get(`/calendar/counts${api.query({ ranges, ...asked(state) })}`);
       if (mine !== drawn) return;
       counts = answer.counts;
-      say(answer.tmdb_note ? t('TMDB could not be asked ({0}): only your library’s films are counted.', tServer(answer.tmdb_note)) : '');
+      say(!answer.tmdb_note ? '' : ofShows(state) ? t('TMDB could not be asked ({0}): only your library’s shows are counted.', tServer(answer.tmdb_note))
+        : t('TMDB could not be asked ({0}): only your library’s films are counted.', tServer(answer.tmdb_note)));
     } catch (e) {
       if (mine !== drawn) return;
       say(e.message);
@@ -467,10 +515,11 @@ export async function calendarView(ctx) {
     const after = shift(p, 1);
     const button = (glyph, text, onclick, disabled, cls = '') => h('button', { type: 'button', class: cls, 'aria-label': text, title: text, disabled, onclick }, glyph);
     const exact = listed(state.filters);
+    const shows = ofShows(state);
     const center = h('div', { class: 'cal-center' },
       h('div', { class: `when${label(p).length > 12 ? ' long' : ''}` }, label(p)),
       h('div', { class: 'how-many' }, !whole.length ? t('Counting…')
-        : [tmdb != null ? (exact ? tn(tmdb, '{0} film', '{0} films', number(tmdb)) : tn(tmdb, 'about {0} film', 'about {0} films', number(tmdb))) : null,
+        : [tmdb != null ? howMany(tmdb, shows, exact) : null,
           tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).join(' · ')),
       // Back and forth around zooming out and in.
       h('div', { class: 'moves' },
@@ -479,7 +528,7 @@ export async function calendarView(ctx) {
         button(h('span', { class: 'glyph' }, '+'), state.picked && state.picked.level !== 'day' ? t('Zoom in to {0}', label(state.picked)) : t('Zoom in'),
           () => zoomInto(state.picked), !state.picked || state.picked.level === 'day', 'zoom'),
         button(icon('next'), after ? t('After: {0}', label(after)) : t('Forward'), () => go(after, null), !after)));
-    const svg = drawRing(list, counts, state.picked, (x) => go(state.period, x), zoomInto, exact);
+    const svg = drawRing(list, counts, state.picked, (x) => go(state.period, x), zoomInto, exact, shows);
     ringBox.replaceChildren(svg, center);
   }
 
@@ -497,30 +546,41 @@ export async function calendarView(ctx) {
     const at = parts(state.period).findIndex((x) => same(x, p));
     const c = counts[at];
     const future = ahead(p);
+    const shows = ofShows(state);
+    const exact = listed(state.filters);
+    /** How many came out in it, or first aired: "About 40 films came out", "3 shows start". */
+    const came = (n) => {
+      if (shows) {
+        if (exact) return future ? tn(n, '{0} show starts', '{0} shows start', number(n)) : tn(n, '{0} show started', '{0} shows started', number(n));
+        return future ? tn(n, 'About {0} show starts', 'About {0} shows start', number(n)) : tn(n, 'About {0} show started', 'About {0} shows started', number(n));
+      }
+      if (exact) return future ? tn(n, '{0} film comes out', '{0} films come out', number(n)) : tn(n, '{0} film came out', '{0} films came out', number(n));
+      return future ? tn(n, 'About {0} film comes out', 'About {0} films come out', number(n)) : tn(n, 'About {0} film came out', 'About {0} films came out', number(n));
+    };
     const head = h('div', { class: 'cal-head' },
       h('h2', {}, label(p)),
-      h('p', { class: 'lede' }, c ? [c.tmdb != null ? (listed(state.filters)
-        ? (future ? tn(c.tmdb, '{0} film comes out', '{0} films come out', number(c.tmdb)) : tn(c.tmdb, '{0} film came out', '{0} films came out', number(c.tmdb)))
-        : future ? tn(c.tmdb, 'About {0} film comes out', 'About {0} films come out', number(c.tmdb))
-          : tn(c.tmdb, 'About {0} film came out', 'About {0} films came out', number(c.tmdb))) : null,
-      !c.own ? null : c.tmdb != null ? tn(c.own, '{0} of them is in your library', '{0} of them are in your library', c.own)
-        : tn(c.own, '{0} in your library', '{0} in your library', c.own)].filter(Boolean).join('. ') : t('Counting…')));
+      h('p', { class: 'lede' }, c ? [c.tmdb != null ? came(c.tmdb) : null,
+        !c.own ? null : c.tmdb != null ? tn(c.own, '{0} of them is in your library', '{0} of them are in your library', c.own)
+          : tn(c.own, '{0} in your library', '{0} in your library', c.own)].filter(Boolean).join('. ') : t('Counting…')));
     if (!lists(p)) {
-      panel.replaceChildren(head, h('p', { class: 'hint' }, t('Zoom in to a year, a month, a week or a day to see its films.')),
-        h('button', { class: 'btn', type: 'button', onclick: () => zoomInto(p) }, icon('plus'), t('Zoom in to {0}', label(p))));
+      panel.replaceChildren(head, h('p', { class: 'hint' }, shows ? t('Zoom in to a year, a month, a week or a day to see its shows.')
+        : t('Zoom in to a year, a month, a week or a day to see its films.')),
+      h('button', { class: 'btn', type: 'button', onclick: () => zoomInto(p) }, icon('plus'), t('Zoom in to {0}', label(p))));
       return;
     }
     panel.replaceChildren(head, h('p', { class: 'loading' }, t('Loading…')));
     const { from, to } = span(p);
     let answer;
     try {
-      answer = await api.get(`/calendar/films${api.query({ from, to, ...filterQuery(state.filters) })}`);
+      answer = await api.get(`/calendar/films${api.query({ from, to, ...asked(state) })}`);
     } catch (e) {
       if (mine === shown) panel.replaceChildren(head, h('p', { class: 'hint' }, e.message));
       return;
     }
     if (mine !== shown) return;
     canPin = answer.can_pin === true;
+    // Each of TMDB's says what it is: a show is looked at, and looked for online, as a show.
+    for (const f of answer.films) f.kind = shows ? 'show' : 'movie';
     const owned = new Set(answer.own.map((it) => it.id));
     const others = answer.films.filter((f) => !f.item || !owned.has(f.item));
     /** The lists, in the order chosen: drawn again from the same answer when the order changes. */
@@ -542,18 +602,21 @@ export async function calendarView(ctx) {
       }
       if (others.length) {
         out.push(h('section', { class: 'section flush' },
-          h('h3', {}, future ? t('Coming out then') : t('Out then'), h('span', { class: 'count' }, answer.count && answer.count > others.length
+          h('h3', {}, shows ? (future ? t('Starting then') : t('Started then')) : future ? t('Coming out then') : t('Out then'),
+            h('span', { class: 'count' }, answer.count && answer.count > others.length
             ? (listed(state.filters) ? t('the {0} best known of {1}', others.length, number(answer.count)) : t('the {0} best known of about {1}', others.length, number(answer.count)))
             : String(others.length))),
           h('div', { class: 'grid' }, inOrder(others, state.sort, state.order).map((f) => filmCard(f)))));
       }
       if (!answer.own.length && !others.length) {
-        if (answer.tmdb_note) out.push(h('p', { class: 'hint' }, t('TMDB could not be asked ({0}), and none of your films came out then.', tServer(answer.tmdb_note))));
-        else if (!answer.count) out.push(h('p', { class: 'hint' }, t('No films came out then.')));
+        if (answer.tmdb_note) {
+          out.push(h('p', { class: 'hint' }, shows ? t('TMDB could not be asked ({0}), and none of your shows started then.', tServer(answer.tmdb_note))
+            : t('TMDB could not be asked ({0}), and none of your films came out then.', tServer(answer.tmdb_note))));
+        } else if (!answer.count) out.push(h('p', { class: 'hint' }, shows ? t('No shows started then.') : t('No films came out then.')));
       }
       panel.replaceChildren(...out);
       // A film the provider's library has opens there.
-      markOnline(others, panel);
+      markOnline(others, panel, shows);
     };
     fill();
   }
@@ -566,32 +629,38 @@ export async function calendarView(ctx) {
 
 // ───────────────────────────── films online ─────────────────────────────
 
-/** What the provider's library was found to have, by TMDB's id: the number its page opens by, or 0 for none. */
+/** What the provider's library was found to have, by what it is and TMDB's id: the number its page opens by, or 0 for none. */
 const onlineOf = new Map();
+/** A film's or a show's name there: TMDB counts its films and its shows apart. */
+const onlineKey = (kind, tmdb) => `${kind === 'show' ? 'show' : 'movie'}:${tmdb}`;
 
 /**
  * Asks which of these films the provider's library has, a few at a time as the server looks them up, and turns
  * the card of each one it has into a way there.
  */
-async function markOnline(films, root) {
+async function markOnline(films, root, shows = false) {
   if (!online.set || !online.watchable) return;
+  const kind = shows ? 'show' : 'movie';
   const paint = () => {
     for (const card of root.querySelectorAll('.card.ghost[data-tmdb]')) {
-      const there = onlineOf.get(Number(card.dataset.tmdb));
+      const there = onlineOf.get(onlineKey(card.dataset.kind, card.dataset.tmdb));
       if (there) card.replaceWith(onlineCard(card, there));
     }
   };
   paint();
-  let ask = films.filter((f) => !f.item && !onlineOf.has(f.tmdb));
+  let ask = films.filter((f) => !f.item && !onlineOf.has(onlineKey(kind, f.tmdb)));
   for (let round = 0; ask.length && round < 12 && root.isConnected; round++) {
     let res;
     try {
-      res = await api.post('/portal/match', { films: ask.map((f) => ({ tmdb: f.tmdb, title: f.title, original_title: f.original_title || undefined, year: f.date ? Number(f.date.slice(0, 4)) : undefined })) });
+      res = await api.post('/portal/match', {
+        films: ask.map((f) => ({ tmdb: f.tmdb, title: f.title, original_title: f.original_title || undefined, year: f.date ? Number(f.date.slice(0, 4)) : undefined })),
+        kind: shows ? 'show' : undefined,
+      });
     } catch {
       return;
     }
     const waiting = new Set(res.pending || []);
-    for (const f of ask) if (!waiting.has(f.tmdb) && !res.error) onlineOf.set(f.tmdb, res.found[f.tmdb] || 0);
+    for (const f of ask) if (!waiting.has(f.tmdb) && !res.error) onlineOf.set(onlineKey(kind, f.tmdb), res.found[f.tmdb] || 0);
     paint();
     if (res.error) return;
     ask = ask.filter((f) => waiting.has(f.tmdb));
@@ -620,17 +689,18 @@ function filmCard(f) {
     f.poster ? h('img', { src: f.poster, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'blank' }, f.title),
     f.rating && (pinned || !upcoming) ? h('span', { class: 'score', title: f.votes ? tn(f.votes, '{0} vote on TMDB', '{0} votes on TMDB') : t('Score') }, icon('star'), f.rating.toFixed(1)) : null,
     pinned ? wantedBadge({ release_date: f.date })
-      : upcoming ? h('span', { class: 'badge' }, when ? t('Comes out {0}', when) : t('Still to come')) : null);
+      : upcoming ? h('span', { class: 'badge' }, !when ? t('Still to come') : f.kind === 'show' ? t('Starts {0}', when) : t('Comes out {0}', when)) : null);
   const body = [art, h('div', { class: 'title' }, f.title), h('div', { class: 'sub' }, [when, f.original_title && f.original_title !== f.title ? f.original_title : null].filter(Boolean).join(' · '))];
   if (f.item) return h('a', { class: `card${pinned ? ' wanted' : ''}`, href: `#/item/${f.item}`, title: f.overview || f.title }, ...body);
-  const there = onlineOf.get(f.tmdb);
+  const there = onlineOf.get(onlineKey(f.kind, f.tmdb));
   // A film the library does not have: a press looks at it (what TMDB tells of it, its trailer, and Pin).
   const ghost = h('div', {
-    class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb),
+    class: `card ghost${upcoming ? ' upcoming' : ''}`, title: f.overview || f.title, 'data-tmdb': String(f.tmdb), 'data-kind': f.kind === 'show' ? 'show' : 'movie',
     tabindex: '0', role: 'button', 'aria-haspopup': 'dialog',
   }, ...body);
   // A film to pin at one press, unless the provider's library has it: that one opens Online, where it can be saved for real.
-  if (canPin) ghost.prepend(pinButton(f));
+  // (A show is not pinned: a pin is a film's.)
+  if (canPin && f.kind !== 'show') ghost.prepend(pinButton(f));
   if (there) return onlineCard(ghost, there);
   const look = () => lookAt(f, (item, pinned) => {
     // Pinned from the window: its card is the pinned film's from here on (or the library's own, where it had the film).
@@ -653,9 +723,13 @@ function filmCard(f) {
  * server starts pulling the moment the window opens and which plays here once it is down; and Pin, which keeps the
  * film among yours with that trailer. `f` is the film as the calendar lists it: shown at once, and filled in when the
  * server has asked TMDB. `onPinned(item, pinned)` runs when the film was pinned from here; `pinned` is false where
- * the library turned out to have the film itself.
+ * the library turned out to have the film itself. A show is looked at the same way, by what TMDB tells of a show
+ * (the day it first aired, an episode's length, its seasons, who created it and who shows it); it is not pinned.
  */
 function lookAt(f, onPinned) {
+  const shows = f.kind === 'show';
+  // The server is told which: TMDB counts its films and its shows apart.
+  const which = shows ? '?kind=show' : '';
   let info = null;      // what the server tells of the film, once it has
   let item = null;      // its title in the library, once it is pinned (or where the library has it after all)
   let failed = null;    // why the server could not tell of it
@@ -697,13 +771,20 @@ function lookAt(f, onPinned) {
       : item && coming() ? t('Its trailer will be on its page as soon as it is down.')
         : tr.state === 'failed' ? t('The trailer could not be fetched: {0}', tServer(tr.why || ''))
           : tr.state === 'none' && tr.why ? tServer(tr.why)
-            : info && tr.state === 'none' && info.can_pin && !info.item ? t('TMDB lists no trailer of this film yet.') : '';
+            : info && tr.state === 'none' && shows && tr.listed === false && !info.item ? t('TMDB lists no trailer of this show yet.')
+              : info && tr.state === 'none' && info.can_pin && !info.item ? t('TMDB lists no trailer of this film yet.') : '';
     note.textContent = why;
     note.hidden = !why;
 
     const when = d.date ? dates({ day: 'numeric', month: 'short', year: 'numeric' }).format(parse(d.date)) : null;
-    const pairs = [[d.date && d.date > todayIso() ? t('Comes out') : t('Out'), when], [t('Length'), d.runtime ? fmt.duration(d.runtime * 60) : null], [t('Rated'), d.certification],
-      [t('Score'), d.rating ? d.rating.toFixed(1) : null], [t('Director'), (d.directors || []).join(', ')]].filter(([, v]) => v);
+    const future = d.date && d.date > todayIso();
+    const length = d.runtime ? fmt.duration(d.runtime * 60) : null;
+    const score = d.rating ? d.rating.toFixed(1) : null;
+    const pairs = (shows
+      ? [[future ? t('Starts') : t('Started'), when], [t('Episode length'), length], [t('Seasons'), d.seasons ? String(d.seasons) : null], [t('Rated'), d.certification],
+        [t('Score'), score], [t('Creator'), (d.creators || []).join(', ')], [t('Shown on'), (d.networks || []).join(', ')]]
+      : [[future ? t('Comes out') : t('Out'), when], [t('Length'), length], [t('Rated'), d.certification],
+        [t('Score'), score], [t('Director'), (d.directors || []).join(', ')]]).filter(([, v]) => v);
     about.replaceChildren(...[
       d.original_title && d.original_title !== d.title ? h('p', { class: 'look-original' }, d.original_title) : null,
       d.tagline ? h('p', { class: 'tagline' }, d.tagline) : null,
@@ -723,7 +804,7 @@ function lookAt(f, onPinned) {
 
   const ask = async () => {
     try {
-      info = await api.get(`/calendar/films/${f.tmdb}`);
+      info = await api.get(`/calendar/films/${f.tmdb}${which}`);
       failed = null;
     } catch (e) {
       // What the calendar knew of it stays; it can still be pinned.
@@ -763,7 +844,7 @@ function lookAt(f, onPinned) {
         const video = stage.querySelector('video');
         if (video) video.pause();
         // Nobody looks any more: a trailer that still waits for its turn is not pulled. A pinned film's comes all the same.
-        if (!item && coming()) api.del(`/calendar/films/${f.tmdb}/trailer`).catch(() => {});
+        if (!item && coming()) api.del(`/calendar/films/${f.tmdb}/trailer${which}`).catch(() => {});
       },
     };
   });

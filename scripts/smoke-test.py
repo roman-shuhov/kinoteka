@@ -195,6 +195,12 @@ STUDIO = {"id": 7, "name": "Studio", "missing": [(1005, "Studio Classic", "1950-
 VOTES = {949: 9000}
 MORE_VIDEOS.update({1001: [("baby1Traile", "Trailer", "Trailer")], 1003: [("elioTeaserA", "Teaser", "Teaser")],
                     1005: [("classicTrlr", "Trailer", "Trailer")]})
+# For the calendar of shows: a show TMDB knows that no library has, still to come (its number is a film's too, the
+# pinned one's: TMDB counts its films and its shows apart), and the shows of the people above: one she plays in, one
+# he created.
+COMING_SHOW = {"id": PINNED["id"], "en": "The Coming Show", "ru": "Грядущий сериал", "date": "2099-07-04", "rating": 8.1}
+PEOPLE_SHOWS = {1: [(2001, "Parks and Recreation", "2009-04-09", 8.0, 5000, "Leslie Knope")],
+                2: [(2002, "A Created Show", "2021-03-03", 7.0, 800, None)]}
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
 VIDEOS_RU = [
     {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
@@ -250,6 +256,35 @@ def tmdb_answer(path, query):
                 "movie_credits": {"cast": credits if acting else [], "crew": [] if acting else credits},
                 "images": {"profiles": [{"file_path": f"/person-{parts[1]}-a.jpg", "vote_average": 5.2},
                                         {"file_path": f"/person-{parts[1]}-b.jpg", "vote_average": 5.6}]}}
+    if parts[:2] == ["discover", "tv"] and one("first_air_date.gte"):
+        # The calendar of shows: the catalog's shows that first aired in the stretch and the one still to come, and
+        # TMDB knowing thirty times as many; of one country's making, ten times as many.
+        lo, hi, made = one("first_air_date.gte"), one("first_air_date.lte"), one("with_origin_country")
+        shows = [dict(brief("tv", i, t, lang), vote_count=2000) for (kind, i), t in CATALOG.items() if kind == "tv" and lo <= t["date"] <= hi]
+        if lo <= COMING_SHOW["date"] <= hi:
+            shows.append({"id": COMING_SHOW["id"], "name": COMING_SHOW[lang], "original_name": COMING_SHOW["en"], "first_air_date": COMING_SHOW["date"],
+                          "overview": "", "vote_average": COMING_SHOW["rating"], "vote_count": 40, "poster_path": "/coming-show.jpg"})
+        return {"page": 1, "total_pages": 1, "total_results": len(shows) * (10 if made else 30) + (1 if made else 5), "results": shows}
+    if parts[0] == "person" and len(parts) == 3 and parts[2] == "tv_credits" and parts[1].isdigit() and int(parts[1]) in PEOPLE:
+        # Someone's shows alone: those she plays in, those he created.
+        acting = PEOPLE[int(parts[1])]["department"] == "Acting"
+        shows = [{"id": i, "name": name, "original_name": name, "first_air_date": date, "overview": "", "vote_average": rating, "vote_count": votes,
+                  "poster_path": f"/show-{i}.jpg", "character": role, "job": "Creator"}
+                 for i, name, date, rating, votes, role in PEOPLE_SHOWS.get(int(parts[1]), [])]
+        return {"id": int(parts[1]), "cast": shows if acting else [], "crew": [] if acting else shows + [dict(shows[0], id=2003, job="Editor")] if shows else []}
+    if parts[0] == "tv" and len(parts) == 2 and parts[1] == str(COMING_SHOW["id"]):
+        # A look at the show: everything at once, as a look at a film asks. It is rated for fourteen and up.
+        return {"id": COMING_SHOW["id"], "name": COMING_SHOW[lang], "original_name": COMING_SHOW["en"], "first_air_date": COMING_SHOW["date"],
+                "overview": "Он ещё не начался." if lang == "ru" else "It has not begun yet.", "tagline": None, "episode_run_time": [48],
+                "number_of_seasons": 1, "number_of_episodes": 8, "vote_average": COMING_SHOW["rating"], "vote_count": 40,
+                "poster_path": "/coming-show.jpg", "backdrop_path": "/coming-show-wide.jpg",
+                "genres": [{"id": 18, "name": "драма" if lang == "ru" else "Drama"}], "created_by": [{"id": 41, "name": "Vera Holm"}],
+                "networks": [{"id": 9, "name": "Northern"}],
+                "credits": {"cast": [{"id": 42, "name": "Ilse Brandt", "character": "The Lead", "profile_path": "/face-42.jpg"}],
+                            "crew": [{"id": 43, "name": "An Episode's Director", "job": "Director"}]},
+                "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-14"}]},
+                "videos": {"results": [{"site": "YouTube", "key": "showTrailrA", "type": "Trailer", "name": "Series Trailer", "official": True,
+                                        "size": 1080, "iso_639_1": "en"}]}}
     if parts[:2] == ["search", "person"]:
         text = one("query").lower()
         return {"results": [{"id": i, "name": p["name"], "known_for_department": p["department"], "popularity": p["popularity"],
@@ -2660,6 +2695,45 @@ def main():
               and [(p.get("tmdb"), p.get("films", 0) > 0) for p in directors.get("people", [])][:1] == [(2, True)]
               and short.get("people") == [], str(actors)[:300] + str(directors)[:200])
 
+        print("The calendar of shows (second server)")
+        aired = CATALOG[("tv", 1396)]["date"][:4]
+        before = len(StandIn.asked)
+        shows_counted = call("GET", f"/calendar/counts?ranges={aired}-01-01..{aired}-12-31,2099-01-01..2099-12-31,2098-01-01..2098-12-31&kind=show", headers=home)
+        asked_shows = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/tv")]
+        films_counted = call("GET", "/calendar/counts?ranges=2098-01-01..2098-12-31", headers=home)
+        check("asked for shows, the calendar counts those that first aired in each stretch, apart from the films",
+              [c.get("tmdb") for c in shows_counted.get("counts", [])] == [35, 35, 5] and shows_counted.get("kind") == "show"
+              and shows_counted.get("country") is None and shows_counted.get("tmdb_note") is None
+              and any(q.get("first_air_date.gte") == [f"{aired}-01-01"] and q.get("first_air_date.lte") == [f"{aired}-12-31"]
+                      and "with_origin_country" not in q for q in asked_shows)
+              and films_counted.get("kind") == "movie" and (films_counted.get("counts") or [{}])[0].get("tmdb") == 7,
+              str(shows_counted)[:400] + str(asked_shows)[:300])
+        before = len(StandIn.asked)
+        shows_made = call("GET", "/calendar/counts?ranges=2099-01-01..2099-12-31&kind=show&country=us", headers=home)
+        asked_made = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/tv")]
+        check("a country narrows the shows to those made there",
+              (shows_made.get("counts") or [{}])[0].get("tmdb") == 11 and shows_made.get("country") == "US"
+              and any(q.get("with_origin_country") == ["US"] for q in asked_made), str(shows_made)[:300] + str(asked_made)[:300])
+        shows_listed = call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31&kind=show", headers=home)
+        films_listed = call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31", headers=home)
+        coming = [f for f in shows_listed.get("films", []) if f.get("tmdb") == COMING_SHOW["id"]]
+        check("…and lists them as it lists films: a show is not pinned, and a film of the same number is another title",
+              shows_listed.get("kind") == "show" and shows_listed.get("can_pin") is False and shows_listed.get("count") == 35
+              and len(shows_listed.get("films", [])) == 1 and bool(coming) and coming[0].get("title") in (COMING_SHOW["ru"], COMING_SHOW["en"])
+              and coming[0].get("date") == COMING_SHOW["date"] and coming[0].get("item") is None and coming[0].get("pinned") is False
+              and films_listed.get("kind") == "movie" and films_listed.get("can_pin") is True
+              and COMING_SHOW["date"] not in [f.get("date") for f in films_listed.get("films", [])],
+              str(shows_listed)[:400] + str(films_listed)[:200])
+        her_shows = call("GET", "/calendar/films?from=2009-01-01&to=2009-12-31&actor=1&kind=show", headers=home)
+        his_shows = call("GET", "/calendar/counts?ranges=2021-01-01..2021-12-31,2009-01-01..2009-12-31&director=2&kind=show", headers=home)
+        named_shows = call("GET", f"/calendar/counts?ranges={aired}-01-01..{aired}-12-31&q=breaking&kind=show", headers=home)
+        searched_shows = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked if p.startswith("/3/search/tv")]
+        check("an actor's shows, those someone created (but not those they only worked on), and a name's",
+              [f.get("tmdb") for f in her_shows.get("films", [])] == [2001] and her_shows.get("films", [{}])[0].get("title") == "Parks and Recreation"
+              and [c.get("tmdb") for c in his_shows.get("counts", [])] == [1, 0]
+              and (named_shows.get("counts") or [{}])[0].get("tmdb") == 1 and any(q.get("query") == ["breaking"] for q in searched_shows),
+              str(her_shows)[:300] + str(his_shows)[:200] + str(named_shows)[:200])
+
         print("A film pinned from the release calendar (second server)")
         movie_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies")
         check("pinning is refused to a stranger the server does not let in, and offered to whoever watches",
@@ -2699,11 +2773,40 @@ def main():
         glance_away = call("DELETE", glance_path + "/trailer", headers=home)
         check("looking away stops only a trailer that still waited for its turn", glance_away == {"ok": True, "stopped": 0}
               and call("GET", glance_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):], headers=home, raw=True)[0] == 200, str(glance_away))
+        # A look at a show: the same, of what TMDB tells of a show. Its number is the film's own, and it is another title.
+        show_path = f"/calendar/films/{COMING_SHOW['id']}?kind=show"
+        show_first = call("GET", show_path, headers=home)
+        show_look = show_first
+        for _ in range(200):
+            if (show_look.get("trailer") or {}).get("state") not in ("queued", "running"):
+                break
+            time.sleep(0.2)
+            show_look = call("GET", show_path, headers=home)
+        show_trailer = show_look.get("trailer") or {}
+        show_clip = (call("GET", show_trailer["url"][len("/api/v1"):], headers={**home, "Range": "bytes=0-99"}, raw=True)
+                     if show_trailer.get("url") else (0, {}, b""))
+        film_still = call("GET", glance_path, headers=home)
+        show_away = call("DELETE", f"/calendar/films/{COMING_SHOW['id']}/trailer?kind=show", headers=home)
+        check("a show of the calendar is looked at like a film: what TMDB tells of it and its trailer, kept apart from the film of the same number",
+              (show_first.get("trailer") or {}).get("state") in ("queued", "running", "ready")
+              and show_look.get("kind") == "show" and show_look.get("title") in (COMING_SHOW["ru"], COMING_SHOW["en"])
+              and show_look.get("date") == COMING_SHOW["date"] and show_look.get("runtime") == 48 and show_look.get("certification") == "TV-14"
+              and show_look.get("creators") == ["Vera Holm"] and show_look.get("directors") == [] and show_look.get("networks") == ["Northern"]
+              and (show_look.get("seasons"), show_look.get("episodes")) == (1, 8) and [c["name"] for c in show_look.get("cast", [])] == ["Ilse Brandt"]
+              and show_look.get("item") is None and show_look.get("can_pin") is False
+              and show_trailer.get("state") == "ready" and show_trailer.get("name") == "Series Trailer" and show_trailer.get("url", "").endswith("&kind=show")
+              and show_clip[0] == 206 and show_clip[1].get("Content-Type") == "video/mp4"
+              and film_still.get("kind") == "movie" and film_still.get("title") == glance.get("title")
+              and (film_still.get("trailer") or {}).get("name") == "Teaser Trailer" and (film_still.get("trailer") or {}).get("url") == glance_trailer.get("url")
+              and show_away == {"ok": True, "stopped": 0},
+              str(show_look)[:500] + str(show_clip[0]) + str(film_still.get("trailer")))
         # An adult PIN set while the film is looked at: rated for thirteen and up, it asks for a PIN that lets twelve through.
         glance_url = glance_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):]
         glance_pin = call("PUT", "/pin", {"pin": "2468", "age": 12}, headers=home)
         glance_held = call("GET", glance_path, headers=home).get("trailer") or {}
         glance_refused = call("GET", glance_url, headers=home, raw=True)[0]
+        show_held = call("GET", show_path, headers=home).get("trailer") or {}
+        show_refused = call("GET", show_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):], headers=home, raw=True)[0]
         call("PUT", "/pin", {"age": 13, "current": "2468"}, headers=home)
         glance_let = call("GET", glance_path, headers=home).get("trailer") or {}
         glance_let_clip = call("GET", glance_url, headers=home, raw=True)[0]
@@ -2711,8 +2814,11 @@ def main():
         check("under an adult PIN, a film rated for older plays no trailer before it is pinned: neither offered nor handed out; one the PIN's age lets through plays",
               glance.get("certification") == "PG-13" and glance_pin.get("on") is True
               and glance_held.get("state") == "none" and "PIN" in (glance_held.get("why") or "") and not glance_held.get("url") and glance_refused == 403
-              and glance_let.get("state") == "ready" and glance_let_clip == 200 and glance_unpin.get("on") is False,
-              str(glance.get("certification")) + str(glance_pin) + str(glance_held) + str(glance_refused) + str(glance_let) + str(glance_let_clip))
+              and glance_let.get("state") == "ready" and glance_let_clip == 200 and glance_unpin.get("on") is False
+              # A show rated for fourteen and up is held back the same way, by its own rating.
+              and show_held.get("state") == "none" and "PIN" in (show_held.get("why") or "") and show_refused == 403,
+              str(glance.get("certification")) + str(glance_pin) + str(glance_held) + str(glance_refused) + str(glance_let) + str(glance_let_clip)
+              + str(show_held) + str(show_refused))
         pinned = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
         pin_id = pinned.get("item")
         pin_page = call("GET", f"/items/{pin_id}", headers=home)
@@ -3637,6 +3743,14 @@ def main():
                   and len(first.get("pending", [])) == 2 and second.get("pending") == [] and len(second.get("found", {})) == 7
                   and third.get("found") == second.get("found") and third.get("pending") == [] and vp_stats()["posts"] - asked_before == asked_more,
                   str(first)[:300] + str(second)[:300])
+            shows_asked = [{"tmdb": 1, "title": "Тестовый сериал", "year": 2024}, {"tmdb": 2, "title": "Москва слезам не верит", "year": 2023}]
+            as_shows = portal("POST", "/match", {"films": shows_asked, "kind": "show"})
+            as_films = portal("POST", "/match", {"films": films_asked[:2]})
+            series_page = portal("GET", f"/item/{as_shows.get('found', {}).get('1')}")
+            check("the calendar's shows are looked for among the portal's series, and kept apart from the films of the same numbers",
+                  series_page.get("kind") == "series" and series_page.get("title") == "Тестовый сериал" and "2" not in as_shows.get("found", {})
+                  and as_shows.get("pending") == [] and as_films.get("found", {}).get("1") == by["Брат"]["id"]
+                  and as_films["found"].get("2") == by["Москва слезам не верит"]["id"], str(as_shows)[:300] + str(series_page)[:200])
 
             # What the portal marks as for adults is left out until the owner lists it.
             hidden = portal("GET", f"/list?id={sections['Для взрослых']['id']}")

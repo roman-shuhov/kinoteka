@@ -1,6 +1,8 @@
 /* The release calendar on a television: a month at a time, the library's films of it first, then TMDB's best known.
  * A film the library lacks is pinned at a press (its details, trailers and extras join the films), or opened Online
- * where the provider's library has it, as on the web and the phones. */
+ * where the provider's library has it, as on the web and the phones.
+ * Films when the pages open, and shows at a press of Shows above the months: the shows that first aired in the
+ * month, the library's and TMDB's. A show is not pinned; one the provider's library has opens Online. */
 (function () {
   'use strict';
   var KT = window.KT, h = KT.h, t = KT.t, F = KT.focus;
@@ -22,7 +24,10 @@
   }
 
   // The films the provider's library has, by TMDB's id: the number its page opens by (0: asked, and it has not).
-  var online = {};
+  // The shows are kept apart: TMDB counts its films and its shows apart.
+  var found = { movie: {}, show: {} };
+  // What the calendar is of: films when the pages open, and what was chosen last while they stay open.
+  var of = 'movie';
 
   /**
    * Draws the calendar into `root`, the first page's scrolling part: a row of months, then the month chosen. `alive()`
@@ -30,12 +35,27 @@
    */
   KT.showCalendar = function (root, alive, done) {
     var shift = KT.store.get('calendarShift', 0);
+    var kinds = h('div', { 'class': 'chips kinds fg' });
     var months = h('div', { 'class': 'chips months fg' });
     var films = h('div', {});
     var canPin = false;
+    var online = found[of];
     KT.clear(root);
+    root.appendChild(kinds);
     root.appendChild(months);
     root.appendChild(films);
+    KT.each([['movie', 'Movies'], ['show', 'Shows']], function (k) {
+      // The one chosen is marked as the month chosen is, and is where the remote lands in this row.
+      var chip = h('div', { 'class': 'chip f' + (k[0] === of ? ' now lead' : '') }, t(k[1]));
+      chip._act = function () {
+        if (of === k[0]) return;
+        of = k[0];
+        online = found[of];
+        KT.each(kinds.childNodes, function (c) { KT.toggle(c, 'now', c === chip); KT.toggle(c, 'lead', c === chip); });
+        load(month(shift));
+      };
+      kinds.appendChild(chip);
+    });
     for (var s = -6; s <= 6; s++) {
       (function (mo) {
         var chip = h('div', { 'class': 'chip f' + (mo.shift === shift ? ' now lead' : '') }, mo.name);
@@ -65,7 +85,9 @@
     /** A film the library lacks: what TMDB says of it, and Pin, or Open Online where the provider's library has it. */
     function open(f) {
       var there = online[f.tmdb] || 0;
-      var when = f.date ? (KT.ahead(f.date) ? t('Comes out {0}', KT.day(f.date)) : t('Came out {0}', KT.day(f.date))) : '';
+      var shows = of === 'show';
+      var when = !f.date ? '' : KT.ahead(f.date) ? t(shows ? 'Starts {0}' : 'Comes out {0}', KT.day(f.date))
+        : t(shows ? 'Started {0}' : 'Came out {0}', KT.day(f.date));
       var said = [when, f.rating ? '★ ' + (Math.round(f.rating * 10) / 10).toFixed(1) : ''].filter(function (x) { return !!x; }).join('  ·  ');
       var detail = (said ? said + '\n' : '') + (f.overview || '');
       var answers = [t('Close')];
@@ -95,9 +117,12 @@
       var go = function () {
         if (!ask.length || round >= 12 || !mine()) return;
         round += 1;
-        KT.api('POST', 'portal/match', { films: KT.map(ask, function (f) {
+        var body = { films: KT.map(ask, function (f) {
           return { tmdb: f.tmdb, title: f.title, original_title: f.original_title || undefined, year: f.date ? parseInt(f.date.slice(0, 4), 10) : undefined };
-        }) }).then(function (a) {
+        }) };
+        // Shows are looked for among the provider's series.
+        if (of === 'show') body.kind = 'show';
+        KT.api('POST', 'portal/match', body).then(function (a) {
           if (a.error || !mine()) return;
           var waiting = a.pending || [];
           KT.each(ask, function (f) { if (waiting.indexOf(f.tmdb) < 0) online[f.tmdb] = a.found[String(f.tmdb)] || 0; });
@@ -117,9 +142,16 @@
       var mine = ++asked;
       var current = function () { return mine === asked && alive(); };
       KT.busy(true);
-      KT.api('GET', 'calendar/films?from=' + mo.from + '&to=' + mo.to).then(function (a) {
+      var shows = of === 'show';
+      KT.api('GET', 'calendar/films?from=' + mo.from + '&to=' + mo.to + (shows ? '&kind=show' : '')).then(function (a) {
         KT.busy(false);
         if (!current()) return;
+        // These pages may be newer than the server (an app carries them): one from before the calendar of shows
+        // answers with films whatever it is asked, and says no kind.
+        if (shows && a.kind !== 'show') {
+          KT.put(films, h('p', { 'class': 'empty' }, t('The server has to be updated before shows are listed here.')));
+          return;
+        }
         canPin = a.can_pin === true;
         var owned = {};
         KT.each(a.own || [], function (it) { owned[it.id] = true; });
@@ -130,10 +162,14 @@
             h('div', { 'class': 'grid' }, KT.map(a.own, function (it) { return KT.tile(it, function () { KT.nav.open(KT.detailPage(it.id)); }); }))));
         }
         if (others.length) {
-          films.appendChild(h('div', { 'class': 'part' }, h('h2', {}, mo.shift > 0 ? t('Coming out then') : t('Out then')),
+          films.appendChild(h('div', { 'class': 'part' }, h('h2', {}, shows ? (mo.shift > 0 ? t('Starting then') : t('Started then'))
+            : (mo.shift > 0 ? t('Coming out then') : t('Out then'))),
             h('div', { 'class': 'grid' }, KT.map(others, tileOf))));
         }
-        if (!films.firstChild) films.appendChild(h('p', { 'class': 'empty' }, a.tmdb_note || t('No films came out then.')));
+        if (!films.firstChild) films.appendChild(h('p', { 'class': 'empty' }, a.tmdb_note || (shows ? t('No shows started then.') : t('No films came out then.'))));
+        // Down from the months lands on the first of what is listed, as on the other tabs.
+        var first = films.querySelector('.tile');
+        if (first) first.classList.add('lead');
         matchOnline(others, current);
       }, function (err) {
         KT.busy(false);

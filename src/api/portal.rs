@@ -203,11 +203,16 @@ pub async fn save_drop(State(app): State<AppState>, Extension(who): Extension<Wh
 #[derive(Deserialize)]
 pub struct MatchBody {
     films: Vec<portal::matches::Film>,
+    /// `show` where these are shows, as the calendar of shows lists them: the provider's series are looked through.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
-/// `POST /portal/match`: which of these films TMDB knows the provider's library has.
+/// `POST /portal/match`: which of these films TMDB knows the provider's library has; of these shows, with
+/// `kind: "show"`.
 pub async fn find_films(State(app): State<AppState>, Json(body): Json<MatchBody>) -> Result<Json<Value>> {
-    Ok(Json(asking(&app, move |app| portal::matches::find(app, &body.films)).await?))
+    let series = matches!(body.kind.as_deref().map(str::trim), Some("show" | "shows" | "tv"));
+    Ok(Json(asking(&app, move |app| portal::matches::find(app, &body.films, series)).await?))
 }
 
 /// `GET /portal/continue`: what was left off, newest first.

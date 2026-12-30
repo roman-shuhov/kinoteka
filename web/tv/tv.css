@@ -47,11 +47,15 @@ h2 .note { margin-left: 1rem; font-weight: 400; }
 .tabs, .tools { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center;
   -webkit-flex-shrink: 0; flex-shrink: 0; }
 .tools { margin-left: auto; }
-/* A language with longer words can outgrow the bar: first the gaps close up, then the name gives way to the mark. */
+/* A language with longer words can outgrow the bar: first the gaps close up, then the name gives way to the mark,
+   and where a server has every tab there is (television and a provider's library too), the words are set smaller. */
 .bar.tight .brand { margin-right: 1.2rem; }
 .bar.tight .tab { padding-left: .8rem; padding-right: .8rem; margin-right: .2rem; }
 .bar.tight .btn.tool { padding-left: .8rem; padding-right: .8rem; margin-left: 0; }
 .bar.tighter .brand b { display: none; }
+.bar.tightest .brand { margin-right: .6rem; }
+.bar.tightest .tab { font-size: 1.25rem; padding-left: .55rem; padding-right: .55rem; margin-right: 0; }
+.bar.tightest .btn.tool { font-size: 1.05rem; padding-left: .55rem; padding-right: .55rem; }
 .tab { font-size: 1.5rem; padding: .35rem 1.1rem .4rem; margin-right: .5rem; border-radius: .6rem; color: #a9b8ab;
   border: .15rem solid transparent; }
 .tab.now { color: #f1e9d6; box-shadow: inset 0 -.2rem 0 #d9b76c; border-radius: .6rem .6rem 0 0; }
@@ -279,6 +283,7 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
 .wide.channel .blank { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center;
   justify-content: center; text-align: center; font-size: 1.7rem; font-weight: 600; color: #f1e9d6; }
 .months { margin-bottom: 1.4rem; }
+.kinds { margin-bottom: .25rem; }
 .tile.ghost .art img { -webkit-filter: brightness(.62); filter: brightness(.62); }
 .tile.ghost .name { color: #a9b8ab; }
 .online-mark { position: absolute; left: .6rem; top: .6rem; padding: .2rem .7rem; border-radius: 1rem; background: #d9b76c; color: #221904;

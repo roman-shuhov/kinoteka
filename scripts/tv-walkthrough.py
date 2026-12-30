@@ -11,6 +11,10 @@ folder is what kinoteka-apps' `shell/assemble.sh inside <folder>` makes.
 
 Nobody may have to sign in at home on that server. Needs Python's playwright and a Chrome that plays H.264 (set
 CHROME to its path; /usr/bin/google-chrome otherwise). Not part of the automatic checks: those have no browser.
+
+On a server that can ask TMDB and has a provider's library (the stand-ins of scripts/fake-tmdb.py and
+scripts/fake-portal.py: scripts/calendar-walkthrough.py says how they are started), the search of the Online tab
+and the calendar's films and shows are walked through as well; on any other they are passed over, and it says so.
 """
 import json, os, sys, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
@@ -117,6 +121,185 @@ class Remote:
 
     def close(self):
         self.ctx.close()
+
+
+def beyond_the_library(browser):
+    """The search of the Online tab, and the calendar's films and shows: only where the server has both to show."""
+    portal = api("GET", "/portal")
+    asked = api("GET", "/calendar/counts?ranges=2027-03-01..2027-03-31")
+    if not (portal.get("set") and portal.get("watchable")) or (asked.get("counts") or [{}])[0].get("tmdb") is None:
+        print("(This server has no provider's library, or cannot ask TMDB: the Online search and the calendar's shows are not tried.)")
+        return
+    tools = "KT.map(KT.filter(document.querySelectorAll('.browse .bar .tool'), function (x) { return !x.classList.contains('off'); }), function (x) { return x.textContent; })"
+    tiles = "(function () { var top = KT.nav.stack[KT.nav.stack.length - 1].el; return KT.map(top.querySelectorAll('.tile'), function (x) { return x.querySelector('.name, .title, b') ? x.querySelector('.name, .title, b').textContent : x.textContent; }); })()"
+    options = "KT.map(document.querySelectorAll('.sheet .answers .btn'), function (o) { return o.textContent; })"
+
+    def to(tv, words, key="ArrowRight", most=14):
+        """Presses a key until the remote is on these words."""
+        for _ in range(most):
+            if tv.on() == words:
+                return True
+            tv.press(key)
+        return tv.on() == words
+
+    def down_to_tiles(tv):
+        """Down from the months (which take a line or two) to the first of what is listed."""
+        for _ in range(4):
+            if tv.js("KT.focus.current.classList.contains('tile')"):
+                return True
+            tv.press("ArrowDown")
+        return tv.js("KT.focus.current.classList.contains('tile')")
+
+    def tab(tv, mode):
+        tv.js("(KT.store.set('mode', '%s'), KT.store.set('calendarShift', 1), 1)" % mode)
+        tv.reload(); tv.wait(900)
+
+    print("The Online tab")
+    # Something to go on with stands above the provider's sections.
+    film = api("GET", "/portal/search?q=" + urllib.parse.quote("брат"))["items"][0]
+    api("POST", "/portal/progress", {"id": film["id"], "position": 600, "duration": 5700})
+    tv = Remote(browser)
+    tab(tv, "online")
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    tv.press("ArrowDown")
+    check("down from the bar is what there is to go on with", "Брат" in (tv.on() or "") and tv.js("!!KT.closest(KT.focus.current, '.track')"), tv.on())
+    tv.press("ArrowDown")
+    check("and below that row the provider's sections are reached", tv.js("KT.focus.current.classList.contains('tile') && !KT.closest(KT.focus.current, '.track')")
+          and tv.js("KT.focus.current === KT.nav.stack[0].el.querySelector('.grid .tile')"), tv.on())
+    tv.press("ArrowDown")
+    check("and what is under them", tv.js("KT.focus.current !== KT.nav.stack[0].el.querySelector('.grid .tile') && !KT.closest(KT.focus.current, '.track')"), tv.on())
+
+    print("Searching Online")
+    check("on the Online tab, the bar's Search says it searches Online", "Search Online" in tv.js(tools) and "Search" not in tv.js(tools), tv.js(tools))
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    check("the remote reaches it along the bar", to(tv, "Search Online"), tv.on())
+    tv.press("Enter"); tv.wait(600)
+    check("it opens a search of the provider's library", tv.top(".bar .brand b") == "Search Online" and tv.top(".field", "placeholder") == "A film or a series…",
+          [tv.top(".bar .brand b"), tv.top(".field", "placeholder")])
+    tv.page.keyboard.type("брат", delay=40); tv.wait(1800)
+    check("a film of the provider's is found by its name", tv.js(tiles) == ["Брат"] and tv.top(".note") == "1 title", [tv.js(tiles), tv.top(".note")])
+    tv.shot("10-online-search")
+    tv.press("ArrowDown")
+    check("down from the field is what was found", tv.js("KT.focus.current.classList.contains('tile')"), tv.on())
+    tv.press("Enter"); tv.wait(1500)
+    check("OK opens its page, to watch it from", tv.top("h1") == "Брат" and any(w in (tv.top(".actions") or "") for w in ("Play", "Resume")), [tv.top("h1"), tv.top(".actions")])
+    tv.press("Backspace"); tv.wait(600)
+    check("Back returns to what was found", tv.top(".field", "value") == "брат" and tv.js(tiles) == ["Брат"], [tv.top(".field", "value"), tv.js(tiles)])
+    tv.press("ArrowUp")
+    tv.js("(function () { var f = KT.nav.stack[KT.nav.stack.length - 1].el.querySelector('.field'); f.value = ''; f.focus(); })()")
+    tv.page.keyboard.type("тест", delay=40); tv.wait(1800)
+    check("a series is found as well", tv.js(tiles) == ["Тестовый сериал"], tv.js(tiles))
+    tv.js("(function () { var f = KT.nav.stack[KT.nav.stack.length - 1].el.querySelector('.field'); f.value = ''; f.focus(); })()")
+    tv.page.keyboard.type("zzzz", delay=40); tv.wait(1800)
+    check("and what it has not is said", tv.js(tiles) == [] and tv.top(".note") == "Nothing found for “zzzz”.", [tv.js(tiles), tv.top(".note")])
+    tv.press("Backspace"); tv.wait(600)
+    tab(tv, "movies")
+    check("on the other tabs Search is the library's, as before", "Search" in tv.js(tools) and "Search Online" not in tv.js(tools), tv.js(tools))
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    to(tv, "Search"); tv.press("Enter"); tv.wait(600)
+    tv.page.keyboard.type("nolan", delay=40); tv.wait(1500)
+    check("…finding the library's films", tv.top(".bar .brand b") == "Search" and tv.top(".note") == "4 titles", [tv.top(".bar .brand b"), tv.top(".note")])
+    tv.press("Backspace"); tv.wait(500)
+    check("no script errors", not tv.errors, tv.errors[:3])
+
+    print("The calendar's films and shows")
+    kinds = "KT.map(document.querySelectorAll('.kinds .chip'), function (c) { return [c.textContent, c.classList.contains('now')]; })"
+    heads = "KT.map(document.querySelectorAll('.browse .part h2'), function (x) { return x.firstChild.textContent; })"
+    tab(tv, "calendar")
+    tv.wait(900)
+    check("the calendar is of films when the pages open, Movies and Shows above its months", tv.js(kinds) == [["Movies", True], ["Shows", False]], tv.js(kinds))
+    check("next month's films are still to come out", tv.js(heads) == ["Coming out then"] and "The Long Way Round" in tv.js(tiles), [tv.js(heads), tv.js(tiles)])
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    tv.press("ArrowDown")
+    check("down from the bar is Movies, the one chosen", tv.on() == "Movies", tv.on())
+    tv.press("ArrowRight")
+    check("Shows is beside it", tv.on() == "Shows", tv.on())
+    tv.press("Enter"); tv.wait(1500)
+    check("OK turns the calendar to shows", tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(heads) == ["Starting then"]
+          and "Harbour Lights" in tv.js(tiles) and "The Long Way Round" not in tv.js(tiles), [tv.js(kinds), tv.js(heads), tv.js(tiles)])
+    tv.wait(2500)
+    marked = tv.js("KT.map(KT.filter(document.querySelectorAll('.browse .tile.ghost'), function (x) { return !!x.querySelector('.online-mark'); }), function (x) { return x._tmdb; })")
+    check("a show the provider's library has is marked Online", len(marked) == 1, marked)
+    tv.shot("11-calendar-shows")
+    tv.press("ArrowDown")
+    check("down from Shows is the month chosen", tv.js("KT.focus.current.classList.contains('now') && !!KT.closest(KT.focus.current, '.months')"), tv.on())
+    check("and below the months the first show", down_to_tiles(tv) and "Тестовый сериал" in (tv.on() or ""), tv.on())
+    tv.press("Enter"); tv.wait(500)
+    check("a show the provider has is offered Online", tv.js("document.querySelector('.sheet h2').textContent") == "Тестовый сериал" and tv.js(options) == ["Close", "Open Online"],
+          [tv.js("document.querySelector('.sheet h2').textContent"), tv.js(options)])
+    check("…with the day it starts", "Starts" in tv.js("document.querySelector('.sheet').textContent"), tv.js("document.querySelector('.sheet').textContent"))
+    to(tv, "Open Online", "ArrowRight", 3); tv.press("Enter"); tv.wait(1500)
+    check("and opens there as the series it is, with its seasons", tv.top("h1") == "Тестовый сериал" and "Сезон 1" in (tv.js("KT.nav.stack[KT.nav.stack.length - 1].el.textContent") or ""),
+          [tv.top("h1"), tv.js("KT.nav.stack[KT.nav.stack.length - 1].el.textContent")])
+    tv.press("Backspace"); tv.wait(600)
+    tv.press("ArrowRight")
+    tv.press("Enter"); tv.wait(500)
+    check("a show it has not is told of, and is not pinned", tv.js("document.querySelector('.sheet h2').textContent") == "Harbour Lights" and tv.js(options) == ["Close"],
+          [tv.js("document.querySelector('.sheet h2').textContent"), tv.js(options)])
+    tv.press("Enter"); tv.wait(300)
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(900)
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.calendar') || KT.find(document.querySelectorAll('.bar .tab'), function (x) { return x.textContent === 'Calendar'; }))")
+    tv.press("Enter"); tv.wait(1500)
+    check("it stays on shows while the pages stay open", tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(heads) == ["Starting then"], [tv.js(kinds), tv.js(heads)])
+    tv.press("ArrowDown")
+    check("…and the remote lands on Shows", tv.on() == "Shows", tv.on())
+    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(1500)
+    check("Movies brings the films back", tv.js(kinds) == [["Movies", True], ["Shows", False]] and tv.js(heads) == ["Coming out then"], [tv.js(kinds), tv.js(heads)])
+    down_to_tiles(tv)
+    for _ in range(3):
+        if "The Long Way Round" in (tv.on() or ""):
+            break
+        tv.press("ArrowRight")
+    tv.press("Enter"); tv.wait(500)
+    check("a film is still pinned from here", tv.js("document.querySelector('.sheet h2').textContent") == "The Long Way Round" and tv.js(options) == ["Close", "Pin"],
+          [tv.on(), tv.js(options)])
+    tv.press("Enter"); tv.wait(300)
+    tv.js("KT.focus.set(document.querySelector('.kinds .chip.now'))")
+    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(1200)
+    check("(shows again, before the pages are opened anew)", tv.js(kinds) == [["Movies", False], ["Shows", True]], tv.js(kinds))
+    # An app may carry these pages to a server from before the calendar of shows: that one answers with films, and no kind.
+    older = lambda route: route.fulfill(content_type="application/json", body=json.dumps({"own": [], "films": [{"tmdb": 5, "title": "A film", "date": "2027-01-05"}], "can_pin": True}))
+    tv.page.route("**/api/v1/calendar/films?*", older)
+    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(900)
+    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(900)
+    check("a server from before the calendar of shows is asked to be updated, and its films are not listed as shows",
+          tv.js("(document.querySelector('.browse .empty') || {}).textContent") == "The server has to be updated before shows are listed here." and tv.js(tiles) == [],
+          [tv.js("(document.querySelector('.browse .empty') || {}).textContent"), tv.js(tiles)])
+    tv.page.unroute("**/api/v1/calendar/films?*", older)
+    tv.reload(); tv.wait(1200)
+    check("opened again, the pages are back on films", tv.js(kinds) == [["Movies", True], ["Shows", False]], tv.js(kinds))
+    check("no script errors", not tv.errors, tv.errors[:3])
+    tv.close()
+
+    print("Both in Russian, on a 720p television")
+    ru = Remote(browser, locale="ru-RU", size=(1280, 720))
+    tab(ru, "online")
+    ru.wait(1200)
+    check("the bar says it in Russian, inside the screen", "Поиск в Онлайне" in ru.js(tools)
+          and ru.js("(function () { var b = document.querySelector('.bar').lastChild.lastChild.getBoundingClientRect(); return b.right <= window.innerWidth; })()"), ru.js(tools))
+    ru.shot("12-online-russian-720p")
+    tab(ru, "calendar")
+    ru.wait(900)
+    ru.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    ru.press("ArrowDown"); ru.press("ArrowRight"); ru.press("Enter"); ru.wait(1500)
+    check("and the calendar's shows", ru.js(kinds) == [["Фильмы", False], ["Сериалы", True]] and ru.js(heads) == ["Выходят тогда"], [ru.js(kinds), ru.js(heads)])
+    ru.shot("13-calendar-shows-russian-720p")
+    # Every tab a server can have: television too (made up here: the bar is what is measured, not the channels).
+    ru.page.route("**/api/v1/live", lambda route: route.fulfill(content_type="application/json",
+                  body=json.dumps({"channels": 3, "watchable": True, "groups": [{"name": "News", "count": 2}, {"name": "Sport", "count": 1}]})))
+    edges = "(function () { var bar = document.querySelector('.bar'); var a = bar.firstChild.getBoundingClientRect(), b = bar.lastChild.lastChild.getBoundingClientRect(); return [Math.round(a.left), Math.round(window.innerWidth - b.right)]; })()"
+    tabs = "KT.filter(document.querySelectorAll('.browse .tab'), function (x) { return !x.classList.contains('off'); }).length"
+    kept = {}
+    for mode in ("movies", "online"):
+        tab(ru, mode)
+        ru.wait(900)
+        kept[mode] = [ru.js(tabs)] + ru.js(edges)
+    check("with every tab there is, the bar's longer words are set smaller and keep its margins",
+          all(v[0] == 6 and v[1] == v[2] and v[1] > 0 for v in kept.values()), kept)
+    ru.shot("14-every-tab-russian-720p")
+    check("no script errors", not ru.errors, ru.errors[:3])
+    ru.close()
 
 
 def main():
@@ -618,6 +801,7 @@ def main():
         ru.shot("08-russian-720p")
         check("no script errors", not ru.errors, ru.errors[:3])
         ru.close()
+        beyond_the_library(browser)
         browser.close()
 
     print(f"{checks - len(failures)} of {checks} checks passed")
