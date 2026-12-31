@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Durasi episode",
   "Shown on": "Tayang di",
   "TMDB lists no trailer of this show yet.": "TMDB belum mencantumkan trailer serial ini.",
+  "Tabs": "Tab",
+  "Opens on": "Dibuka di",
+  "The first tab": "Tab pertama",
+  "Where it was left": "Tempat terakhir",
+  "Tabs switched off are hidden on this device only.": "Tab yang dimatikan hanya disembunyikan di perangkat ini.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Serial ini meminta PIN, jadi trailernya tidak diputar di sini",
     "Done": "Selesai",

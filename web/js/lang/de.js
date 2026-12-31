@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Folgenlänge",
   "Shown on": "Zu sehen bei",
   "TMDB lists no trailer of this show yet.": "TMDB listet noch keinen Trailer zu dieser Serie.",
+  "Tabs": "Tabs",
+  "Opens on": "Öffnet mit",
+  "The first tab": "Erster Tab",
+  "Where it was left": "Wo zuletzt aufgehört",
+  "Tabs switched off are hidden on this device only.": "Ausgeschaltete Tabs sind nur auf diesem Gerät ausgeblendet.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Diese Serie fragt nach der PIN, daher läuft ihr Trailer hier nicht",
     "Done": "Fertig",

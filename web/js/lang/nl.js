@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Duur van een aflevering",
   "Shown on": "Te zien op",
   "TMDB lists no trailer of this show yet.": "TMDB vermeldt nog geen trailer van deze serie.",
+  "Tabs": "Tabbladen",
+  "Opens on": "Opent met",
+  "The first tab": "Het eerste tabblad",
+  "Where it was left": "Waar je gebleven was",
+  "Tabs switched off are hidden on this device only.": "Uitgeschakelde tabbladen zijn alleen op dit apparaat verborgen.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Deze serie vraagt om de PIN, dus de trailer speelt hier niet af",
     "Done": "Gereed",

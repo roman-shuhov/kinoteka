@@ -158,6 +158,10 @@ select { appearance: none; padding-right: 2.2rem; background-image: linear-gradi
 .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: calc(1.45rem - 6px); aspect-ratio: 1; border-radius: 50%; background: var(--ink-2); transition: transform .15s; }
 .switch input:checked { background: var(--brass); border-color: var(--brass); }
 .switch input:checked::after { transform: translateX(1.05rem); background: var(--brass-ink); }
+/* This device's tabs: the last one in sight cannot be switched off, and its switch says so. */
+.device-tabs .switch input:disabled { opacity: .45; cursor: default; }
+.device-tabs .hint { margin: 0 0 .7rem; color: var(--ink-2); }
+.device-tabs .list { margin-bottom: 1.1rem; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .seg button { background: none; border: 0; padding: .4rem .95rem; color: var(--ink-2); font-weight: 500; }
 .seg button[aria-pressed="true"] { background: var(--raise); color: var(--ink); box-shadow: inset 0 -2px var(--brass); }

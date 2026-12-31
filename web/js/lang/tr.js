@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Bölüm süresi",
   "Shown on": "Yayınlandığı yer",
   "TMDB lists no trailer of this show yet.": "TMDB henüz bu dizinin fragmanını listelemiyor.",
+  "Tabs": "Sekmeler",
+  "Opens on": "Şununla açılır",
+  "The first tab": "İlk sekme",
+  "Where it was left": "Kaldığı yerde",
+  "Tabs switched off are hidden on this device only.": "Kapatılan sekmeler yalnızca bu cihazda gizlenir.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Bu dizi PIN istiyor, bu yüzden fragmanı burada oynatılmıyor",
     "Done": "Bitti",

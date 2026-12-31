@@ -1075,6 +1075,11 @@ export default {
   'Episode length': 'Длительность серии',
   'Shown on': 'Где выходит',
   'TMDB lists no trailer of this show yet.': 'В TMDB пока нет трейлера этого сериала.',
+  'Tabs': 'Вкладки',
+  'Opens on': 'Открывать на',
+  'The first tab': 'Первая вкладка',
+  'Where it was left': 'Там, где остановились',
+  'Tabs switched off are hidden on this device only.': 'Выключенные вкладки скрыты только на этом устройстве.',
   $server: {
     'This show asks for the PIN, so its trailer does not play here': 'Этот сериал требует PIN-код, поэтому его трейлер здесь не показывается',
     // what the check of the provider's library found

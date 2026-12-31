@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Czas trwania odcinka",
   "Shown on": "Emisja",
   "TMDB lists no trailer of this show yet.": "TMDB nie podaje jeszcze zwiastuna tego serialu.",
+  "Tabs": "Karty",
+  "Opens on": "Otwieraj na",
+  "The first tab": "Pierwsza karta",
+  "Where it was left": "Tam, gdzie skończono",
+  "Tabs switched off are hidden on this device only.": "Wyłączone karty są ukryte tylko na tym urządzeniu.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Ten serial wymaga kodu PIN, więc jego zwiastun nie jest tu odtwarzany",
     "Done": "Gotowe",

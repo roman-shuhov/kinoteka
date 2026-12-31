@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Walks through the web client's settings for one device (Settings, This device) in Chrome, and checks that its
-player starts a film as they ask.
+player starts a film as they ask, and that its bar shows the tabs the device asks for and opens on the one it names.
 
     scripts/make-test-library.sh /tmp/kinoteka-media
     python3 scripts/more-test-films.py /tmp/kinoteka-media
@@ -140,6 +140,113 @@ class Browser:
         self.ctx.close()
 
 
+def the_tabs(chrome):
+    """The bar's tabs on this device: each switched off and on, and the tab the client opens on."""
+    print("The tabs of this device")
+    c = Browser(chrome)
+    part = lambda: c.device().locator(".device-tabs")
+    bar = lambda: [x.strip() for x in c.page.locator("#tabs a").all_inner_texts()]
+    lit = lambda: [x.strip() for x in c.page.locator("#tabs a[aria-current]").all_inner_texts()]
+    names = lambda: [x.strip() for x in part().locator(".list li .main b").all_inner_texts()]
+    on = lambda: {n: part().locator(f"input[aria-label='{n}']").is_checked() for n in names()}
+    offered = lambda: part().locator("select").evaluate("s => [...s.options].map((o) => o.textContent)")
+    chosen = lambda: part().locator("select").evaluate("s => s.options[s.selectedIndex].textContent")
+    kept = lambda key: c.js("(k) => localStorage.getItem(k)", key)
+
+    def turn(name, to):
+        box = part().locator(f"input[aria-label='{name}']")
+        box.check() if to else box.uncheck()
+        c.wait(250)
+
+    def opened(hash_=""):
+        """The client opened at an address: where it is then, and what it shows."""
+        c.page.goto("about:blank")
+        c.page.goto(BASE + "/" + hash_)
+        c.page.wait_for_selector("#tabs a", timeout=15000)
+        c.wait(900)
+        return c.js("location.hash")
+
+    every = bar()
+    shows_key = c.js("""(() => { const a = [...document.querySelectorAll('#tabs a')].find((x) => x.getAttribute('href').startsWith('#/library/')); return a ? a.getAttribute('href') : null; })()""")
+    check("the bar has the films, the shows, the collections and the calendar",
+          every[0] == "Movies" and "Collections" in every and "Release calendar" in every and shows_key is not None and len(every) >= 4, [every, shows_key])
+    shows = [x.strip() for x in c.page.locator(f"#tabs a[href='{shows_key}']").all_inner_texts()][0] if shows_key else ""
+    check("untouched, each of them has a switch that is on, in the bar's order", names() == every and all(on().values()), [names(), on()])
+    check("and the client opens on the first tab", chosen() == "The first tab" and offered() == ["The first tab", "Where it was left"] + every, [chosen(), offered()])
+    check("opened by itself it shows the films, as it always did", opened() in ("", "#/") and lit() == ["Movies"], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+    c.page.set_viewport_size({"width": 390, "height": 844}); c.wait(400)
+    check("at a phone's width Settings are no wider than the screen",
+          c.js("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), c.js("[document.documentElement.scrollWidth, document.documentElement.clientWidth]"))
+    c.page.set_viewport_size({"width": 1280, "height": 900}); c.wait(300)
+
+    turn("Release calendar", False)
+    check("a tab switched off leaves the bar at once", bar() == [n for n in every if n != "Release calendar"] and kept("tabs-hidden") == "calendar", [bar(), kept("tabs-hidden")])
+    check("and is no longer among the tabs to open on", "Release calendar" not in offered(), offered())
+    check("its page still opens by its address, no tab lit", opened("#/calendar") == "#/calendar" and lit() == [] and c.page.locator(".cal-kinds, .cal-ring, .calendar").count() > 0, [c.js("location.hash"), lit()])
+    c.open("#/settings")
+    check("after a reload the switch says what was chosen", on().get("Release calendar") is False and bar() == [n for n in every if n != "Release calendar"], [on(), bar()])
+
+    for name in every:
+        if name not in ("Movies", "Release calendar"):
+            turn(name, False)
+    last = part().locator("input[aria-label='Movies']")
+    check("the last one in sight stays: its switch waits for another", bar() == ["Movies"] and last.is_checked() and last.is_disabled(), [bar(), on()])
+    turn("Collections", True)
+    check("which it does once one is back", bar() == ["Movies", "Collections"] and not last.is_disabled(), [bar(), last.is_disabled()])
+
+    part().locator("select").select_option(label="Collections"); c.wait(250)
+    check("a tab to open on is kept", kept("tabs-first") == "collections" and chosen() == "Collections", [kept("tabs-first"), chosen()])
+    check("opened by itself, the client shows that tab", opened() == "#/collections" and lit() == ["Collections"] and c.page.locator("h1", has_text="Collections").count() == 1,
+          [c.js("location.hash"), lit()])
+    check("the start page's own address counts as opened by itself", opened("#/") == "#/collections" and lit() == ["Collections"], [c.js("location.hash"), lit()])
+    c.page.go_back(); c.wait(400)
+    check("Back does not land on an empty address in between", c.js("location.href") == "about:blank", c.js("location.href"))
+    check("an address that names a page opens that page", opened("#/settings") == "#/settings" and c.page.locator("h1", has_text="Settings").count() == 1, c.js("location.hash"))
+    check("and so does a search, which is the start page narrowed", opened("#/?q=matrix").startswith("#/?q=matrix") and lit() == ["Movies"], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+    c.page.locator("#tabs a", has_text="Movies").click(); c.wait(700)
+    check("the films are still a press away", c.js("location.hash") == "#/" and lit() == ["Movies"], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+
+    turn("Collections", False)
+    check("the tab to open on, hidden since, stays named", chosen() == "Collections" and kept("tabs-first") == "collections" and bar() == ["Movies"], [chosen(), bar()])
+    check("and the client opens on the first tab meanwhile", opened() in ("", "#/") and lit() == ["Movies"], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+
+    turn(shows, True)
+    part().locator("select").select_option(label="Where it was left"); c.wait(250)
+    c.page.locator("#tabs a", has_text=shows).click(); c.wait(900)
+    check("the tab in use is kept as the one it was left on", kept("tabs-last") == shows_key[2:] and kept("tabs-first") == "last", [kept("tabs-last"), kept("tabs-first")])
+    c.page.locator("#settings-link").click(); c.wait(900)
+    check("Settings leave that as it was", kept("tabs-last") == shows_key[2:] and lit() == [], [kept("tabs-last"), lit()])
+    check("opened by itself, the client shows the tab it was left on", opened() == shows_key and lit() == [shows], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+    turn(shows, False)
+    check("left on a tab hidden since, it opens on the first", opened() in ("", "#/") and lit() == ["Movies"], [c.js("location.hash"), lit()])
+    c.open("#/settings")
+
+    for name in every:
+        turn(name, True)
+    part().locator("select").select_option(label="The first tab"); c.wait(250)
+    check("everything on again and the first tab to open on: nothing of it is left in storage but where it was left",
+          bar() == every and kept("tabs-hidden") is None and kept("tabs-first") is None, [bar(), kept("tabs-hidden"), kept("tabs-first")])
+    check("no script errors", not c.errors, c.errors[:3])
+    c.quit()
+
+    r = Browser(chrome, kept={"ui.language.device": "ru", "tabs-hidden": "collections"})
+    tabs = r.page.locator(".device-tabs")
+    said = [tabs.locator("h3").inner_text().strip(), tabs.locator("p.hint").inner_text().strip(), tabs.locator("label.field > span").first.inner_text().strip()]
+    check("in Russian the part is in Russian", said == ["Вкладки", "Выключенные вкладки скрыты только на этом устройстве.", "Открывать на"], said)
+    check("with the choices and the tabs' own names",
+          tabs.locator("select").evaluate("s => [...s.options].map((o) => o.textContent).slice(0, 3)") == ["Первая вкладка", "Там, где остановились", "Фильмы"],
+          tabs.locator("select").evaluate("s => [...s.options].map((o) => o.textContent)"))
+    check("what was kept before the page opened is what it shows", not tabs.locator("input[aria-label='Коллекции']").is_checked()
+          and "Коллекции" not in [x.strip() for x in r.page.locator("#tabs a").all_inner_texts()], [x.strip() for x in r.page.locator("#tabs a").all_inner_texts()])
+    check("no script errors", not r.errors, r.errors[:3])
+    r.quit()
+
+
 def main():
     matrix, bunny, twice = find("The Matrix"), find("Big Buck Bunny"), find("The Matrix Reloaded")
     show = api("GET", "/items?kind=show&q=Breaking")["items"][0]
@@ -263,6 +370,8 @@ def main():
               b.js("JSON.stringify(Object.fromEntries(Object.entries(localStorage)))"))
         check("no script errors", not b.errors, b.errors[:3])
         b.quit()
+
+        the_tabs(chrome)
 
         print("On an app's own screen (Kinoteka for Meta Quest)")
         a = Browser(chrome, app=True, kept={"start-sound": "ru", "start-subtitles": "always", "start-subtitle-language": "ru", "start-quality": "480"})

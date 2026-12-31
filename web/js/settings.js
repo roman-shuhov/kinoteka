@@ -10,6 +10,7 @@ import { LIVE } from './castbar.js';
 import { pinInput } from './pin.js';
 import { t, tn, tServer, followSetting, language, LANGUAGES, deviceLanguage, setDeviceLanguage } from './i18n.js';
 import { startPrefs, SAME, RULES, QUALITIES, OFFERED } from './starts.js';
+import { tabPrefs, shownTabs, hidingTab, LAST } from './tabs.js';
 import { onlineSection } from './portal.js';
 
 const KINDS = { movies: t('Movies'), shows: t('TV shows'), photos: t('Photos'), homevideos: t('Home videos') };
@@ -528,8 +529,50 @@ function accountSection(ctx, devices, minPassword) {
       d.current ? null : h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => { await api.del(`/auth/sessions/${d.id}`); ctx.refresh(); }) }, t('Sign out'))))) : null);
 }
 
+/**
+ * The bar's tabs on this device: each of them on or off, and the one the client opens on when its address names no
+ * page. The last one in sight stays, so its switch waits for another to come on.
+ */
+function tabsPart(ctx) {
+  const there = ctx.tabs();
+  const keys = there.map((one) => one.key);
+  const boxes = new Map();
+  const opens = h('select', { 'aria-label': t('Opens on'), onchange: (e) => { tabPrefs.first = e.target.value; } });
+  function paint() {
+    const shown = shownTabs(keys, tabPrefs.hidden);
+    for (const [key, box] of boxes) {
+      box.checked = shown.includes(key);
+      box.disabled = shown.length === 1 && shown[0] === key;
+    }
+    const first = tabPrefs.first;
+    const choices = [['', t('The first tab')], [LAST, t('Where it was left')],
+      ...there.filter((one) => shown.includes(one.key)).map((one) => [one.key, one.label])];
+    // A tab chosen and hidden since stays named until another is chosen: the client opens on the first meanwhile.
+    const gone = there.find((one) => one.key === first && !shown.includes(one.key));
+    if (gone) choices.push([gone.key, gone.label]);
+    opens.replaceChildren(...choices.map(([value, label]) => h('option', { value }, label)));
+    // One the server does not have now (a library taken away) is kept and not named: the first stands for it.
+    opens.value = choices.some(([value]) => value === first) ? first : '';
+  }
+  for (const one of there) {
+    boxes.set(one.key, h('input', { type: 'checkbox', 'aria-label': one.label, onchange: (e) => {
+      tabPrefs.hidden = hidingTab(one.key, !e.target.checked, keys, tabPrefs.hidden);
+      paint();
+      // The bar at once: Settings lights none of its tabs.
+      ctx.tab(null);
+    } }));
+  }
+  paint();
+  return h('div', { class: 'device-tabs' },
+    h('h3', {}, t('Tabs')),
+    h('p', { class: 'hint' }, t('Tabs switched off are hidden on this device only.')),
+    h('ul', { class: 'list' }, there.map((one) => h('li', {}, h('div', { class: 'main' }, h('b', {}, one.label)),
+      h('label', { class: 'switch' }, boxes.get(one.key))))),
+    h('div', { class: 'cols' }, field(t('Opens on'), opens), h('span', {}), h('span', {})));
+}
+
 /** Choices that belong to this browser, not to the server. */
-function deviceSection() {
+function deviceSection(ctx) {
   // Shown inside one of Kinoteka's own apps (the Meta Quest app shows this web client): the app keeps the server's
   // address and opens it by itself, so it is the app that can go back to choosing one.
   const app = window.KinotekaApp && typeof window.KinotekaApp.chooseServer === 'function' ? window.KinotekaApp : null;
@@ -566,7 +609,8 @@ function deviceSection() {
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: themePref.on, 'aria-label': t('Play theme music on title pages'),
           onchange: (e) => { themePref.on = e.target.checked; toast(e.target.checked ? t('Theme music on') : t('Theme music off')); } }))),
       app ? h('li', {}, h('div', { class: 'main' }, h('b', {}, t('Server')), h('span', {}, t('This app remembers this server and opens it by itself.'))),
-        h('button', { class: 'btn small', type: 'button', onclick: () => app.chooseServer() }, t('Choose another server'))) : null));
+        h('button', { class: 'btn small', type: 'button', onclick: () => app.chooseServer() }, t('Choose another server'))) : null),
+    tabsPart(ctx));
 }
 
 export const LANGUAGE_HINT = t('Automatic gives each title the language its file is named in: Russian for a name in Cyrillic, English for one in Latin letters. Whatever TMDB lacks in a language is filled in from English.');
@@ -1275,7 +1319,7 @@ export async function settingsView(ctx) {
     const mine = who.user ? (await api.get('/auth/sessions')).sessions : [];
     const locked = who.settings_pin && who.settings_pin.here === 'locked';
     return h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('h1', {}, t('Settings'))),
-      h('div', { class: 'settings' }, locked ? settingsUnlock() : null, accountSection(ctx, mine, 10), deviceSection(),
+      h('div', { class: 'settings' }, locked ? settingsUnlock() : null, accountSection(ctx, mine, 10), deviceSection(ctx),
         locked ? null : h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
   const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin, passes] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
@@ -1305,7 +1349,7 @@ export async function settingsView(ctx) {
       televisionsSection(ctx, cast),
       dlnaSection(ctx, dlna, settings, tvs),
       devicesSection(ctx, reach, apps, access.outside, passes.passes),
-      deviceSection(),
+      deviceSection(ctx),
       pluginsSection(ctx, plugins, info),
       hooksSection(ctx, settings),
       updatesSection(ctx, settings, info.update),

@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "에피소드 길이",
   "Shown on": "방송/스트리밍",
   "TMDB lists no trailer of this show yet.": "아직 TMDB에 이 시리즈의 예고편이 없습니다.",
+  "Tabs": "탭",
+  "Opens on": "시작 탭",
+  "The first tab": "첫 번째 탭",
+  "Where it was left": "마지막으로 본 탭",
+  "Tabs switched off are hidden on this device only.": "끈 탭은 이 기기에서만 숨겨집니다.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "이 시리즈는 PIN이 필요하므로 여기에서는 예고편을 재생할 수 없습니다",
     "Done": "완료",

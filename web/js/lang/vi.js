@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Thời lượng mỗi tập",
   "Shown on": "Phát trên",
   "TMDB lists no trailer of this show yet.": "TMDB chưa có trailer nào của phim bộ này.",
+  "Tabs": "Thẻ",
+  "Opens on": "Mở ở",
+  "The first tab": "Thẻ đầu tiên",
+  "Where it was left": "Nơi đã dừng lại",
+  "Tabs switched off are hidden on this device only.": "Các thẻ đã tắt chỉ bị ẩn trên thiết bị này.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Phim bộ này yêu cầu PIN nên trailer không phát ở đây",
     "Done": "Xong",

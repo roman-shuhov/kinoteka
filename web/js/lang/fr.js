@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Durée d’un épisode",
   "Shown on": "Diffusée sur",
   "TMDB lists no trailer of this show yet.": "TMDB ne répertorie pas encore de bande-annonce pour cette série.",
+  "Tabs": "Onglets",
+  "Opens on": "S’ouvre sur",
+  "The first tab": "Le premier onglet",
+  "Where it was left": "Là où l’on s’est arrêté",
+  "Tabs switched off are hidden on this device only.": "Les onglets désactivés ne sont masqués que sur cet appareil.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Cette série demande le PIN : sa bande-annonce ne se lit pas ici",
     "Done": "Terminé",

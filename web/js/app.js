@@ -15,6 +15,7 @@ import { t, followSetting } from './i18n.js';
 import { searchAssist } from './searchbox.js';
 import { prefs, startPage } from './browse.js';
 import { calendarView } from './calendar.js';
+import { tabPrefs, shownTabs, openingTab, tabAddress, namesNoPage, HOME } from './tabs.js';
 import { live, loadLive, liveView, channelView, recordedView } from './live.js';
 import { online, loadOnline, onlineView, onlineItemView } from './portal.js';
 
@@ -94,26 +95,53 @@ function parseHash(hash = location.hash) {
   return { parts: path.split('/').filter(Boolean), query: new URLSearchParams(qs || '') };
 }
 
-function paintTabs(current) {
-  if (current !== undefined) state.tab = current;
-  const tab = (key, label, href) => h('a', { class: 'tab', href, 'aria-current': state.tab === key ? 'page' : null }, label);
+/** The tabs this server has, in the bar's order: each its key, its name and its address. */
+function tabsThere() {
+  const tab = (key, label) => ({ key, label, href: tabAddress(key) });
   // The start page is every film (or every show): the one library of films it shows has no tab besides.
   const start = startPage(state.libraries);
   // What was recorded from television is a library like the others, and stands beside the channels it came from.
   const recorded = state.libraries.find((l) => l.id === live.recordings_library);
-  tabs.replaceChildren(...[
-    tab('home', start.label, '#/'),
-    ...state.libraries.filter((l) => l !== start.only && l !== recorded).map((l) => tab(`library/${l.id}`, l.name, `#/library/${l.id}`)),
+  return [
+    tab(HOME, start.label),
+    ...state.libraries.filter((l) => l !== start.only && l !== recorded).map((l) => tab(`library/${l.id}`, l.name)),
     // Live TV holds what was recorded too, first: it stays while anything recorded does, channels or none.
-    live.channels || recorded ? tab('live', t('Live TV'), '#/live') : null,
+    live.channels || recorded ? tab('live', t('Live TV')) : null,
     // The provider's library of films, beside its channels.
-    online.set ? tab('online', t('Online'), '#/online') : null,
-    tab('collections', t('Collections'), '#/collections'),
+    online.set ? tab('online', t('Online')) : null,
+    tab('collections', t('Collections')),
     // Every film of a year, a month or a week, the library's and the rest: only where there are films.
-    start.kind === 'movie' ? tab('calendar', t('Release calendar'), '#/calendar') : null,
-  ].filter(Boolean));
+    start.kind === 'movie' ? tab('calendar', t('Release calendar')) : null,
+  ].filter(Boolean);
+}
+
+function paintTabs(current) {
+  if (current !== undefined) state.tab = current;
+  const there = tabsThere();
+  // Where this device was left, for one that opens there: the tab lit last (Settings lights none, nor does a title
+  // of the one library the start page shows).
+  if (there.some((one) => one.key === state.tab)) tabPrefs.last = state.tab;
+  // Those this device shows (Settings → This device): all of them, until some are switched off there.
+  const shown = shownTabs(there.map((one) => one.key), tabPrefs.hidden);
+  tabs.replaceChildren(...there.filter((one) => shown.includes(one.key))
+    .map((one) => h('a', { class: 'tab', href: one.href, 'aria-current': state.tab === one.key ? 'page' : null }, one.label)));
   const active = tabs.querySelector('[aria-current]');
   if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+/**
+ * Opened by itself, with no page named in its address, the client shows the tab this device opens on (Settings →
+ * This device): the first one, as it always did, until another is chosen there. Once, when the tabs are first known.
+ */
+let opened = false;
+function openOnItsTab() {
+  if (opened) return;
+  opened = true;
+  if (!namesNoPage(location.hash)) return;
+  const tab = openingTab(shownTabs(tabsThere().map((one) => one.key), tabPrefs.hidden), tabPrefs.first, tabPrefs.last);
+  if (tab === HOME) return;
+  history.replaceState(null, '', tabAddress(tab));
+  state.trail[state.trail.length - 1] = location.hash;
 }
 
 async function loadLibraries() {
@@ -156,6 +184,8 @@ async function render({ keepScroll = false, restore = false } = {}) {
     cleanup: (fn) => state.cleanups.push(fn),
     later: (fn, ms) => state.timers.push(setTimeout(fn, ms)),
     tab: (key) => { if (token === state.token) paintTabs(key); },
+    // The bar's tabs, for the page that says which of them this device shows (Settings → This device).
+    tabs: () => tabsThere(),
   };
   let view;
   let tab = null;
@@ -283,7 +313,7 @@ installNavigation({
 let watching = false;
 function start() {
   paintAccount();
-  loadLibraries().catch(() => {}).finally(() => render());
+  loadLibraries().catch(() => {}).finally(() => { openOnItsTab(); render(); });
   if (!watching) { watching = true; watchTelevisions(); }
 }
 

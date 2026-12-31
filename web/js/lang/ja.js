@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "1 話の長さ",
   "Shown on": "放送・配信",
   "TMDB lists no trailer of this show yet.": "TMDB にはまだこの番組の予告編がありません。",
+  "Tabs": "タブ",
+  "Opens on": "起動時のタブ",
+  "The first tab": "最初のタブ",
+  "Where it was left": "前回のタブ",
+  "Tabs switched off are hidden on this device only.": "オフにしたタブは、このデバイスでのみ非表示になります。",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "この番組には PIN が必要なため、ここでは予告編を再生できません",
     "Done": "完了",

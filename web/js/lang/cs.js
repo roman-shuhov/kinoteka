@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Délka dílu",
   "Shown on": "Vysílá",
   "TMDB lists no trailer of this show yet.": "TMDB zatím pro tento seriál neuvádí žádný trailer.",
+  "Tabs": "Karty",
+  "Opens on": "Otevírat na",
+  "The first tab": "První karta",
+  "Where it was left": "Tam, kde se skončilo",
+  "Tabs switched off are hidden on this device only.": "Vypnuté karty jsou skryté jen na tomto zařízení.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Tento seriál vyžaduje PIN, takže se jeho trailer zde nepřehrává",
     "Done": "Hotovo",

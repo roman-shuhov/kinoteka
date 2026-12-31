@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Тривалість серії",
   "Shown on": "Де виходить",
   "TMDB lists no trailer of this show yet.": "У TMDB поки немає трейлера цього серіалу.",
+  "Tabs": "Вкладки",
+  "Opens on": "Відкривати на",
+  "The first tab": "Перша вкладка",
+  "Where it was left": "Там, де зупинилися",
+  "Tabs switched off are hidden on this device only.": "Вимкнені вкладки приховано лише на цьому пристрої.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Цей серіал запитує PIN, тому його трейлер тут не відтворюється",
     "Done": "Готово",

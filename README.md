@@ -267,6 +267,10 @@ The menus, buttons and messages come in twenty languages. *Settings → Language
 
 A new language is a file beside `web/js/lang/ru.js`, keyed by the English text, and its code in `web/js/i18n.js` and in `UI_LANGUAGES` in `src/api/system.rs`. Text without a translation stays English.
 
+## Tabs, device by device
+
+*Settings → This device → Tabs* has a switch for each tab of the bar (the films, a library with a tab of its own, Live TV, Online, Collections, the release calendar) and *Opens on*: the first tab, the one this device was left on, or a tab by name. It is kept in the browser, for that device alone, and the server is told nothing: a headset can show the shows alone while the laptop shows everything. The last tab in sight cannot be switched off. A tab switched off is only gone from the bar: its page still opens by its address, and a search still looks through the films. *Opens on* is for the client opened by itself; an address that names a page (a film, a tab, a search) opens that page. The apps and the television pages have the same setting of their own.
+
 ## Playback
 
 For every play request the client says what it can decode, and the server does the cheapest thing that works:
@@ -569,8 +573,8 @@ python3 scripts/smoke-test.py                # end-to-end: first run, scan, play
 python3 scripts/fake-tv-provider.py --more 40   # a stand-in television provider: prints a playlist link to add in Settings
 python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 python3 scripts/tv-walkthrough.py http://127.0.0.1:8321   # the television pages with a remote's keys (needs playwright and Chrome; see its first lines)
-node scripts/web-checks.mjs                  # the web client's rules that need no page: what a film starts with on a device
-python3 scripts/web-walkthrough.py http://127.0.0.1:8321  # Settings → This device and the player in Chrome (needs playwright and Chrome; see its first lines)
+node scripts/web-checks.mjs                  # the web client's rules that need no page: what a film starts with on a device, and which tabs it shows and opens on
+python3 scripts/web-walkthrough.py http://127.0.0.1:8321  # Settings → This device, the player and the bar's tabs in Chrome (needs playwright and Chrome; see its first lines)
 python3 scripts/fake-tmdb.py --port 8398     # a stand-in TMDB, for looking at the release calendar without a key (its first lines say how the server is pointed at it)
 python3 scripts/calendar-walkthrough.py http://127.0.0.1:8321  # the release calendar in Chrome, films and shows, on a server that asks the stand-in TMDB (see its first lines)
 ```

@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "Avsnittslängd",
   "Shown on": "Visas på",
   "TMDB lists no trailer of this show yet.": "TMDB listar ingen trailer för den här serien än.",
+  "Tabs": "Flikar",
+  "Opens on": "Öppnas på",
+  "The first tab": "Den första fliken",
+  "Where it was left": "Där du slutade",
+  "Tabs switched off are hidden on this device only.": "Avstängda flikar döljs bara på den här enheten.",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "Den här serien kräver PIN, så trailern spelas inte upp här",
     "Done": "Klart",

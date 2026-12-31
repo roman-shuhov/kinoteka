@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "單集長度",
   "Shown on": "播出平台",
   "TMDB lists no trailer of this show yet.": "TMDB 尚未列出這部影集的預告片。",
+  "Tabs": "標籤頁",
+  "Opens on": "開啟時顯示",
+  "The first tab": "第一個標籤頁",
+  "Where it was left": "上次停留的位置",
+  "Tabs switched off are hidden on this device only.": "關閉的標籤頁僅在這部裝置上隱藏。",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "這部影集需要 PIN，因此無法在此播放預告片",
     "Done": "完成",

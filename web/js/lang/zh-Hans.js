@@ -1327,6 +1327,11 @@ export default {
   "Episode length": "单集时长",
   "Shown on": "播出平台",
   "TMDB lists no trailer of this show yet.": "TMDB 尚未列出此剧集的预告片。",
+  "Tabs": "标签页",
+  "Opens on": "打开时显示",
+  "The first tab": "第一个标签页",
+  "Where it was left": "上次停留的位置",
+  "Tabs switched off are hidden on this device only.": "关闭的标签页仅在此设备上隐藏。",
   $server: {
     "This show asks for the PIN, so its trailer does not play here": "此剧集需要 PIN，因此无法在此播放预告片",
     "Done": "完成",
