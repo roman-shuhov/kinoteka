@@ -382,6 +382,7 @@ mod tests {
             "/files/{id}/subtitles/{track}",
             "/live",
             "/calendar/films",
+            "/calendar/genres",
         ] {
             assert_eq!(api(Method::GET, p), Answer::Pass, "GET {p}");
         }

@@ -1,6 +1,7 @@
 /* The release calendar on a television: a month at a time, the library's own titles of it first, then TMDB's best known.
  * Its films and its shows have a switch each above the months: one of them or both together, never neither, and what
- * was chosen is kept on the set (films the first time). Listed with films, a show carries a mark.
+ * was chosen is kept on the set (films the first time). Listed with films, a show carries a mark. Beside the switches
+ * stands Genre, which narrows the calendar to one of TMDB's genres for as long as the pages are open.
  * A title the library lacks opens a look at it: what TMDB tells of it over its backdrop, and its trailer, which the
  * server pulls (from the moment the remote rests on its tile) and which plays right there once it is down. Pin keeps
  * it among the films, or the shows, with its details, trailers and extras; one the provider's library has opens
@@ -28,6 +29,10 @@
   // The films the provider's library has, by TMDB's id: the number its page opens by (0: asked, and it has not).
   // The shows are kept apart: TMDB counts its films and its shows apart.
   var found = { movie: {}, show: {} };
+
+  // The genre the calendar is narrowed to, by TMDB's number (0: none), for as long as these pages are open: coming
+  // back to the calendar from a title, or from another tab, finds it as it was left.
+  var genreKept = 0;
 
   /** What the calendar is of, as the set keeps it: films, shows, or both together. */
   function kept() {
@@ -318,6 +323,8 @@
     function paintKinds() {
       var led = false;
       KT.each(kinds.childNodes, function (c) {
+        // Genre stands in this row too, and is no switch.
+        if (!c._kind) return;
         var on = has(c._kind);
         KT.toggle(c, 'now', on);
         // The first one that is on is where the remote lands in this row.
@@ -337,11 +344,75 @@
         of = next;
         KT.store.set('calendarKind', of);
         paintKinds();
-        load(month(shift));
+        // The genres are the new kinds' own. One chosen already is asked after first: it may be called otherwise
+        // among them, or be no genre of theirs.
+        if (genre) tellGenres(function () { load(month(shift)); });
+        else {
+          load(month(shift));
+          tellGenres();
+        }
       };
       kinds.appendChild(chip);
     });
     paintKinds();
+
+    // A genre to narrow the calendar to, one at a time: TMDB's, as the server tells them for the kinds the calendar
+    // is of. The chip is there once the server has told them, and not at all where it tells none (TMDB cannot be
+    // asked, or the server is from before it narrowed the calendar to a genre).
+    var genre = genreKept;
+    var genres = [];
+    var genreChip = h('div', { 'class': 'chip f genre', role: 'button' });
+    genreChip._act = function () {
+      KT.pick(t('Genre'), [{ label: t('All genres'), value: 0, on: !genre }].concat(KT.map(genres, function (g) {
+        return { label: g.name, value: g.id, on: g.id === genre };
+      }))).then(function (choice) {
+        if (choice === undefined || choice === genre) return;
+        genre = genreKept = choice;
+        paintGenre();
+        load(month(shift));
+      });
+    };
+    function paintGenre() {
+      var chosen = KT.find(genres, function (g) { return g.id === genre; });
+      KT.put(genreChip, t('Genre'), chosen ? h('span', {}, chosen.name) : null);
+      KT.toggle(genreChip, 'now', !!chosen);
+      if (genres.length && !genreChip.parentNode) kinds.appendChild(genreChip);
+      if (!genres.length && genreChip.parentNode) {
+        // The remote does not stay on a chip that is gone.
+        if (F.current === genreChip) F.set(kinds.querySelector('.chip.now'));
+        kinds.removeChild(genreChip);
+      }
+    }
+    var told = 0;
+    /**
+     * Asks which genres the calendar's kinds have. One chosen before becomes the one of them that stands for it
+     * (action, of shows, is action and adventure), or none where these kinds have no such genre. `then` runs once
+     * that is settled, whatever the server answered.
+     */
+    function tellGenres(then) {
+      var mine = ++told;
+      var had = genre;
+      var settle = function (list, now) {
+        if (mine !== told || !alive()) return;
+        if (genre !== had) {
+          // Another genre was chosen while the server was asked: it is asked again, about that one, and the month
+          // listed afresh where that one turns out to be none of these kinds'.
+          tellGenres(then || function (changed) { if (changed) load(month(shift)); });
+          return;
+        }
+        var changed = now !== genre;
+        genres = list;
+        genre = genreKept = now;
+        paintGenre();
+        if (then) then(changed);
+      };
+      KT.api('GET', 'calendar/genres?kind=' + of + (had ? '&genre=' + had : '')).then(function (a) {
+        settle(a && a.genres ? a.genres : [], had && a && a.chosen ? a.chosen : 0);
+      }, function () {
+        settle([], 0);
+      });
+    }
+
     for (var s = -6; s <= 6; s++) {
       (function (mo) {
         var chip = h('div', { 'class': 'chip f' + (mo.shift === shift ? ' now lead' : '') }, mo.name);
@@ -433,7 +504,8 @@
       var wanted = of;
       letGo();
       KT.busy(true);
-      KT.api('GET', 'calendar/films?from=' + mo.from + '&to=' + mo.to + (wanted === 'movie' ? '' : '&kind=' + wanted)).then(function (a) {
+      KT.api('GET', 'calendar/films?from=' + mo.from + '&to=' + mo.to + (wanted === 'movie' ? '' : '&kind=' + wanted)
+        + (genre ? '&genre=' + genre : '')).then(function (a) {
         KT.busy(false);
         if (!current()) return;
         // These pages may be newer than the server (an app carries them). One from before the calendar of shows
@@ -482,7 +554,12 @@
       });
     }
 
-    load(month(shift));
+    // With a genre kept from before, the genres come first: it is what the month is asked for.
+    if (genre) tellGenres(function () { load(month(shift)); });
+    else {
+      load(month(shift));
+      tellGenres();
+    }
     if (done) done();
   };
 })();

@@ -10,7 +10,9 @@ else: no people, no studios, no sets, and its search finds nothing. A film and a
 numbers, as TMDB's own do now and then. Every month's first film is called Брат and its first show Тестовый сериал,
 which scripts/fake-portal.py has, so the calendar finds them Online where that stands in for a provider (the film in
 the months of 2023 to 2025 only: the provider's is of 2024, and a film is told by its year too). Its pictures are
-plain colours, and every title has a trailer listed but each month's last show. `/asked` lists what it was asked.
+plain colours, and every title has a trailer listed but each month's last show. It sorts its titles into TMDB's own
+genres, under TMDB's numbers (the films' and the shows' lists differ as TMDB's do), and narrows a stretch to those
+`with_genres` names. `/asked` lists what it was asked.
 
 The end-to-end test (scripts/smoke-test.py) has a stand-in of its own, with the titles its checks go by; this one is
 for the walkthroughs (scripts/web-walkthrough.py, scripts/tv-walkthrough.py) and for looking at the pages.
@@ -25,6 +27,22 @@ import zlib
 
 FILMS = [("Брат", "Brat", 5, 7.9, 12000), ("The Long Way Round", None, 15, 6.4, 800), ("Night Ferry", None, 25, 0, 0)]
 SHOWS = [("Тестовый сериал", "A Test Series", 9, 8.1, 3000), ("Harbour Lights", None, 19, 6.9, 150)]
+# Each title's genres, by TMDB's numbers, in the order of the tables above: a drama about crime, a comic adventure
+# and a horror mystery; a drama of action and adventure, and a comedy that is a reality show.
+GENRES_OF = {"movie": [[18, 80], [12, 35], [27, 9648]], "tv": [[18, 10759], [35, 10764]]}
+# TMDB's genres, as it numbers and names them (in English, and in Russian as it writes them: in small letters, mostly).
+GENRES = {
+    "movie": {28: ("Action", "боевик"), 12: ("Adventure", "приключения"), 16: ("Animation", "мультфильм"), 35: ("Comedy", "комедия"),
+              80: ("Crime", "криминал"), 99: ("Documentary", "документальный"), 18: ("Drama", "драма"), 10751: ("Family", "семейный"),
+              14: ("Fantasy", "фэнтези"), 36: ("History", "история"), 27: ("Horror", "ужасы"), 10402: ("Music", "музыка"),
+              9648: ("Mystery", "детектив"), 10749: ("Romance", "мелодрама"), 878: ("Science Fiction", "фантастика"),
+              10770: ("TV Movie", "телевизионный фильм"), 53: ("Thriller", "триллер"), 10752: ("War", "военный"), 37: ("Western", "вестерн")},
+    "tv": {10759: ("Action & Adventure", "Боевик и Приключения"), 16: ("Animation", "мультфильм"), 35: ("Comedy", "комедия"),
+           80: ("Crime", "криминал"), 99: ("Documentary", "документальный"), 18: ("Drama", "драма"), 10751: ("Family", "семейный"),
+           10762: ("Kids", "Детский"), 9648: ("Mystery", "детектив"), 10763: ("News", "Новости"), 10764: ("Reality", "Реалити-шоу"),
+           10765: ("Sci-Fi & Fantasy", "НФ и Фэнтези"), 10766: ("Soap", "Мыльная опера"), 10767: ("Talk", "Ток-шоу"),
+           10768: ("War & Politics", "Война и Политика"), 37: ("Western", "вестерн")},
+}
 asked = []
 
 
@@ -63,15 +81,19 @@ def listed(kind, y, m, n):
     title, first = ("title", "release_date") if kind == "movie" else ("name", "first_air_date")
     return {"id": number(y, m, n), title: name, "original_" + title: original or name, first: date, "vote_average": rating, "vote_count": votes,
             "overview": f"What TMDB would say of {original or name}, of {date}.", "poster_path": f"/{kind}-{number(y, m, n)}.png",
-            "backdrop_path": f"/{kind}-{number(y, m, n)}-wide.png", "popularity": votes / 10}
+            "backdrop_path": f"/{kind}-{number(y, m, n)}-wide.png", "popularity": votes / 10, "genre_ids": GENRES_OF[kind][n]}
 
 
-def stretch(kind, lo, hi):
-    """The titles of a stretch, the best known first, and how many TMDB would say it knows."""
+def stretch(kind, lo, hi, genres=""):
+    """The titles of a stretch, the best known first, and how many TMDB would say it knows. With `genres` (TMDB's
+    numbers, `|` between them), those of any of these genres alone."""
     table = FILMS if kind == "movie" else SHOWS
     found = [listed(kind, y, m, n) for y, m in months(lo, hi) for n in range(len(table))]
     first = "release_date" if kind == "movie" else "first_air_date"
     found = [t for t in found if lo <= t[first] <= hi]
+    if genres:
+        wanted = {int(g) for g in genres.split("|") if g.isdigit()}
+        found = [t for t in found if wanted & set(t["genre_ids"])]
     found.sort(key=lambda t: -t["vote_count"])
     return {"page": 1, "total_pages": 1, "total_results": len(found) * 40, "results": found[:40]}
 
@@ -82,7 +104,7 @@ def page_of(kind, ident):
     if not (1 <= m <= 12 and 0 <= n < len(table)):
         return None
     d = listed(kind, y, m, n)
-    d.update({"tagline": "A line of its own.", "genres": [{"id": 18, "name": "Drama"}, {"id": 9648, "name": "Mystery"}],
+    d.update({"tagline": "A line of its own.", "genres": [{"id": g, "name": GENRES[kind][g][0]} for g in d.pop("genre_ids")],
               "credits": {"cast": [{"id": 1, "name": "Ada Lindqvist", "character": "Herself", "profile_path": "/face-1.png"},
                                    {"id": 2, "name": "Marek Oleander", "character": "The Other", "profile_path": None}],
                           "crew": [{"id": 3, "name": "Ana Lumen", "job": "Director"}]},
@@ -104,13 +126,16 @@ def page_of(kind, ident):
 def answer(path, query):
     one = lambda name, default="": query.get(name, [default])[0]
     parts = path.split("/")[2:]
+    if len(parts) == 3 and parts[0] == "genre" and parts[1] in GENRES and parts[2] == "list":
+        russian = one("language", "en-US").startswith("ru")
+        return {"genres": [{"id": g, "name": names[russian]} for g, names in GENRES[parts[1]].items()]}
     if parts[:2] == ["discover", "movie"]:
         lo = one("release_date.gte") if one("region") else one("primary_release_date.gte")
         hi = one("release_date.lte") if one("region") else one("primary_release_date.lte")
-        return stretch("movie", lo, hi) if lo and hi else {"page": 1, "total_pages": 1, "total_results": 0, "results": []}
+        return stretch("movie", lo, hi, one("with_genres")) if lo and hi else {"page": 1, "total_pages": 1, "total_results": 0, "results": []}
     if parts[:2] == ["discover", "tv"]:
         lo, hi = one("first_air_date.gte"), one("first_air_date.lte")
-        found = stretch("tv", lo, hi) if lo and hi else {"page": 1, "total_pages": 1, "total_results": 0, "results": []}
+        found = stretch("tv", lo, hi, one("with_genres")) if lo and hi else {"page": 1, "total_pages": 1, "total_results": 0, "results": []}
         if one("with_origin_country"):
             # Of one country's making, it knows half as many.
             found["total_results"] //= 2

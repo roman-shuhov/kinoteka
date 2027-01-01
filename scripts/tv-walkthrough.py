@@ -205,7 +205,7 @@ def beyond_the_library(browser):
     check("no script errors", not tv.errors, tv.errors[:3])
 
     print("The calendar's films and shows")
-    kinds = "KT.map(document.querySelectorAll('.kinds .chip'), function (c) { return [c.textContent, c.classList.contains('now')]; })"
+    kinds = "KT.map(KT.filter(document.querySelectorAll('.kinds .chip'), function (c) { return !c.classList.contains('genre'); }), function (c) { return [c.textContent, c.classList.contains('now')]; })"
     heads = "KT.map(document.querySelectorAll('.browse .part h2'), function (x) { return x.firstChild.textContent; })"
     marks = "KT.map(KT.filter(document.querySelectorAll('.browse .tile'), function (x) { return !!x.querySelector('.kind-mark'); }), function (x) { return x.querySelector('.name').textContent; })"
     look = "(function () { var top = KT.nav.stack[KT.nav.stack.length - 1].el; return top.classList.contains('look') ? top : null; })()"
@@ -364,6 +364,78 @@ def beyond_the_library(browser):
     tv.page.unroute("**/api/v1/calendar/films?*", older)
     tv.reload(); tv.wait(1200)
     check("opened again, the pages are as the set was left: on shows", tv.js(kinds) == [["Movies", False], ["Shows", True]] and "Harbour Lights" in tv.js(tiles), tv.js(kinds))
+
+    # A genre narrows the calendar: Genre stands beside the switches and opens a list to choose from.
+    genre = "(function () { var c = document.querySelector('.kinds .chip.genre'); return c ? [c.textContent, c.classList.contains('now')] : null; })()"
+    offered = "KT.map(document.querySelectorAll('.sheet .opt .label'), function (x) { return x.textContent; })"
+
+    def choose(name):
+        """Opens Genre's list and presses OK on one of its genres; answers the list."""
+        tv.js("KT.focus.set(document.querySelector('.kinds .chip.genre'))")
+        tv.press("Enter"); tv.wait(400)
+        listed = tv.js(offered)
+        at = tv.js("KT.map(document.querySelectorAll('.sheet .opt'), function (x) { return x === KT.focus.current; })").index(True)
+        for _ in range(abs(listed.index(name) - at)):
+            tv.press("ArrowDown" if listed.index(name) > at else "ArrowUp")
+        on = tv.on()
+        tv.press("Enter"); tv.wait(1300)
+        return listed, on
+
+    def bar_tab(name):
+        """Goes to another tab of the bar by the remote, the pages staying open."""
+        tv.js("KT.focus.set(KT.find(document.querySelectorAll('.bar .tab'), function (x) { return x.textContent === '%s'; }))" % name)
+        tv.press("Enter"); tv.wait(1300)
+
+    check("beside the switches stands Genre, on nothing yet", tv.js(genre) == ["Genre", False], tv.js(genre))
+    tv.js("KT.focus.set(document.querySelector('.kinds .chip.now'))")
+    tv.press("ArrowRight")
+    check("right of Shows is Genre", tv.on() == "Genre", tv.on())
+    tv.press("Enter"); tv.wait(400)
+    listed = tv.js(offered)
+    check("OK opens the genres of shows to choose from, the remote on all of them",
+          listed[:2] == ["All genres", "Action & Adventure"] and "Reality" in listed and "Horror" not in listed and tv.on() == "All genres", [listed[:6], tv.on()])
+    tv.press("Backspace"); tv.wait(300)
+    check("Back leaves the list and the calendar as they were", tv.on() == "Genre" and tv.js(genre) == ["Genre", False] and "Тестовый сериал" in tv.js(tiles), [tv.on(), tv.js(tiles)])
+    _, on = choose("Comedy")
+    check("a genre chosen narrows the month to it, and Genre says which",
+          on == "Comedy" and tv.js(genre) == ["GenreComedy", True] and tv.js(tiles) == ["Harbour Lights"] and tv.on() == "GenreComedy", [on, tv.js(genre), tv.js(tiles), tv.on()])
+    tv.shot("11b-calendar-a-genre")
+    tv.press("ArrowLeft"); tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(1500)
+    check("with the films turned on the genre stays: the films and the shows of it",
+          tv.js(kinds) == [["Movies", True], ["Shows", True]] and tv.js(genre) == ["GenreComedy", True] and sorted(tv.js(tiles)) == ["Harbour Lights", "The Long Way Round"],
+          [tv.js(kinds), tv.js(genre), tv.js(tiles)])
+    listed, on = choose("Adventure")
+    check("of both, the genres are the films' with those shows alone have; a film's genre finds the shows of the one shows join it in",
+          "Kids" in listed and "Horror" in listed and "Action & Adventure" not in listed and tv.js(genre) == ["GenreAdventure", True]
+          and sorted(tv.js(tiles)) == ["The Long Way Round", "Тестовый сериал"], [listed[:6], tv.js(genre), tv.js(tiles)])
+    tv.js("KT.focus.set(document.querySelector('.kinds .chip'))")
+    tv.press("Enter"); tv.wait(1500)
+    check("with the films turned off, Genre says it as shows have it",
+          tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(genre) == ["GenreAction & Adventure", True] and tv.js(tiles) == ["Тестовый сериал"],
+          [tv.js(kinds), tv.js(genre), tv.js(tiles)])
+    bar_tab("Movies")
+    bar_tab("Calendar")
+    check("left for another tab and come back to, the calendar is still narrowed to it",
+          tv.js(genre) == ["GenreAction & Adventure", True] and tv.js(tiles) == ["Тестовый сериал"], [tv.js(genre), tv.js(tiles)])
+    tv.js("KT.focus.set(document.querySelector('.kinds .chip'))")
+    tv.press("Enter"); tv.wait(1500)
+    choose("Horror")
+    check("a genre films alone have lists the films of it, among both", tv.js(genre) == ["GenreHorror", True] and tv.js(tiles) == ["Night Ferry"], [tv.js(genre), tv.js(tiles)])
+    tv.js("KT.focus.set(document.querySelector('.kinds .chip'))")
+    tv.press("Enter"); tv.wait(1500)
+    check("…and is let go of when the films are turned off: every show is listed again",
+          tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(genre) == ["Genre", False] and sorted(tv.js(tiles)) == ["Harbour Lights", "Тестовый сериал"],
+          [tv.js(kinds), tv.js(genre), tv.js(tiles)])
+    # A server from before it told the genres answers that there is no such page: Genre is not offered there.
+    no_genres = lambda route: route.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "not found"}))
+    tv.page.route("**/api/v1/calendar/genres*", no_genres)
+    bar_tab("Movies")
+    bar_tab("Calendar")
+    check("a server that tells no genres is offered none, and its calendar is listed as before",
+          tv.js(genre) is None and tv.js(kinds) == [["Movies", False], ["Shows", True]] and "Harbour Lights" in tv.js(tiles), [tv.js(genre), tv.js(tiles)])
+    tv.page.unroute("**/api/v1/calendar/genres*", no_genres)
+    # The browser notes the answer made up above as a failed request: that one is this check's own doing.
+    tv.errors[:] = [e for e in tv.errors if "404 (Not Found)" not in e]
     tv.js("(KT.store.set('calendarKind', null), 1)")
     check("no script errors", not tv.errors, tv.errors[:3])
     tv.close()

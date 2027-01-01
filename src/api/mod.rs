@@ -292,6 +292,7 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         | "/search/suggest"
         | "/calendar/counts"
         | "/calendar/films"
+        | "/calendar/genres"
         | "/calendar/films/{tmdb}"
         | "/calendar/films/{tmdb}/trailer"
         | "/calendar/picture"
@@ -817,6 +818,7 @@ pub fn router(state: AppState) -> Router {
         .route("/collections", get(items::collections).post(items::create_collection))
         .route("/calendar/counts", get(calendar::counts))
         .route("/calendar/films", get(calendar::films))
+        .route("/calendar/genres", get(calendar::genres))
         .route("/calendar/films/{tmdb}", get(calendar::film))
         .route("/calendar/films/{tmdb}/trailer", get(calendar::film_trailer).delete(calendar::drop_trailer))
         .route("/calendar/picture", get(calendar::picture))
@@ -1042,6 +1044,10 @@ mod tests {
         assert_eq!(need_of(Method::GET, "/calendar/films/{tmdb}/trailer"), Need::Viewer);
         assert_eq!(need_of(Method::DELETE, "/calendar/films/{tmdb}/trailer"), Need::Viewer);
         assert_eq!(need_of(Method::POST, "/calendar/films/{tmdb}"), Need::Admin);
+        // The genres it can be narrowed to: for whoever watches, as the calendar is (a television, an app, a guest).
+        for pattern in ["/calendar/counts", "/calendar/films", "/calendar/genres", "/calendar/people"] {
+            assert_eq!(need_of(Method::GET, pattern), Need::Viewer, "{pattern}");
+        }
     }
 
     #[test]

@@ -290,6 +290,9 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
   font-size: 1rem; font-weight: 600; }
 /* The calendar's films and shows each have a switch: one that is on says so with a tick. */
 .kinds .chip.now:before { content: "\2713"; margin-right: .5rem; color: #d9b76c; }
+/* Beside them, the genre the calendar is narrowed to: a chooser, not a switch, set a little apart. */
+.kinds .chip.genre { margin-left: 1.1rem; }
+.kinds .chip.genre.now:before { content: none; }
 /* A show listed among films says that it is one, in a corner of its poster. */
 .kind-mark { position: absolute; right: .5rem; top: .5rem; padding: .15rem .6rem; border-radius: .35rem; background: #f1e9d6; color: #0b1612;
   font-size: .95rem; font-weight: 600; box-shadow: 0 .1rem .4rem rgba(0, 0, 0, .45); }

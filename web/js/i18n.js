@@ -27,6 +27,8 @@ const OWN = 'ui.language.device';
 let lang = 'en';
 let dict = null;
 let rules = new Intl.PluralRules('en');
+// How the language writes a number: 14,400 in English, 14 400 in Russian.
+let counted = new Intl.NumberFormat('en');
 
 /** The language there are words for that a browser's language tag means, or null. */
 export function matchLanguage(tag) {
@@ -66,6 +68,7 @@ async function use(code) {
   lang = code;
   dict = words;
   rules = new Intl.PluralRules(code);
+  counted = new Intl.NumberFormat(code);
   document.documentElement.lang = code;
 }
 
@@ -145,14 +148,17 @@ export function tAs(key, english) {
   return dict && typeof dict[key] === 'string' ? dict[key] : english;
 }
 
-/** A count and its noun: `one` for 1 in English, `many` otherwise; a translation names every form its language has. */
+/**
+ * A count and its noun: `one` for 1 in English, `many` otherwise; a translation names every form its language has.
+ * The count is written as the language writes numbers, its thousands set apart.
+ */
 export function tn(count, one, many, ...values) {
   const forms = dict && dict[one];
   let said;
   if (forms && typeof forms === 'object') said = forms[rules.select(count)] || forms.many || forms.other;
   else if (typeof forms === 'string') said = forms;
   if (!said) said = count === 1 ? one : many;
-  return fill(said, [count, ...values]);
+  return fill(said, [typeof count === 'number' && Number.isFinite(count) ? counted.format(count) : count, ...values]);
 }
 
 /**

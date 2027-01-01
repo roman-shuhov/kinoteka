@@ -200,9 +200,20 @@ impl Tmdb {
         )
     }
 
+    /// The genres TMDB sorts films into, or shows: each with its number and its name in the language asked. It
+    /// numbers the two apart where they differ.
+    pub fn genres(&self, of: Kind) -> Result<Value> {
+        let path = match of {
+            Kind::Movie => "/genre/movie/list",
+            Kind::Tv => "/genre/tv/list",
+        };
+        self.get(path, &[("language", &self.lang)])
+    }
+
     /// Films that came out between two days, the best known first: by the day each first came out anywhere, or, for
-    /// a country (its two-letter code), by the day it came out in that country's cinemas.
-    pub fn releases(&self, from: &str, to: &str, region: Option<&str>, page: u32) -> Result<Value> {
+    /// a country (its two-letter code), by the day it came out in that country's cinemas. With `genres` (TMDB's
+    /// numbers, `|` between them), those of any of these genres alone.
+    pub fn releases(&self, from: &str, to: &str, region: Option<&str>, genres: Option<&str>, page: u32) -> Result<Value> {
         let page = page.to_string();
         let since = years_before(from, RERELEASE_YEARS);
         let mut query: Vec<(&str, &str)> = vec![
@@ -222,6 +233,9 @@ impl Tmdb {
                 }
             }
             None => query.extend([("primary_release_date.gte", from), ("primary_release_date.lte", to)]),
+        }
+        if let Some(genres) = genres {
+            query.push(("with_genres", genres));
         }
         self.get("/discover/movie", &query)
     }
@@ -253,8 +267,8 @@ impl Tmdb {
 
     /// Shows that first aired between two days, the best known first: twenty to a page. For a country (its
     /// two-letter code), the shows made there: a show has no day of its own in each country, as a film has in each
-    /// country's cinemas.
-    pub fn premieres(&self, from: &str, to: &str, country: Option<&str>, page: u32) -> Result<Value> {
+    /// country's cinemas. With `genres` (TMDB's numbers for shows, `|` between them), those of any of these genres.
+    pub fn premieres(&self, from: &str, to: &str, country: Option<&str>, genres: Option<&str>, page: u32) -> Result<Value> {
         let page = page.to_string();
         let mut query: Vec<(&str, &str)> = vec![
             ("sort_by", "popularity.desc"),
@@ -266,6 +280,9 @@ impl Tmdb {
         ];
         if let Some(country) = country {
             query.push(("with_origin_country", country));
+        }
+        if let Some(genres) = genres {
+            query.push(("with_genres", genres));
         }
         self.get("/discover/tv", &query)
     }

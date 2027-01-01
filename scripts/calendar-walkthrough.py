@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Walks through the web client's release calendar in Chrome: films when it first opens, its films and its shows a switch
-each (one of them or both together), a show among films marked as one, and a show pinned like a film.
+each (one of them or both together), a show among films marked as one, and a show pinned like a film; the calendar
+narrowed to a genre; and, on a wide page, its lists standing beside the ring and under it.
 
     python3 scripts/fake-tmdb.py --port 8398 &
     python3 scripts/fake-portal.py --port 8397 &        # optional: it prints the line to give the server
@@ -34,6 +35,27 @@ def check(name, condition, detail=""):
 def api(path):
     with urllib.request.urlopen(BASE + "/api/v1" + path, timeout=20) as r:
         return json.loads(r.read())
+
+
+# Where the ring and the cards of the lists stand on the page: the cards by their rows, those beside the ring and
+# those under it.
+ROUND = """(() => {
+  const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height }; };
+  const calendar = box(document.querySelector('.calendar'));
+  const ring = box(document.querySelector('.cal-ring'));
+  const cards = [...document.querySelectorAll('.cal-panel .grid > *')].map(box);
+  const rows = [];
+  for (const c of cards) {
+    const row = rows.find((r) => Math.abs(r[0].t - c.t) < 2);
+    if (row) row.push(c); else rows.push([c]);
+  }
+  const lede = document.querySelector('.cal-panel .lede');
+  // A row beside the ring begins to the right of it; one under it begins at the page's edge.
+  return { calendar, ring, cards, beside: rows.filter((r) => r[0].l > calendar.l + 2), under: rows.filter((r) => r[0].l <= calendar.l + 2),
+           page: [document.documentElement.clientWidth, document.documentElement.scrollWidth],
+           lede: lede ? [box(lede).h, parseFloat(getComputedStyle(lede).lineHeight) || 24] : null,
+           grid: getComputedStyle(document.querySelector('.cal-panel .grid')).display };
+})()"""
 
 
 class Calendar:
@@ -291,6 +313,115 @@ def main():
         c.shot("07-decades-of-both")
         check("no script errors", not c.errors, c.errors[:3])
         c.quit()
+
+        print("Narrowed to a genre")
+        g = Calendar(chrome)
+        g.open()
+        offered = lambda: g.js("[...document.querySelectorAll('.cal-genre option')].map((o) => o.textContent)")
+        chosen = lambda: g.js("(() => { const s = document.querySelector('.cal-genre select'); return s ? s.options[s.selectedIndex].textContent : null; })()")
+        month = lambda: g.js("document.querySelector('.cal-ring .seg.on').getAttribute('aria-label')") or ""
+
+        def choose(name):
+            g.page.locator(".cal-genre select").focus()
+            g.page.locator(".cal-genre select").select_option(label=name)
+            g.page.wait_for_timeout(150)
+            g.settle()
+
+        whole = sorted(g.titles())
+        check("the bar offers a genre to narrow the calendar to: TMDB's genres of films, by name, and all of them to begin with",
+              offered()[:2] == ["All genres", "Action"] and "Horror" in offered() and "Reality" not in offered() and "Action & Adventure" not in offered()
+              and chosen() == "All genres" and g.js("document.querySelector('.cal-genre span').textContent") == "Genre", offered())
+        before = month()
+        choose("Horror")
+        check("a genre chosen narrows the ring and the list to it, the address keeps it, and the keyboard stays on the chooser",
+              g.titles() == ["Night Ferry"] and "genre=27" in g.js("location.hash") and month() != before and chosen() == "Horror"
+              and g.js("document.activeElement === document.querySelector('.cal-genre select')"), [g.titles(), g.js("location.hash"), before, month()])
+        g.shot("11-a-genre")
+        g.turn("Shows")
+        check("with the shows turned on the genres are those of both, and the one chosen stays: no show is of it",
+              chosen() == "Horror" and "Reality" in offered() and "Action & Adventure" not in offered() and g.titles() == ["Night Ferry"]
+              and "kind=all" in g.js("location.hash") and "genre=27" in g.js("location.hash"), [chosen(), offered(), g.titles(), g.js("location.hash")])
+        choose("Comedy")
+        marks = g.js("""Object.fromEntries([...document.querySelectorAll('.cal-panel .card')].map((card) => [card.querySelector('.title').textContent.trim(),
+            (card.querySelector('.kind-mark') || {}).textContent || '']))""")
+        check("a genre both have lists the films and the shows of it together", marks == {"The Long Way Round": "", "Harbour Lights": "TV show"}, marks)
+        choose("Adventure")
+        check("a genre of films that shows join with another finds the shows of the joined one", sorted(g.titles()) == ["The Long Way Round", "Тестовый сериал"], g.titles())
+        g.turn("Movies")
+        check("with the films turned off, the chooser says the genre as shows have it",
+              chosen() == "Action & Adventure" and g.titles() == ["Тестовый сериал"] and "genre=10759" in g.js("location.hash")
+              and "Horror" not in offered() and "Kids" in offered(), [chosen(), g.titles(), g.js("location.hash")])
+        g.page.reload()
+        g.page.wait_for_selector(".cal-genre select", timeout=15000)
+        g.settle()
+        check("the page loaded again from its address is still narrowed to it", chosen() == "Action & Adventure" and g.titles() == ["Тестовый сериал"], [chosen(), g.titles()])
+        g.turn("Movies")
+        check("…and with the films back, to the first half of it among them", chosen() == "Action" and "genre=28" in g.js("location.hash"), [chosen(), g.js("location.hash")])
+        choose("Horror")
+        g.turn("Movies")
+        check("a genre shows lack is let go of when the films are turned off: every show is listed again",
+              chosen() == "All genres" and "genre=" not in g.js("location.hash") and sorted(g.titles()) == ["Harbour Lights", "Тестовый сериал"],
+              [chosen(), g.js("location.hash"), g.titles()])
+        g.turn("Movies")
+        g.turn("Shows")
+        choose("Drama")
+        narrowed = g.titles()
+        choose("All genres")
+        check("all genres again, and the month's films are as they were",
+              narrowed == ["Брат"] and "genre=" not in g.js("location.hash") and sorted(g.titles()) == whole and len(whole) == 3, [narrowed, g.titles(), whole])
+        check("no script errors", not g.errors, g.errors[:3])
+        g.quit()
+        # A server from before it told the genres: its answer to the question is that there is no such page.
+        older = Calendar(chrome)
+        older.page.route("**/api/v1/calendar/genres*", lambda route: route.fulfill(status=404, content_type="application/json", body='{"error": "not found"}'))
+        older.open("#/calendar?level=year&at=2027&pick=2027-03&genre=27")
+        check("a server that tells no genres is offered none, and a genre in the address is let go of",
+              older.js("document.querySelector('.cal-genre')") is None and "genre=" not in older.js("location.hash") and len(older.titles()) == 3
+              and older.js("!!document.querySelector('.cal-country select')"), [older.js("location.hash"), older.titles()])
+        older.quit()
+
+        print("The lists round the ring")
+        w = Calendar(chrome, width=1600)
+        # A year of films and shows: several rows of them, more than stand beside the ring.
+        w.open("#/calendar?kind=all&level=decade&at=2020&pick=2027")
+
+        def stands(seen):
+            """Whether the lists fill the page round the ring: some rows beside it, the rest under it from edge to edge, on one set of columns."""
+            cal, ring, beside, under = seen["calendar"], seen["ring"], seen["beside"], seen["under"]
+            if not beside or not under:
+                return False
+            columns = sorted({round(c["l"], 0) for row in under for c in row})
+            return (seen["grid"] == "block" and seen["page"][1] <= seen["page"][0]
+                    and abs(ring["l"] - cal["l"]) < 1 and all(c["l"] >= ring["r"] for row in beside for c in row)
+                    # No row beside the ring begins far under it, and none under it begins before the ring ends.
+                    and all(row[0]["t"] < ring["b"] + 16 for row in beside) and all(row[0]["t"] >= ring["b"] for row in under)
+                    and all(abs(row[0]["l"] - cal["l"]) < 1 for row in under)
+                    and all(abs(row[-1]["r"] - cal["r"]) < 2 for row in under[:-1]) and all(abs(row[-1]["r"] - cal["r"]) < 2 for row in beside)
+                    and all(round(c["l"], 0) in columns for row in beside for c in row)
+                    and len({len(row) for row in under[:-1]}) <= 1 and len(under[0]) > len(beside[0])
+                    and max(c["w"] for c in seen["cards"]) - min(c["w"] for c in seen["cards"]) < .5)
+
+        seen = w.js(ROUND)
+        check("on a wide page the lists stand beside the ring as far down as it goes, and under it from edge to edge, on one set of columns",
+              stands(seen), {k: seen[k] if k in ("calendar", "ring", "page", "grid") else [[(round(c["l"]), round(c["r"])) for c in row] for row in seen[k]][:3]
+                             for k in ("calendar", "ring", "page", "grid", "beside", "under")})
+        check("…with the sentence over them as wide as the room beside the ring, not a sliver of it", seen["lede"] and seen["lede"][0] < 2.5 * seen["lede"][1], seen["lede"])
+        w.shot("12-round-the-ring")
+        w.page.set_viewport_size({"width": 1180, "height": 900})
+        w.page.wait_for_timeout(500)
+        narrower = w.js(ROUND)
+        check("the window made narrower, they are set out again: fewer columns, still edge to edge",
+              stands(narrower) and len(narrower["under"][0]) < len(seen["under"][0]),
+              [[len(r) for r in narrower["beside"]], [len(r) for r in narrower["under"]], narrower["page"]])
+        w.page.set_viewport_size({"width": 820, "height": 900})
+        w.page.wait_for_timeout(500)
+        narrow = w.js(ROUND)
+        check("and on a narrow page the ring stands over the lists, which fill the width as a grid",
+              narrow["grid"] == "grid" and not narrow["beside"] and narrow["page"][1] <= narrow["page"][0]
+              and all(abs(row[0]["l"] - narrow["calendar"]["l"]) < 1 and abs(row[-1]["r"] - narrow["calendar"]["r"]) < 2 for row in narrow["under"][:-1])
+              and narrow["ring"]["b"] <= narrow["under"][0][0]["t"], [narrow["grid"], narrow["page"], [len(r) for r in narrow["under"]][:3]])
+        check("no script errors", not w.errors, w.errors[:3])
+        w.quit()
 
         if online:
             # The stand-in's provider has a film and a series that the stand-in's TMDB lists in every month, under one

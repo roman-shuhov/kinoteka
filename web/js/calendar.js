@@ -260,13 +260,17 @@ function fromQuery(query) {
     picked: list.find((x) => String(x.at) === wanted) || firstPick(p, list),
     sort,
     order: ['asc', 'desc'].includes(kept.get('order', '')) ? kept.get('order', '') : ORDERS[sort][2],
-    filters: { country: country === 'any' || COUNTRIES.includes(country) ? country : DEFAULT_COUNTRY, actor: person('actor'), director: person('director'), q: query.get('q') || '' },
+    filters: { country: country === 'any' || COUNTRIES.includes(country) ? country : DEFAULT_COUNTRY, actor: person('actor'), director: person('director'), q: query.get('q') || '',
+      // A genre, by TMDB's number for it.
+      genre: /^[1-9]\d*$/.test(query.get('genre') || '') ? Number(query.get('genre')) : null },
+    // The genres to choose from, once the server has told them: those of the kinds the calendar is of.
+    genres: [],
   };
 }
 
 /** What the filters ask of the server. */
 function filterQuery(f) {
-  return { country: f.country || 'any', actor: f.actor ? f.actor.id : '', director: f.director ? f.director.id : '', q: f.q.trim() };
+  return { country: f.country || 'any', actor: f.actor ? f.actor.id : '', director: f.director ? f.director.id : '', q: f.q.trim(), genre: f.genre || '' };
 }
 
 /** Whether the calendar is someone's films, or a title's, rather than every film: those go by the day each first came out. */
@@ -312,7 +316,7 @@ function address(state) {
     kind: state.kind === 'movie' ? '' : state.kind,
     level: state.period.level, at: state.period.at ?? '', pick: state.picked ? state.picked.at : '',
     country: f.country, actor: f.actor ? f.actor.id : '', actor_name: f.actor ? f.actor.name : '',
-    director: f.director ? f.director.id : '', director_name: f.director ? f.director.name : '', q: f.q,
+    director: f.director ? f.director.id : '', director_name: f.director ? f.director.name : '', q: f.q, genre: f.genre || '',
   })}`;
 }
 
@@ -321,7 +325,7 @@ function countryName(code) {
   try { return new Intl.DisplayNames([lang()], { type: 'region' }).of(code) || code; } catch { return code; }
 }
 
-/** The bar that narrows the calendar down: a country's cinemas, an actor, a director, words of a title. */
+/** The bar that narrows the calendar down: a country's cinemas, a genre, an actor, a director, words of a title. */
 function filterBar(state, change) {
   const f = state.filters;
   const shows = ofShows(state);
@@ -348,6 +352,12 @@ function filterBar(state, change) {
       if (picked) change({ [role]: picked });
     } }, icon('plus'), h('span', { class: 'pill-label' }, word));
   };
+  // A genre, one at a time: TMDB's, as it names them for the kinds the calendar is of. Not offered where the server
+  // has none to tell (TMDB cannot be asked, or the server is an older one).
+  const genre = !state.genres.length ? null : h('label', { class: 'cal-country cal-genre' }, h('span', {}, t('Genre')),
+    h('select', { 'aria-label': t('Genre'), onchange: (e) => change({ genre: Number(e.target.value) || null }) },
+      h('option', { value: '', selected: !f.genre }, t('All genres')),
+      state.genres.map((g) => h('option', { value: String(g.id), selected: f.genre === g.id }, g.name))));
   let typing;
   const words = h('input', { type: 'search', value: f.q, placeholder: t('Words of a title'), 'aria-label': t('Words of a title'), autocomplete: 'off', spellcheck: 'false',
     oninput: (e) => { clearTimeout(typing); typing = setTimeout(() => change({ q: e.target.value }), 450); } });
@@ -355,7 +365,7 @@ function filterBar(state, change) {
     shows || both ? t('With an actor, a creator or words, shows are listed wherever they were made.') : null].filter(Boolean);
   const hint = listed(f) && f.country !== 'any' ? h('p', { class: 'hint cal-filter-hint' }, hints.join(' ')) : null;
   return h('div', { class: 'cal-filters' },
-    h('label', { class: 'cal-country' }, h('span', {}, where), country),
+    h('label', { class: 'cal-country' }, h('span', {}, where), country), genre,
     person('actor'), person('director'), h('label', { class: 'cal-words' }, icon('search'), words), hint);
 }
 
@@ -449,11 +459,40 @@ export async function calendarView(ctx) {
   const filters = h('div', {});
   // Films and shows, a switch each: one of them or both, never neither.
   const kinds = h('div', { class: 'seg kinds cal-kinds', role: 'group', 'aria-label': t('Movies or shows') });
+  // What tells how wide a card is at the least, and the gap between two: see `measure`.
+  const probe = h('div', { class: 'cal-probe', 'aria-hidden': 'true' });
+  const calendar = h('div', { class: 'calendar' }, ringBox, panel, probe);
   const page = h('div', { class: 'page calendar-page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar')), kinds), filters, note,
-    h('div', { class: 'calendar' }, ringBox, panel));
+    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar')), kinds), filters, note, calendar);
   let counts = [];
   let drawn = 0;
+
+  /**
+   * The columns of a wide page (see app.css): as many cards as fit across it, each as wide as fills it evenly, and
+   * the ring as wide as a whole number of them, so that the rows under the ring line up with those beside it.
+   */
+  let measured = 0;
+  function measure() {
+    const width = calendar.getBoundingClientRect().width;
+    const least = probe.getBoundingClientRect().width;
+    if (!width || !least || Math.abs(width - measured) < .5) return;
+    measured = width;
+    const gap = parseFloat(getComputedStyle(probe).marginRight) || 0;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const columns = Math.max(1, Math.floor((width + gap) / (least + gap)));
+    // A shade under an even share, so that a line never comes a hair short of its last card.
+    const card = Math.floor(((width + gap) / columns - gap - .05) * 10) / 10;
+    const pitch = card + gap;
+    // The ring: some 36rem, less on a page where that would leave the lists little room; two columns of cards at
+    // the least stay beside it.
+    let ring = Math.round((Math.min(36 * rem, width * .46) + gap) / pitch);
+    while (ring > 2 && ring * pitch - gap > 40 * rem) ring -= 1;
+    ring = Math.max(2, Math.min(columns - 2, ring));
+    calendar.style.setProperty('--cal-card', `${card}px`);
+    calendar.style.setProperty('--cal-ring', `${(ring * pitch - gap).toFixed(1)}px`);
+  }
+  const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+  resized?.observe(calendar);
 
   function drawKinds() {
     const on = kindsOf(state);
@@ -471,17 +510,73 @@ export async function calendarView(ctx) {
     history.replaceState(null, '', address(state));
     drawKinds();
     kinds.querySelector(`[data-kind="${kind}"]`)?.focus();
+    // The genres are the new kinds' own. One chosen already is asked after first: it may be called otherwise among
+    // them, or be no genre of theirs. Otherwise they are told while the calendar is counted.
+    const told = genres();
+    if (state.filters.genre) await told;
+    else told.then(settled);
     drawFilters(false);
     await draw();
     showPart();
   }
   drawKinds();
 
+  /** Counts and lists afresh where the genres' answer changed the genre chosen after the calendar was asked for. */
+  async function settled(changed) {
+    if (!changed) return;
+    await draw();
+    showPart();
+  }
+
+  /**
+   * Asks the server which genres the calendar's kinds have, and offers them. A genre chosen before (in the address,
+   * or under other kinds) becomes the one of these that stands for it (action, of shows, is action and adventure),
+   * or none where these kinds have no such genre. Answers whether the chosen genre changed.
+   */
+  let toldGenres = 0;
+  async function genres() {
+    const mine = ++toldGenres;
+    const had = state.filters.genre;
+    let answer = null;
+    try {
+      answer = await api.get(`/calendar/genres${api.query({ kind: state.kind === 'movie' ? '' : state.kind, genre: had || '' })}`);
+    } catch {
+      // A server from before it narrowed the calendar to a genre: none are offered, and none is asked of it.
+    }
+    if (mine !== toldGenres) return false;
+    // Another genre was chosen while the server was asked: it is asked again, about that one.
+    if (state.filters.genre !== had) return genres();
+    state.genres = answer && Array.isArray(answer.genres) ? answer.genres : [];
+    const chosen = had && answer ? answer.chosen ?? null : null;
+    const changed = chosen !== had;
+    if (changed) {
+      state.filters = { ...state.filters, genre: chosen };
+      history.replaceState(null, '', address(state));
+    }
+    drawGenres();
+    return changed;
+  }
+
+  /** The genre chooser alone, drawn afresh: the rest of the bar, and the words being typed in it, stay as they are. */
+  function drawGenres() {
+    const bar = filters.firstChild;
+    if (!bar) return;
+    const fresh = filterBar(state, narrow).querySelector('.cal-genre');
+    const old = bar.querySelector('.cal-genre');
+    if (old && fresh) old.replaceWith(fresh);
+    else if (old) old.remove();
+    else if (fresh) bar.querySelector('.cal-country:not(.cal-genre)')?.after(fresh);
+  }
+
   /** Narrows the calendar down, or widens it again: the ring is counted afresh. */
   async function narrow(change) {
     state.filters = { ...state.filters, ...change };
     history.replaceState(null, '', address(state));
+    // The bar is drawn again: the keyboard stays on the chooser it was on.
+    const on = filters.contains(document.activeElement) ? document.activeElement.closest('label') : null;
+    const which = on ? (on.classList.contains('cal-genre') ? '.cal-genre' : on.classList.contains('cal-country') ? '.cal-country:not(.cal-genre)' : null) : null;
     drawFilters(change.q !== undefined);
+    if (which && change.q === undefined) filters.querySelector(`${which} select`)?.focus();
     await draw();
     showPart();
   }
@@ -553,8 +648,9 @@ export async function calendarView(ctx) {
     const button = (glyph, text, onclick, disabled, cls = '') => h('button', { type: 'button', class: cls, 'aria-label': text, title: text, disabled, onclick }, glyph);
     const center = h('div', { class: 'cal-center' },
       h('div', { class: `when${label(p).length > 12 ? ' long' : ''}` }, label(p)),
+      // A number to a line: what TMDB knows of each kind, then the library's own.
       h('div', { class: `how-many${sums.filter(Boolean).length > 1 ? ' two' : ''}` }, !whole.length ? t('Counting…')
-        : [...sums, tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).join(' · ')),
+        : [...sums, tn(own, '{0} in your library', '{0} in your library')].filter(Boolean).map((line) => h('span', {}, line))),
       // Back and forth around zooming out and in.
       h('div', { class: 'moves' },
         button(icon('back'), before ? t('Before: {0}', label(before)) : t('Back'), () => go(before, null), !before),
@@ -663,7 +759,11 @@ export async function calendarView(ctx) {
     fill();
   }
 
-  ctx.cleanup(() => { drawn += 1; shown += 1; letGo(); });
+  ctx.cleanup(() => { drawn += 1; shown += 1; toldGenres += 1; resized?.disconnect(); letGo(); });
+  // The genres to choose from. With one in the address they come first: it is what the calendar is asked for.
+  const told = genres();
+  if (state.filters.genre) await told;
+  else told.then(settled);
   await draw();
   showPart();
   return page;

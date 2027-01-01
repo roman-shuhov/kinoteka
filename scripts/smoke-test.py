@@ -204,6 +204,32 @@ SHOW_VIDEOS = [("showTrailrA", "Trailer", "Series Trailer"), ("showFeatrtA", "Fe
 SHOW_THEMES = {PINNED["id"]: "showThemeAA"}
 PEOPLE_SHOWS = {1: [(2001, "Parks and Recreation", "2009-04-09", 8.0, 5000, "Leslie Knope")],
                 2: [(2002, "A Created Show", "2021-03-03", 7.0, 800, None)]}
+# TMDB's genres by its own numbers, the films' and the shows': it numbers most alike, joins some for shows (action with
+# adventure, science fiction with fantasy, war with politics) and has some for one kind alone. Named in English and in
+# Russian as TMDB writes them: in small letters, mostly.
+GENRES = {
+    "movie": {28: ("Action", "боевик"), 12: ("Adventure", "приключения"), 16: ("Animation", "мультфильм"), 35: ("Comedy", "комедия"),
+              80: ("Crime", "криминал"), 99: ("Documentary", "документальный"), 18: ("Drama", "драма"), 10751: ("Family", "семейный"),
+              14: ("Fantasy", "фэнтези"), 36: ("History", "история"), 27: ("Horror", "ужасы"), 10402: ("Music", "музыка"),
+              9648: ("Mystery", "детектив"), 10749: ("Romance", "мелодрама"), 878: ("Science Fiction", "фантастика"),
+              10770: ("TV Movie", "телевизионный фильм"), 53: ("Thriller", "триллер"), 10752: ("War", "военный"), 37: ("Western", "вестерн")},
+    "tv": {10759: ("Action & Adventure", "Боевик и Приключения"), 16: ("Animation", "мультфильм"), 35: ("Comedy", "комедия"),
+           80: ("Crime", "криминал"), 99: ("Documentary", "документальный"), 18: ("Drama", "драма"), 10751: ("Family", "семейный"),
+           10762: ("Kids", "Детский"), 9648: ("Mystery", "детектив"), 10763: ("News", "Новости"), 10764: ("Reality", "Реалити-шоу"),
+           10765: ("Sci-Fi & Fantasy", "НФ и Фэнтези"), 10766: ("Soap", "Мыльная опера"), 10767: ("Talk", "Ток-шоу"),
+           10768: ("War & Politics", "Война и Политика"), 37: ("Western", "вестерн")},
+}
+# The genres of the titles above that are in no catalog: the films the people's and the studio's lists lack and the
+# pinned one, and the shows.
+MORE_GENRES = {1001: [35], 1002: [35, 18], 1003: [16], 1004: [16, 12], 1005: [18], 1006: [18], 1007: [18, 10749], PINNED["id"]: [18, 53]}
+SHOW_GENRES = {2001: [35], 2002: [18, 10759], COMING_SHOW["id"]: [18, 10765]}
+
+
+def genre_ids(kind, t):
+    """TMDB's numbers of a catalog title's genres, as its lists give them beside the title."""
+    return [i for i, names in GENRES[kind].items() if names[0] in t["en"]["genres"]]
+
+
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
 VIDEOS_RU = [
     {"site": "YouTube", "key": "enTrailerAA", "type": "Trailer", "name": "Official Trailer", "official": True, "size": 2160, "iso_639_1": "en"},
@@ -220,7 +246,15 @@ def tmdb_answer(path, query):
     def brief(kind, ident, t, lang):
         title, date = ("title", "release_date") if kind == "movie" else ("name", "first_air_date")
         return {"id": ident, title: t[lang]["title"], "original_" + title: t["original"], date: t["date"], "overview": t[lang]["overview"],
-                "vote_average": 7.6, "poster_path": f"/poster-{lang}.jpg"}
+                "vote_average": 7.6, "poster_path": f"/poster-{lang}.jpg", "genre_ids": genre_ids(kind, t)}
+
+    def of_genres(ids):
+        """Whether a title of these genres is one `with_genres` asks for: of any of those it names with `|` between."""
+        asked = one("with_genres")
+        return not asked or any(g.isdigit() and int(g) in ids for g in asked.split("|"))
+
+    if parts[0] == "genre" and len(parts) == 3 and parts[1] in GENRES and parts[2] == "list":
+        return {"genres": [{"id": i, "name": names[lang == "ru"]} for i, names in GENRES[parts[1]].items()]}
 
     if parts[0] == "collection" and len(parts) == 2 and parts[1].isdigit():
         ident = int(parts[1])
@@ -234,7 +268,8 @@ def tmdb_answer(path, query):
                     "vote_average": 0, "poster_path": "/part.jpg"} for m in SET_MORE.get(ident, [])]}
     def film_of(ident, title, date, rating, votes, role, lang):
         return {"id": ident, "title": title, "original_title": title, "release_date": date, "overview": "", "vote_average": rating,
-                "vote_count": votes, "poster_path": f"/part-{ident}.jpg", "backdrop_path": f"/still-{ident}.jpg", "character": role, "job": "Director"}
+                "vote_count": votes, "poster_path": f"/part-{ident}.jpg", "backdrop_path": f"/still-{ident}.jpg", "character": role, "job": "Director",
+                "genre_ids": MORE_GENRES.get(ident, [18])}
 
     def films_of(missing, lang, role=None):
         own = [dict(brief("movie", i, t, lang), vote_count=VOTES.get(i, 1000), backdrop_path=f"/still-{i}.jpg", character=role, job="Director")
@@ -261,18 +296,23 @@ def tmdb_answer(path, query):
                                         {"file_path": f"/person-{parts[1]}-b.jpg", "vote_average": 5.6}]}}
     if parts[:2] == ["discover", "tv"] and one("first_air_date.gte"):
         # The calendar of shows: the catalog's shows that first aired in the stretch and the one still to come, and
-        # TMDB knowing thirty times as many; of one country's making, ten times as many.
+        # TMDB knowing thirty times as many; of one country's making, ten times as many; of a genre, three times as
+        # many as it lists, and none where it lists none.
         lo, hi, made = one("first_air_date.gte"), one("first_air_date.lte"), one("with_origin_country")
-        shows = [dict(brief("tv", i, t, lang), vote_count=2000) for (kind, i), t in CATALOG.items() if kind == "tv" and lo <= t["date"] <= hi]
-        if lo <= COMING_SHOW["date"] <= hi:
+        shows = [dict(brief("tv", i, t, lang), vote_count=2000) for (kind, i), t in CATALOG.items()
+                 if kind == "tv" and lo <= t["date"] <= hi and of_genres(genre_ids("tv", t))]
+        if lo <= COMING_SHOW["date"] <= hi and of_genres(SHOW_GENRES[COMING_SHOW["id"]]):
             shows.append({"id": COMING_SHOW["id"], "name": COMING_SHOW[lang], "original_name": COMING_SHOW["en"], "first_air_date": COMING_SHOW["date"],
-                          "overview": "", "vote_average": COMING_SHOW["rating"], "vote_count": 40, "poster_path": "/coming-show.jpg"})
+                          "overview": "", "vote_average": COMING_SHOW["rating"], "vote_count": 40, "poster_path": "/coming-show.jpg",
+                          "genre_ids": SHOW_GENRES[COMING_SHOW["id"]]})
+        if one("with_genres"):
+            return {"page": 1, "total_pages": 1, "total_results": len(shows) * 3, "results": shows}
         return {"page": 1, "total_pages": 1, "total_results": len(shows) * (10 if made else 30) + (1 if made else 5), "results": shows}
     if parts[0] == "person" and len(parts) == 3 and parts[2] == "tv_credits" and parts[1].isdigit() and int(parts[1]) in PEOPLE:
         # Someone's shows alone: those she plays in, those he created.
         acting = PEOPLE[int(parts[1])]["department"] == "Acting"
         shows = [{"id": i, "name": name, "original_name": name, "first_air_date": date, "overview": "", "vote_average": rating, "vote_count": votes,
-                  "poster_path": f"/show-{i}.jpg", "character": role, "job": "Creator"}
+                  "poster_path": f"/show-{i}.jpg", "character": role, "job": "Creator", "genre_ids": SHOW_GENRES.get(i, [18])}
                  for i, name, date, rating, votes, role in PEOPLE_SHOWS.get(int(parts[1]), [])]
         return {"id": int(parts[1]), "cast": shows if acting else [], "crew": [] if acting else shows + [dict(shows[0], id=2003, job="Editor")] if shows else []}
     if parts[0] == "tv" and len(parts) == 3 and parts[2] == "videos" and parts[1] == str(COMING_SHOW["id"]):
@@ -312,16 +352,23 @@ def tmdb_answer(path, query):
         # that first came out before the day `primary_release_date.gte` names is no film that came out then.
         lo, hi, first = one("release_date.gte"), one("release_date.lte"), one("primary_release_date.gte", "0000")
         films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
-                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi and t["date"] >= first]
+                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi and t["date"] >= first and of_genres(genre_ids("movie", t))]
+        if one("with_genres"):
+            # Of a genre: ten times as many as it lists, and none where it lists none.
+            return {"page": 1, "total_pages": 1, "total_results": len(films) * 10, "results": films}
         return {"page": 1, "total_pages": 1, "total_results": len(films) * 50 + 3, "results": films}
     if parts[:2] == ["discover", "movie"] and one("primary_release_date.gte"):
         # The release calendar: the catalog's films of the stretch, and TMDB knowing a hundred times as many.
         lo, hi = one("primary_release_date.gte"), one("primary_release_date.lte")
         films = [dict(brief("movie", i, t, lang), release_date=t["date"], vote_count=VOTES.get(i, 1000))
-                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi]
-        if lo <= PINNED["date"] <= hi:
+                 for (kind, i), t in CATALOG.items() if kind == "movie" and lo <= t["date"] <= hi and of_genres(genre_ids("movie", t))]
+        if lo <= PINNED["date"] <= hi and of_genres(MORE_GENRES[PINNED["id"]]):
             films.append({"id": PINNED["id"], "title": PINNED[lang], "original_title": PINNED["en"], "release_date": PINNED["date"], "overview": "",
-                          "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg"})
+                          "vote_average": PINNED["rating"], "vote_count": 120, "poster_path": "/pinned-poster.jpg",
+                          "genre_ids": MORE_GENRES[PINNED["id"]]})
+        if one("with_genres"):
+            # Of a genre: twenty times as many as it lists, and none where it lists none.
+            return {"page": 1, "total_pages": 1, "total_results": len(films) * 20, "results": films}
         return {"page": 1, "total_pages": 1, "total_results": len(films) * 100 + 7, "results": films}
     if parts[:2] == ["discover", "movie"] and one("with_companies") == str(STUDIO["id"]):
         return {"page": 1, "total_pages": 1, "results": films_of(STUDIO["missing"], lang)}
@@ -2792,6 +2839,105 @@ def main():
               and her_all.get("count") == 2 and (her_counts.get("counts") or [{}])[0].get("tmdb") == 2
               and of_amy(people_all) == of_amy(people_apart[0]) + of_amy(people_apart[1]) and of_amy(people_all) >= 1,
               str(her_all)[:300] + str(her_counts)[:200] + str([of_amy(a) for a in [people_all] + people_apart]))
+
+        print("The calendar narrowed to a genre (second server)")
+        ids = lambda answer: [g.get("id") for g in answer.get("genres", [])]
+        names = lambda answer: [g.get("name") for g in answer.get("genres", [])]
+        before = len(StandIn.asked)
+        film_genres, show_genres, both_genres = (call("GET", f"/calendar/genres{kind}", headers=home) for kind in ("", "?kind=show", "?kind=all"))
+        own_of_shows = {10762, 10763, 10764, 10766, 10767}
+        # TMDB writes some languages' genres in small letters: a chooser shows each with a capital, in the library's language.
+        written = lambda kind, answer: any(names(answer) == sorted((n[lang][:1].upper() + n[lang][1:] for n in GENRES[kind].values()), key=str.lower)
+                                           for lang in (0, 1))
+        check("the calendar's genres are TMDB's, by name: the films', the shows', and of both the films' with those shows alone have",
+              sorted(ids(film_genres)) == sorted(GENRES["movie"]) and sorted(ids(show_genres)) == sorted(GENRES["tv"])
+              and sorted(ids(both_genres)) == sorted(set(GENRES["movie"]) | own_of_shows)
+              and (film_genres.get("kind"), show_genres.get("kind"), both_genres.get("kind")) == ("movie", "show", "all")
+              and written("movie", film_genres) and written("tv", show_genres) and film_genres.get("tmdb_note") is None
+              and call("GET", "/calendar/genres").get("http_error") in (401, 403),
+              str(film_genres)[:300] + str(show_genres)[:300] + str(ids(both_genres)))
+        again = [call("GET", f"/calendar/genres{kind}", headers=home) for kind in ("", "?kind=show", "?kind=all")]
+        lists_asked = [p for p, _ in StandIn.asked[before:] if p.startswith("/3/genre/")]
+        check("…asked of TMDB once a kind, and kept",
+              again == [film_genres, show_genres, both_genres] and len(lists_asked) == 2
+              and sorted(urllib.parse.urlparse(p).path for p in lists_asked) == ["/3/genre/movie/list", "/3/genre/tv/list"], str(lists_asked))
+        chosen = {(kind, genre): call("GET", f"/calendar/genres?kind={kind}&genre={genre}", headers=home).get("chosen", "missing")
+                  for kind, genre in (("show", 28), ("show", 14), ("movie", 10759), ("all", 10768), ("all", 10762), ("show", 27), ("movie", 10762),
+                                      ("movie", 35), ("show", 35))}
+        check("a genre chosen under one kind is told as the other kind has it: a joined one for its halves, none where the kind has no such genre",
+              chosen == {("show", 28): 10759, ("show", 14): 10765, ("movie", 10759): 28, ("all", 10768): 10752, ("all", 10762): 10762,
+                         ("show", 27): None, ("movie", 10762): None, ("movie", 35): 35, ("show", 35): 35}
+              and film_genres.get("chosen") is None, str(chosen))
+
+        ever = "1900-01-01..2100-12-31"
+        cartoons = [i for (kind, i), t in CATALOG.items() if kind == "movie" and 16 in genre_ids("movie", t)]
+        before = len(StandIn.asked)
+        drawn = call("GET", f"/calendar/counts?ranges={ever}&genre=16", headers=home)
+        asked_drawn = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/movie")]
+        whole = call("GET", f"/calendar/counts?ranges={ever}", headers=home)
+        drawn_films = call("GET", "/calendar/films?from=1900-01-01&to=2100-12-31&genre=16", headers=home)
+        own_drawn = [call("GET", f"/items/{it['id']}", headers=home) for it in drawn_films.get("own", [])]
+        is_cartoon = lambda item: any(g.lower() in ("animation", "мультфильм") for g in item.get("genres", []))
+        check("a genre narrows the calendar: TMDB is asked for the stretch's films of it, and the library's own are those of that genre",
+              (drawn.get("counts") or [{}])[0].get("tmdb") == len(cartoons) * 20 and any(q.get("with_genres") == ["16"] for q in asked_drawn)
+              and 1 <= (drawn.get("counts") or [{}])[0].get("own", 0) < (whole.get("counts") or [{}])[0].get("own", 0)
+              and (whole.get("counts") or [{}])[0].get("tmdb", 0) > len(cartoons) * 20
+              and sorted(f.get("tmdb") for f in drawn_films.get("films", [])) == sorted(cartoons) and drawn_films.get("count") == len(cartoons) * 20
+              and len(own_drawn) == drawn["counts"][0]["own"] and all(is_cartoon(item) for item in own_drawn),
+              str(drawn)[:200] + str(whole)[:200] + str(asked_drawn)[:200] + str([(i.get("title"), i.get("genres")) for i in own_drawn])[:300])
+        before = len(StandIn.asked)
+        joined = call("GET", f"/calendar/counts?ranges={ever}&genre=10765", headers=home)
+        asked_joined = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/movie")]
+        fiction = [i for (kind, i), t in CATALOG.items() if kind == "movie" and 878 in genre_ids("movie", t)]
+        before = len(StandIn.asked)
+        of_shows = call("GET", f"/calendar/counts?ranges={ever}&genre=28&kind=show", headers=home)
+        asked_of_shows = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query) for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/tv")]
+        check("each kind is asked for a genre as it numbers it: the shows' joined genre as either half of films, a film's genre as the shows' joined one",
+              (joined.get("counts") or [{}])[0].get("tmdb") == len(fiction) * 20 and len(fiction) >= 1
+              and any(q.get("with_genres") == ["878|14"] for q in asked_joined)
+              and any(q.get("with_genres") == ["10759"] for q in asked_of_shows) and (of_shows.get("counts") or [{}])[0].get("tmdb") == 0,
+              str(joined)[:200] + str(asked_joined)[:200] + str(of_shows)[:200] + str(asked_of_shows)[:200])
+        before = len(StandIn.asked)
+        frights = call("GET", f"/calendar/counts?ranges={ever}&genre=27&kind=show", headers=home)
+        frights_listed = call("GET", "/calendar/films?from=1900-01-01&to=2100-12-31&genre=27&kind=show", headers=home)
+        asked_frights = [p for p, _ in StandIn.asked[before:] if p.startswith("/3/discover/")]
+        horror = [i for (kind, i), t in CATALOG.items() if kind == "movie" and 27 in genre_ids("movie", t)]
+        frights_both = call("GET", f"/calendar/counts?ranges={ever}&genre=27&kind=all", headers=home)
+        both_listed = call("GET", "/calendar/films?from=1900-01-01&to=2100-12-31&genre=27&kind=all", headers=home)
+        check("a genre shows lack finds no show, with nothing asked of TMDB; of both kinds, the films of it alone",
+              (frights.get("counts") or [{}])[0].get("tmdb") == 0 and (frights.get("counts") or [{}])[0].get("own") == 0 and asked_frights == []
+              and frights_listed.get("films") == [] and frights_listed.get("own") == [] and frights_listed.get("count") == 0
+              and frights.get("tmdb_note") is None
+              and (frights_both.get("counts") or [{}])[0].get("tmdb") == len(horror) * 20 and len(horror) >= 1
+              and ((frights_both.get("counts") or [{}])[0].get("of") or {}).get("show") == {"own": 0, "tmdb": 0}
+              and sorted((f.get("kind"), f.get("tmdb")) for f in both_listed.get("films", [])) == sorted(("movie", i) for i in horror)
+              and both_listed.get("counts") == {"movie": len(horror) * 20, "show": 0},
+              str(frights)[:200] + str(asked_frights)[:200] + str(frights_both)[:300] + str(both_listed)[:200])
+        dramas = call("GET", f"/calendar/counts?ranges={aired}-01-01..{aired}-12-31,2099-01-01..2099-12-31&genre=18&kind=all", headers=home)
+        drama_shows = call("GET", f"/calendar/films?from={aired}-01-01&to={aired}-12-31&genre=18&kind=show", headers=home)
+        comedies = call("GET", f"/calendar/films?from={aired}-01-01&to={aired}-12-31&genre=35&kind=show", headers=home)
+        check("a genre both kinds have counts the films and the shows of it together, and the library's shows of it are its own",
+              [((c.get("of") or {}).get("movie") or {}).get("tmdb") for c in dramas.get("counts", [])] == [0, 20]
+              and [((c.get("of") or {}).get("show") or {}).get("tmdb") for c in dramas.get("counts", [])] == [3, 3]
+              and [c.get("tmdb") for c in dramas.get("counts", [])] == [3, 23]
+              and [f.get("tmdb") for f in drama_shows.get("films", [])] == [1396] and [i.get("kind") for i in drama_shows.get("own", [])] == ["show"]
+              and comedies.get("films") == [] and comedies.get("own") == [] and comedies.get("count") == 0,
+              str(dramas)[:400] + str(drama_shows)[:200] + str(comedies)[:200])
+        before = len(StandIn.asked)
+        her_comedies = call("GET", "/calendar/films?from=2008-01-01&to=2008-12-31&actor=1&genre=35", headers=home)
+        her_dramas = call("GET", "/calendar/counts?ranges=2008-01-01..2008-12-31,2099-01-01..2099-12-31&actor=1&genre=18", headers=home)
+        her_frights = call("GET", "/calendar/films?from=2008-01-01&to=2099-12-31&actor=1&genre=27&kind=show", headers=home)
+        her_shows_funny = call("GET", "/calendar/films?from=2009-01-01&to=2009-12-31&actor=1&genre=35&kind=all", headers=home)
+        asked_her = [p for p, _ in StandIn.asked[before:] if p.startswith("/3/person/") or p.startswith("/3/discover/")]
+        check("someone's films of a genre are picked out of their list, which is not asked for again",
+              [f.get("tmdb") for f in her_comedies.get("films", [])] == [1001] and her_comedies.get("count") == 1
+              and [c.get("tmdb") for c in her_dramas.get("counts", [])] == [0, 1]
+              and her_frights.get("films") == [] and her_frights.get("count") == 0
+              and [(f.get("kind"), f.get("tmdb")) for f in her_shows_funny.get("films", [])] == [("show", 2001)]
+              and asked_her == [], str(her_comedies)[:200] + str(her_dramas)[:200] + str(her_shows_funny)[:200] + str(asked_her))
+        unread = [call("GET", f"/calendar/counts?ranges={ever}&genre={text}", headers=home) for text in ("", "0", "drama", "-5")]
+        check("a genre that is no number of TMDB's narrows nothing",
+              all((a.get("counts") or [{}])[0] == (whole.get("counts") or [{}])[0] for a in unread), str(unread)[:300])
 
         print("A film pinned from the release calendar (second server)")
         movie_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies")

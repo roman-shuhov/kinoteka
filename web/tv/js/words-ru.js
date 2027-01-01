@@ -22,6 +22,8 @@
     'No films yet. Add a library of films in the web client, on a computer or a phone.': 'Фильмов пока нет. Добавьте медиатеку фильмов в веб-клиенте, с компьютера или телефона.',
     'No collections yet. A series of films becomes one once the server has two of its films.': 'Коллекций пока нет. Серия фильмов становится коллекцией, когда на сервере есть два её фильма.',
     'Order': 'Порядок',
+    'Genre': 'Жанр',
+    'All genres': 'Все жанры',
     'Press again to turn it round': 'Ещё раз: в обратном порядке',
     'Nothing to play yet.': 'Пока нечего включить.',
     'Newest here first': 'Сначала новые',

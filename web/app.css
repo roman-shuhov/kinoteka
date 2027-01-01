@@ -825,11 +825,11 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 
 /* The release calendar: a ring of a period's parts (a year's months, a decade's years, a month's weeks, a week's
    days), each as warm as the films that came out then, with the period in its middle and the ways to move around
-   it; beside it, what the picked part holds. */
+   it; beside it, and under it, what the picked part holds. */
 /* What narrows the calendar down: a country's cinemas, an actor, a director, words of a title. */
 .cal-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .6rem; margin: -.3rem 0 1.2rem; }
 .cal-filters .cal-country { display: inline-flex; align-items: center; gap: .5rem; color: var(--ink-2); font-size: .9375rem; white-space: nowrap; }
-.cal-filters .cal-country select { min-height: 2.5rem; border-radius: 999px; padding-left: .9rem; }
+.cal-filters .cal-country select { min-height: 2.5rem; border-radius: 999px; padding-left: .9rem; max-width: 14rem; }
 .cal-filters .chip { display: inline-flex; align-items: center; gap: .15rem; min-height: 2.5rem; padding: .2rem .3rem .2rem .9rem; border-radius: 999px;
   background: var(--raise); border: 1px solid rgb(217 183 108 / .55); color: var(--ink-2); font-size: .9375rem; }
 .cal-filters .chip strong { color: var(--ink); font-weight: 600; }
@@ -844,9 +844,16 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .cal-filters .cal-filter-hint { flex-basis: 100%; margin: 0; }
 .add-someone ul .who { flex: 1; min-width: 0; display: grid; gap: .1rem; }
 .add-someone ul .who .hint { font-size: .8125rem; }
-.calendar { display: grid; grid-template-columns: minmax(18rem, 36rem) minmax(0, 1fr); gap: 1.5rem 2.5rem; align-items: start; }
+/* On a wide page the ring stands at the left and what the picked part holds flows round it: beside the ring as far
+   down as the ring goes, and from there on the whole width across, so that nothing under the ring stays empty. The
+   cards keep to one set of columns both ways: calendar.js measures the page and says how wide a card is and how
+   wide the ring, a whole number of those columns (`--cal-card`, `--cal-ring`), so that the rows under the ring line
+   up with the rows beside it. `--cal-air` is the room between the ring and the cards, beyond a column's own gap. */
+.calendar { display: flow-root; --cal-gap: .9rem; --cal-air: 1.6rem; }
 .cal-note { margin: -.4rem 0 1rem; }
-.cal-ring { position: relative; container-type: inline-size; width: 100%; max-width: 36rem; justify-self: center; }
+.cal-ring { position: relative; container-type: inline-size; float: left; width: calc(var(--cal-ring, 36rem) - var(--cal-air));
+  margin: 0 calc(var(--cal-gap) + var(--cal-air)) .6rem 0; }
+.cal-probe { position: absolute; visibility: hidden; pointer-events: none; height: 0; width: var(--card); margin-right: var(--cal-gap); }
 .cal-ring svg { display: block; width: 100%; height: auto; overflow: visible; }
 .cal-ring .seg { cursor: pointer; outline: none; }
 .cal-ring .seg path { stroke: var(--bg); stroke-width: 1; transition: filter .15s; }
@@ -862,6 +869,8 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .cal-center .when { font-size: 9cqw; font-weight: 600; line-height: 1.05; letter-spacing: -.01em; }
 .cal-center .when.long { font-size: 4.6cqw; }
 .cal-center .how-many { font-size: 2.9cqw; color: var(--ink-2); line-height: 1.3; }
+/* A number to a line: the period's films, its shows where it is of both, and the library's own. */
+.cal-center .how-many span { display: block; white-space: nowrap; }
 /* Of films and shows together it says a number for each: a little smaller, so the three still fit inside the ring. */
 .cal-center .how-many.two { font-size: 2.55cqw; }
 .cal-center .moves { display: flex; gap: .45rem; margin-top: .5rem; }
@@ -874,17 +883,25 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .cal-center .moves button:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
 .cal-center .moves button:disabled { opacity: .32; cursor: default; }
 .cal-panel { min-width: 0; }
+/* Its cards stand in lines, as words do, so that a line beside the ring is as long as the room there and a line
+   under it as long as the page: a grid of its own would stay beside the ring all the way down. */
+.cal-panel .grid { display: block; margin: 0 calc(-1 * var(--cal-gap)) -1.4rem 0; }
+.cal-panel .grid > * { display: inline-block; vertical-align: top; width: var(--cal-card, var(--card)); margin: 0 var(--cal-gap) 1.4rem 0; }
 .cal-panel .card:not(.ghost) .badge { position: absolute; left: .4rem; right: .4rem; bottom: .45rem; text-align: center; font-size: .75rem; font-weight: 600;
   padding: .3rem .35rem; border-radius: 6px; background: rgb(8 20 16 / .82); color: var(--brass); border: 1px solid rgb(217 183 108 / .5); }
 .cal-panel .cal-head h2 { font-size: 1.6rem; font-weight: 500; }
-.cal-panel .cal-head .lede { margin-top: .3rem; }
+/* Beside the ring a paragraph's lines are as long as the room there: a width of its own would be counted from the
+   page's edge, under the ring, and leave the words a sliver. */
+.cal-panel .cal-head .lede { margin-top: .3rem; max-width: none; }
 .cal-panel .cal-sort { margin-top: .9rem; }
 .cal-panel h3 { font-size: 1.125rem; font-weight: 500; margin: 1.4rem 0 .8rem; }
 .cal-panel h3 .count { color: var(--ink-3); font-size: .9375rem; font-weight: 400; margin-left: .6rem; }
 .cal-panel .btn { margin-top: .9rem; }
+/* On a narrow page the ring stands over the lists, and the cards fill the width as a grid does. */
 @media (max-width: 900px) {
-  .calendar { grid-template-columns: 1fr; }
-  .cal-ring { max-width: 30rem; }
+  .cal-ring { float: none; width: 100%; max-width: 30rem; margin: 0 auto 1.5rem; }
+  .cal-panel .grid { display: grid; margin: 0; }
+  .cal-panel .grid > * { display: block; width: auto; margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .cal-ring .seg path { transition: none; } }
 
