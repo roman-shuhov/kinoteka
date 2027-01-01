@@ -99,6 +99,50 @@ pub struct ReadErrors {
 thread_local! {
     // A walk runs on one thread; its caller collects this afterwards.
     static READ_ERRORS: std::cell::RefCell<ReadErrors> = std::cell::RefCell::new(ReadErrors::default());
+    // The folders of storage services this thread's walk may enter, as the services listed them for it.
+    static STORED: std::cell::RefCell<Option<std::sync::Arc<crate::cloud::Tree>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives this thread's walks the folders kept with storage services, as just listed (`cloud:3/Films`, see
+/// `cloud`), or takes them away again. Without them such a folder is an empty one.
+pub fn walk_stored(tree: Option<std::sync::Arc<crate::cloud::Tree>>) {
+    STORED.with(|s| *s.borrow_mut() = tree);
+}
+
+/// A small file beside a film, whole: from the disk, or from the storage service this thread's walk was given.
+/// Nothing where it is not there, cannot be read, or is larger than `most`.
+pub fn small_file(path: &Path, most: u64) -> Option<Vec<u8>> {
+    if crate::cloud::is_cloud(path) {
+        return STORED.with(|s| s.borrow().as_ref().and_then(|tree| tree.bytes(path, most)));
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > most {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// A folder kept with a storage service, out of what the service listed: sorted and sifted as a folder on a disk.
+fn list_stored(dir: &Path) -> Listing {
+    let mut l = Listing::default();
+    STORED.with(|s| {
+        let tree = s.borrow();
+        let Some(found) = tree.as_ref().and_then(|tree| tree.dir(dir)) else { return };
+        for (path, name) in &found.dirs {
+            if !is_junk_dir(name) {
+                l.dirs.push((path.clone(), crate::util::nfc(name)));
+            }
+        }
+        for (path, size, mtime) in &found.files {
+            if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            l.files.push(Entry { stem: stem_of(path), ext: ext_of(path), size: *size, mtime: *mtime, path: path.clone() });
+        }
+    });
+    l.dirs.sort_by_key(|a| a.1.to_lowercase());
+    l.files.sort_by(|a, b| a.path.cmp(&b.path));
+    l
 }
 
 /// The read errors since the last call, on this thread. A folder that could
@@ -145,6 +189,9 @@ fn name_as_text(path: &Path, name: &std::ffi::OsStr) -> Option<String> {
 }
 
 fn list_dir(dir: &Path) -> Listing {
+    if crate::cloud::is_cloud(dir) {
+        return list_stored(dir);
+    }
     let mut l = Listing::default();
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,

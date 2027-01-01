@@ -1269,3 +1269,21 @@ label.check input { margin-top: .2rem; accent-color: var(--brass); }
 /* A guest pass just made: its QR code over its link. */
 .pass-qr svg { display: block; width: min(260px, 70vw); height: auto; margin: 0 auto 14px; border-radius: 12px; }
 .pass input[readonly] { width: 100%; font-family: ui-monospace, monospace; font-size: 0.8rem; }
+
+/* Where a title is kept, when that is not the server's own disks: a small cloud in the bottom left corner of its
+   picture, in the service's colour, with its first letter. Kinoteka's own marks, not the services' logos. */
+.from { --cloud: #74b6ff; position: relative; display: inline-grid; place-items: center; width: 2.3rem; height: 1.8rem; flex: none; }
+.from svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--cloud); stroke: rgb(7 17 13 / .75); stroke-width: 1.3; stroke-linejoin: round; }
+.from b { position: relative; margin-top: .38rem; font-size: .74rem; font-weight: 800; line-height: 1; color: #06213d; }
+.from.dropbox { --cloud: #74b6ff; }
+.art > .from { position: absolute; left: .35rem; bottom: .5rem; filter: drop-shadow(0 1px 3px rgb(0 0 0 / .7)); }
+/* The lock of a title that asks for the PIN stands beside it. */
+.art:has(> .from) .lock { left: 2.85rem; }
+/* In Settings, before the account's name. */
+.list .main .cloud-name { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+.list .main .from { display: inline-grid; }
+.list .main .from b { display: block; font-weight: 800; }
+/* What to do, step by step, in a dialog. */
+ol.steps { list-style: decimal; margin: .2rem 0 1.1rem; padding-left: 1.5rem; display: grid; gap: .6rem; color: var(--ink-2); }
+ol.steps li::marker { color: var(--brass); font-weight: 600; }
+ol.steps a:not(.btn) { color: var(--brass); }

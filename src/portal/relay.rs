@@ -284,7 +284,7 @@ fn is_playlist(content_type: &str, url: &str, start: &[u8]) -> bool {
 }
 
 /// A body read from a blocking reader as it comes, a piece at a time: a film is not held in memory.
-fn body_from(reader: Box<dyn Read + Send>) -> Body {
+pub(crate) fn body_from(reader: Box<dyn Read + Send>) -> Body {
     let (mut tx, rx) = tokio::io::duplex(256 * 1024);
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {

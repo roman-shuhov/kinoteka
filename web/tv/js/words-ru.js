@@ -102,6 +102,7 @@
     'Director': 'Режиссёр',
     'Writer': 'Сценарист',
     'Asks for the PIN': 'Нужен PIN',
+    'Kept with {0}': 'Хранится в {0}',
     'Trailers only': 'Только трейлеры',
     'Comes out {0}': 'Выйдет {0}',
     'Out {0}': 'Вышел {0}',

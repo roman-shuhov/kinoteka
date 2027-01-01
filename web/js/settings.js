@@ -12,6 +12,7 @@ import { t, tn, tServer, followSetting, language, LANGUAGES, deviceLanguage, set
 import { startPrefs, SAME, RULES, QUALITIES, OFFERED } from './starts.js';
 import { tabPrefs, shownTabs, hidingTab, LAST } from './tabs.js';
 import { onlineSection } from './portal.js';
+import { cloudSection, folderName, isCloudPath, pickFromCloud } from './cloud.js';
 
 const KINDS = { movies: t('Movies'), shows: t('TV shows'), photos: t('Photos'), homevideos: t('Home videos') };
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
@@ -28,8 +29,9 @@ export function pickFolder(start) {
         const d = await api.get(`/fs/browse${api.query({ path })}`);
         here = d.path;
         crumb.textContent = d.media_files ? `${d.path}   ${tn(d.media_files, '{0} media file here', '{0} media files here')}` : d.path;
+        // (Nothing is put where there is no way up: `replaceChildren` would write "null" there.)
         list.replaceChildren(
-          d.parent ? h('button', { type: 'button', onclick: () => open(d.parent) }, icon('back'), t('Up one level')) : null,
+          ...(d.parent ? [h('button', { type: 'button', onclick: () => open(d.parent) }, icon('back'), t('Up one level'))] : []),
           ...d.dirs.map((name) => h('button', { type: 'button', onclick: () => open(`${d.path.replace(/\/$/, '')}/${name}`) }, icon('folder'), name)));
         if (!d.dirs.length && !d.parent) list.append(h('p', { class: 'hint', style: { padding: '.8rem' } }, t('No folders here.')));
         list.scrollTop = 0;
@@ -43,7 +45,7 @@ export function pickFolder(start) {
   });
 }
 
-function libraryDialog(lib) {
+function libraryDialog(lib, sources = []) {
   return dialog(lib ? t`Edit ${lib.name}` : t('Add a library'), (close) => {
     const name = h('input', { type: 'text', value: lib ? lib.name : '', required: true, placeholder: t('Movies') });
     const kind = h('select', { disabled: !!lib }, Object.entries(KINDS).map(([k, label]) => h('option', { value: k, selected: lib && lib.kind === k }, label)));
@@ -51,12 +53,18 @@ function libraryDialog(lib) {
     const list = h('ul', { class: 'list', style: { marginBottom: '.6rem' } });
     const paint = () => {
       list.hidden = !paths.length;
-      list.replaceChildren(...paths.map((p) => h('li', {}, h('div', { class: 'main' }, h('span', {}, p)),
+      list.replaceChildren(...paths.map((p) => h('li', {}, h('div', { class: 'main' }, h('span', {}, folderName(p, sources))),
         h('button', { class: 'btn small quiet', type: 'button', onclick: () => { paths = paths.filter((x) => x !== p); paint(); } }, t('Remove')))));
     };
     paint();
     const manual = h('input', { type: 'text', placeholder: t('/path/on/the/server'), 'aria-label': t('Folder path') });
     const addPath = (p) => { p = (p || '').trim(); if (p && !paths.includes(p)) { paths.push(p); paint(); } };
+    // A folder at a connected storage account, for a library of films or of shows.
+    const fromCloud = h('button', { class: 'btn', type: 'button', hidden: !sources.some((s) => s.state === 'ok'),
+      onclick: async () => addPath(await pickFromCloud(sources)) }, t('Cloud storage…'));
+    const offerCloud = () => { fromCloud.hidden = !sources.some((s) => s.state === 'ok') || !['movies', 'shows'].includes(kind.value); };
+    offerCloud();
+    kind.addEventListener('change', offerCloud);
     const save = h('button', { class: 'btn primary', type: 'button', onclick: () => run(save, async () => {
       addPath(manual.value);
       manual.value = '';
@@ -73,14 +81,15 @@ function libraryDialog(lib) {
         h('div', { class: 'field' }, h('span', {}, t('Folders')), list,
           h('div', { class: 'btn-row', style: { flexWrap: 'nowrap' } }, manual,
             h('button', { class: 'btn', type: 'button', onclick: () => { addPath(manual.value); manual.value = ''; } }, t('Add')),
-            h('button', { class: 'btn', type: 'button', onclick: async () => addPath(await pickFolder(paths[paths.length - 1] || '/')) }, t('Browse'))),
+            h('button', { class: 'btn', type: 'button', onclick: async () => addPath(await pickFolder(paths.filter((p) => !isCloudPath(p)).pop() || '/')) }, t('Browse')),
+            fromCloud),
           h('span', { class: 'hint' }, t('Kinoteka only reads these folders. It never moves, renames or deletes your files.')))),
       footer: [h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Cancel')), save],
     };
   });
 }
 
-function librariesSection(ctx, libraries, settings) {
+function librariesSection(ctx, libraries, settings, sources = []) {
   // Off as installed: nothing here can remove a file of the owner's until they say so.
   const deleting = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!settings['files.delete'],
     onchange: (e) => run(null, async () => {
@@ -106,16 +115,16 @@ function librariesSection(ctx, libraries, settings) {
     h('p', { class: 'lede' }, t('A library is one or more folders of the same kind of media. New and removed files are picked up on their own.')),
     libraries.length ? h('ul', { class: 'list', style: { marginBottom: '.9rem' } }, libraries.map((l) => h('li', {},
       h('div', { class: 'main' }, h('b', {}, l.name, h('span', { style: { display: 'inline', marginLeft: '.6rem' } }, `${KINDS[l.kind]}, ${tn(l.item_count, '{0} item', '{0} items')}`)),
-        h('span', {}, l.paths.join(', ')), scanLine(l)),
+        h('span', {}, l.paths.map((p) => folderName(p, sources)).join(', ')), scanLine(l)),
       h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => { await api.post(`/libraries/${l.id}/scan`); ctx.refresh(); }) }, t('Scan now')),
-      h('button', { class: 'btn small', type: 'button', onclick: async () => (await libraryDialog(l)) && ctx.reload() }, t('Edit')),
+      h('button', { class: 'btn small', type: 'button', onclick: async () => (await libraryDialog(l, sources)) && ctx.reload() }, t('Edit')),
       h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
         if (await confirmDialog(t`Remove ${l.name}?`, t('The library and what Kinoteka knows about it are removed: watch history, edits and fetched artwork. Your media files are not touched.'), t('Remove library'), true)) {
           await run(null, () => api.del(`/libraries/${l.id}`));
           ctx.reload();
         }
       } }, t('Remove'))))) : null,
-    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null)) && ctx.reload() }, t('Add a library')),
+    h('button', { class: 'btn primary', type: 'button', onclick: async () => (await libraryDialog(null, sources)) && ctx.reload() }, t('Add a library')),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, finding,
       h('span', { class: 'hint' }, t('After a scan, a folder of shows next to a library’s folder joins your TV shows library, or becomes one, and so do shows kept in your films folder: the films stay films. A folder you take out of the TV shows library is not added again.'))),
     h('div', { class: 'field', style: { marginTop: '1.4rem' } }, deleting,
@@ -1322,11 +1331,13 @@ export async function settingsView(ctx) {
       h('div', { class: 'settings' }, locked ? settingsUnlock() : null, accountSection(ctx, mine, 10), deviceSection(ctx),
         locked ? null : h('section', {}, h('p', { class: 'lede' }, t('Libraries, access and the other server settings are for admin accounts.')))));
   }
-  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin, passes] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
+  const [libs, settings, info, plugins, access, users, devices, cast, reach, paired, dlna, television, groups, library, pin, passes, cloud] = await Promise.all([api.get('/libraries'), api.get('/settings'), api.get('/system/info'),
     api.get('/plugins'), api.get('/access'), api.get('/users'), api.get('/auth/sessions?all=1'), api.get('/cast').catch(() => ({ tvs: [], search_failed: null })),
     api.get('/connect').catch(() => null), api.get('/devices').catch(() => ({ devices: [] })), api.get('/dlna').catch(() => null),
     api.get('/live/sources').catch(() => null), api.get('/live/groups').catch(() => ({ groups: [] })), api.get('/portal').catch(() => null), api.get('/pin').catch(() => null),
-    api.get('/devices/passes').catch(() => ({ passes: [] }))]);
+    api.get('/devices/passes').catch(() => ({ passes: [] })),
+    // (A server from before storage accounts has no such page, and a demo connects none.)
+    api.get('/cloud').catch(() => null)]);
   // Televisions that came by DLNA are listed with DLNA, not with the paired apps.
   const apps = paired.devices.filter((d) => d.platform !== 'dlna');
   const tvs = paired.devices.filter((d) => d.platform === 'dlna');
@@ -1336,7 +1347,8 @@ export async function settingsView(ctx) {
     // What the server is doing: requests, data sent, how long answers take, room on the disks.
     h('a', { class: 'btn', href: '#/settings/ops' }, t('Ops'))),
     h('div', { class: 'settings' },
-      librariesSection(ctx, libs.libraries, settings),
+      librariesSection(ctx, libs.libraries, settings, cloud ? cloud.sources : []),
+      cloud ? cloudSection(ctx, cloud, libs.libraries) : null,
       accessSection(ctx, access, users.users, devices.sessions),
       settingsPinSection(ctx),
       pin ? pinSection(ctx, pin) : null,

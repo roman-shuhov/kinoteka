@@ -26,9 +26,7 @@ pub mod wire;
 use crate::api::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::Flow;
-use crate::media::decide::{
-    asked_height, decide, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, ORIGINAL,
-};
+use crate::media::decide::{asked_height, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, ORIGINAL};
 use crate::media::hls::HlsManager;
 use crate::media::tools::Converts;
 use crate::model;
@@ -604,9 +602,6 @@ async fn prepare(
     // A quality is a way to ask for less than the film has: more than it has, or than a television is sent, is the
     // server's own choice again.
     let quality = asked_height(quality).map(|h| h.min(TV_HEIGHT)).filter(|h| *h < video.height || qualities.contains(h));
-    if !Path::new(&file.path).is_file() {
-        return Err(AppError::not_found("the media file is missing on disk"));
-    }
     let start = start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
     let subtitles = model::subtitle_list(&file);
     let subtitle = subtitle
@@ -617,7 +612,8 @@ async fn prepare(
     let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let ask =
         PlayRequest { caps: Some(tv_caps()), audio, quality: quality.map(|h| h.to_string()), force_transcode: false, start: Some(start) };
-    let decision = decide(&probe, Path::new(&file.path), &ask, &tools, hw);
+    // (Wherever the film is kept: on a disk, or with a storage service.)
+    let decision = crate::api::play::decide_for(app, &file, &probe, &ask, &tools, hw)?;
     let (session, mime, duration, transcode, variant, lists) = match decision.method {
         Method::Direct => (None, mime_of(&file.path), probe.duration, None, ORIGINAL.to_string(), None),
         Method::Transcode(mut spec) => {
@@ -1026,6 +1022,7 @@ async fn watch(app: AppState, p: Arc<Playing>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::decide::decide;
 
     #[test]
     fn addresses_as_people_write_them() {

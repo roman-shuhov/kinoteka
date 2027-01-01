@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod calendar;
 pub mod cast;
+pub mod cloud;
 pub mod devices;
 pub mod disk;
 pub mod fetch;
@@ -42,6 +43,8 @@ pub struct App {
     pub cfg: Config,
     pub db: Arc<Db>,
     pub scanner: Arc<Scanner>,
+    /// The storage accounts whose folders the libraries scan, and the reads from them.
+    pub cloud: Arc<crate::cloud::Cloud>,
     pub events: Events,
     pub plugins: Arc<PluginHost>,
     pub images: Images,
@@ -263,6 +266,11 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
     // A television that finds the library by DLNA has nobody signed in. These answer only on the home network,
     // and only while the owner has DLNA switched on; they check that themselves.
     if pattern.starts_with("/dlna/") {
+        return Need::Anyone;
+    }
+    // How ffmpeg, started by this server, reads a film kept with a storage service: it is let in by what only it
+    // was told, from this machine alone, which the page checks itself. To anyone else it is not there.
+    if pattern.starts_with("/cloud-read/") && matches!(*method, Method::GET | Method::HEAD) {
         return Need::Anyone;
     }
     // The television pages are files of the web client like any other, and say nothing by themselves.
@@ -577,7 +585,12 @@ async fn admit(app: AppState, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut re
     let plugin = peer.ip().to_canonical().is_loopback()
         && !has_proxy_headers(req.headers())
         && token.as_deref().is_some_and(|t| app.auth.is_plugin_token(t));
-    if plugin {
+    // So do the programs this server starts to read a film kept with a storage service (ffmpeg, ffprobe): by a word
+    // only they were told, straight from this machine — where the machine's own address is a proxy's, such a request
+    // would otherwise pass for one from outside. `cloud::read` looks at the word again, and serves nothing else.
+    let own_read = !has_proxy_headers(req.headers())
+        && path.strip_prefix("/cloud-read/").and_then(|rest| rest.split('/').next()).is_some_and(|word| app.cloud.admits(word, peer.ip()));
+    if plugin || own_read {
         seen.home = true;
         seen.reason = Reason::HomeRange;
     }
@@ -790,6 +803,11 @@ pub fn router(state: AppState) -> Router {
         .route("/scan", post(library::scan_all))
         .route("/scan/status", get(library::scan_status))
         .route("/fs/browse", get(library::browse))
+        .route("/cloud", get(cloud::list))
+        .route("/cloud/begin", post(cloud::begin))
+        .route("/cloud/finish", post(cloud::finish))
+        .route("/cloud/{id}", delete(cloud::remove))
+        .route("/cloud/{id}/folders", get(cloud::folders))
         .route("/home", get(library::home))
         .route("/items", get(items::list))
         .route("/items/{id}", get(items::detail).put(items::update))
@@ -912,6 +930,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .merge(crate::dlna::routes())
+        .route("/cloud-read/{secret}/{*path}", get(cloud::read))
         .route("/tv", get(tv_redirect))
         .route("/tv/", get(tv_index))
         .route("/tv/hello", get(tv_hello))
@@ -1048,6 +1067,28 @@ mod tests {
         for pattern in ["/calendar/counts", "/calendar/films", "/calendar/genres", "/calendar/people"] {
             assert_eq!(need_of(Method::GET, pattern), Need::Viewer, "{pattern}");
         }
+    }
+
+    #[test]
+    fn storage_accounts_are_an_admins_and_the_servers_own_reads_check_themselves() {
+        // Connecting an account, listing its folders and taking it away: an admin, on every one of them.
+        for (method, pattern) in [
+            (Method::GET, "/cloud"),
+            (Method::POST, "/cloud/begin"),
+            (Method::POST, "/cloud/finish"),
+            (Method::DELETE, "/cloud/{id}"),
+            (Method::GET, "/cloud/{id}/folders"),
+        ] {
+            assert_eq!(need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/cloud"), Need::Admin, "{pattern}");
+        }
+        // What ffmpeg reads a stored film through is let in by the page itself (a word only it was told, from this
+        // machine), and only to read.
+        let read = "/cloud-read/{secret}/{*path}";
+        assert_eq!(need(&Method::GET, Some(read), "/cloud-read/x/cloud:1/a.mkv"), Need::Anyone);
+        assert_eq!(need(&Method::HEAD, Some(read), "/cloud-read/x/cloud:1/a.mkv"), Need::Anyone);
+        assert_eq!(need(&Method::POST, Some(read), "/cloud-read/x/cloud:1/a.mkv"), Need::Admin);
+        // A film kept with a service plays for whoever watches, as every film does.
+        assert_eq!(need(&Method::GET, Some("/api/v1/files/{id}/stream"), "/api/v1/files/3/stream"), Need::Viewer);
     }
 
     #[test]

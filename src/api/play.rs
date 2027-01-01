@@ -61,22 +61,28 @@ pub async fn stream(State(app): State<AppState>, Path(id): Path<i64>, req: Reque
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
         return Ok(res);
     }
-    let path = std::path::Path::new(&file.path);
-    // Browsers refuse QuickTime's own type even when they can play the content.
-    let mime = match crate::scan::names::ext_of(path).as_str() {
-        "mov" | "m4v" | "mp4" => Some("video/mp4"),
-        "mkv" => Some("video/x-matroska"),
-        "ts" | "m2ts" | "mts" => Some("video/mp2t"),
-        // Theme music and soundtracks.
-        "m4a" => Some("audio/mp4"),
-        "mp3" => Some("audio/mpeg"),
-        "ogg" | "oga" | "opus" => Some("audio/ogg"),
-        "flac" => Some("audio/flac"),
-        "wav" => Some("audio/wav"),
-        "aac" => Some("audio/aac"),
-        _ => None,
+    // A film kept with a storage service is asked of the service, by the range the player asks for.
+    let res = if crate::cloud::is_cloud_str(&file.path) {
+        let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        super::cloud::serve(&app, &file.path, req.method(), range).await?
+    } else {
+        let path = std::path::Path::new(&file.path);
+        // Browsers refuse QuickTime's own type even when they can play the content.
+        let mime = match crate::scan::names::ext_of(path).as_str() {
+            "mov" | "m4v" | "mp4" => Some("video/mp4"),
+            "mkv" => Some("video/x-matroska"),
+            "ts" | "m2ts" | "mts" => Some("video/mp2t"),
+            // Theme music and soundtracks.
+            "m4a" => Some("audio/mp4"),
+            "mp3" => Some("audio/mpeg"),
+            "ogg" | "oga" | "opus" => Some("audio/ogg"),
+            "flac" => Some("audio/flac"),
+            "wav" => Some("audio/wav"),
+            "aac" => Some("audio/aac"),
+            _ => None,
+        };
+        serve_path(path, mime, req, "private, no-cache").await
     };
-    let res = serve_path(path, mime, req, "private, no-cache").await;
     Ok(match play {
         Some(play) => {
             play.flow.asked(asked.elapsed());
@@ -149,6 +155,32 @@ fn note(app: &AppState, who: &crate::auth::Who, file: &FileRow, what: &str) {
     });
 }
 
+/// Decides how a file is played (`decide`), wherever it is kept. One kept with a storage service is there while
+/// the service lists it, and is converted from the server's own address for it: what a player asks for is asked of
+/// the service, and nothing of where the server reads it is told or logged.
+pub(crate) fn decide_for(
+    app: &AppState,
+    file: &FileRow,
+    probe: &Probe,
+    req: &PlayRequest,
+    tools: &Tools,
+    hw_allowed: bool,
+) -> Result<crate::media::decide::Decision> {
+    let path = std::path::Path::new(&file.path);
+    let Some((before, address)) = crate::cloud::input(path) else {
+        if crate::cloud::is_cloud(path) || !path.is_file() {
+            return Err(AppError::not_found("the media file is missing on disk"));
+        }
+        return Ok(decide(probe, path, req, tools, hw_allowed));
+    };
+    blocking(|| app.cloud.stamp(&file.path))?;
+    let mut decision = decide(probe, std::path::Path::new(&address), req, tools, hw_allowed);
+    if let Method::Transcode(spec) = &mut decision.method {
+        spec.input = before;
+    }
+    Ok(decision)
+}
+
 /// How a file reaches whoever asks for it: as it is, its picture as it is in another wrapping, or converted, with
 /// what a player needs to know of each. `watched_from` says whether it is asked for at home, by someone who watches
 /// it now: only then may the picture be passed on untouched (`pass_on`), away from home only that of a film no
@@ -157,12 +189,9 @@ async fn plan(app: &AppState, file: &FileRow, req: &PlayRequest, watched_from: O
     let Some(probe) = file.probe.clone() else {
         return Err(AppError::unavailable("this file has not been analysed yet (or ffprobe could not read it)"));
     };
-    if !std::path::Path::new(&file.path).is_file() {
-        return Err(AppError::not_found("the media file is missing on disk"));
-    }
     let tools = app.probed_tools().await;
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let mut decision = decide(&probe, std::path::Path::new(&file.path), req, &tools, hw_allowed);
+    let mut decision = decide_for(app, file, &probe, req, &tools, hw_allowed)?;
     if app.cfg.demo.is_some() {
         // A demo converts nothing: its films are made to be played as they are, by every player.
         decision.method = Method::Direct;
@@ -314,7 +343,20 @@ pub(crate) async fn subtitle_vtt(app: &AppState, file: &FileRow, track: &str) ->
     let track = track.trim_end_matches(".vtt");
     let vtt = if let Some(n) = track.strip_prefix('s').and_then(|n| n.parse::<usize>().ok()) {
         let side = file.sidecars.get(n).ok_or_else(|| AppError::not_found("subtitle not found"))?;
-        subs::sidecar_vtt(&app.cfg, std::path::Path::new(&side.path)).await?
+        if crate::cloud::is_cloud_str(&side.path) {
+            // One beside a film at a storage service is fetched from there, once.
+            let stamp = blocking(|| app.cloud.stamp(&side.path))?;
+            if stamp.size > subs::SIDECAR_MOST {
+                return Err(AppError::bad("subtitle file is too large"));
+            }
+            let (cloud, at) = (app.cloud.clone(), side.path.clone());
+            subs::sidecar_vtt_of(&app.cfg, std::path::Path::new(&side.path), stamp.mtime, stamp.size, || async move {
+                tokio::task::spawn_blocking(move || cloud.bytes(&at, subs::SIDECAR_MOST)).await?
+            })
+            .await?
+        } else {
+            subs::sidecar_vtt(&app.cfg, std::path::Path::new(&side.path)).await?
+        }
     } else if let Some(index) = track.strip_prefix('e').and_then(|n| n.parse::<u32>().ok()) {
         let ok = file.probe.as_ref().is_some_and(|p| p.subs.iter().any(|s| s.index == index && s.text));
         if !ok {
@@ -322,7 +364,11 @@ pub(crate) async fn subtitle_vtt(app: &AppState, file: &FileRow, track: &str) ->
         }
         // Every text track of the film: read out together when the whole film must be read for one of them.
         let text: Vec<u32> = file.probe.as_ref().map(|p| p.subs.iter().filter(|s| s.text).map(|s| s.index).collect()).unwrap_or_default();
-        subs::embedded_vtt(&app.cfg, std::path::Path::new(&file.path), index, &text).await?
+        let stored = match crate::cloud::is_cloud_str(&file.path) {
+            true => Some(blocking(|| app.cloud.stamp(&file.path))?),
+            false => None,
+        };
+        subs::embedded_vtt(&app.cfg, std::path::Path::new(&file.path), stored, index, &text).await?
     } else {
         return Err(AppError::not_found("subtitle not found"));
     };
@@ -345,8 +391,32 @@ pub async fn image(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Q
         Ok(app.db.get()?.query_row("SELECT path FROM images WHERE id=?1", [id], |r| r.get(0)).optional()?)
     })?
     .ok_or_else(|| AppError::not_found("image not found"))?;
-    let r = app.images.resized(std::path::Path::new(&path), q.w.unwrap_or(780)).await?;
+    let r = app.images.resized(&picture_file(&app, &path).await?, q.w.unwrap_or(780)).await?;
     Ok(send_rendered(r, req).await)
+}
+
+/// Where a picture is read from: the file itself, or, of one kept beside a film at a storage service, a copy of
+/// it fetched once into the cache (and again when the service lists it as changed).
+pub(crate) async fn picture_file(app: &AppState, path: &str) -> Result<std::path::PathBuf> {
+    if !crate::cloud::is_cloud_str(path) {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    let stamp = blocking(|| app.cloud.stamp(path)).map_err(|_| AppError::not_found("image file is gone"))?;
+    let ext = crate::scan::names::ext_of(std::path::Path::new(path));
+    let name = crate::util::sha256_hex(format!("{path}|{}|{}", stamp.mtime, stamp.size).as_bytes());
+    let kept = app.cfg.cache_dir().join("stored").join(&name[..2]).join(format!("{}.{ext}", &name[..32]));
+    if tokio::fs::try_exists(&kept).await.unwrap_or(false) {
+        return Ok(kept);
+    }
+    let (cloud, at) = (app.cloud.clone(), path.to_string());
+    let bytes = tokio::task::spawn_blocking(move || cloud.bytes(&at, crate::cloud::SMALL)).await??;
+    if let Some(parent) = kept.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = kept.with_extension(format!("tmp{}", crate::util::random_hex(4)));
+    tokio::fs::write(&tmp, &bytes).await?;
+    tokio::fs::rename(&tmp, &kept).await?;
+    Ok(kept)
 }
 
 pub async fn person_image(State(app): State<AppState>, Path(id): Path<i64>, Query(q): Query<ImageQuery>, req: Request) -> Result<Response> {
@@ -445,7 +515,7 @@ fn thumb_source(conn: &rusqlite::Connection, id: i64, depth: u8) -> rusqlite::Re
 pub(crate) async fn thumb_of(app: &AppState, id: i64, w: u32) -> Result<Option<Rendered>> {
     let source = blocking(|| -> Result<ThumbSource> { Ok(thumb_source(&*app.db.get()?, id, 0)?) })?;
     Ok(Some(match source {
-        ThumbSource::Image(p) => app.images.resized(std::path::Path::new(&p), w).await?,
+        ThumbSource::Image(p) => app.images.resized(&picture_file(app, &p).await?, w).await?,
         ThumbSource::Photo(f) => app.images.resized(std::path::Path::new(&f.path), w).await?,
         ThumbSource::Frame(f) => frame_of(app, &f, w).await?,
         ThumbSource::None => return Ok(None),

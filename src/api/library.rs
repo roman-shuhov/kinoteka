@@ -76,11 +76,29 @@ fn sharing(conn: &rusqlite::Connection, id: i64, kind: &str, paths: &[String]) -
     Ok(out)
 }
 
-fn clean_paths(paths: &[String]) -> Result<Vec<String>> {
+/// A library's folders as they are kept: each by its real path, once; a folder at a storage service
+/// (`cloud:<source>/<folder>`) as `cloud` writes it, for a library of films or shows and a source that is connected.
+fn clean_paths(conn: &rusqlite::Connection, kind: &str, paths: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for p in paths {
         let p = p.trim();
         if p.is_empty() {
+            continue;
+        }
+        if crate::cloud::is_cloud_str(p) {
+            let (source, folder) =
+                crate::cloud::parse(p).ok_or_else(|| AppError::bad(format!("\"{p}\" is not a folder of a storage account")))?;
+            if !matches!(kind, "movies" | "shows") {
+                return Err(AppError::bad("a folder at a storage service is for a library of films or of shows"));
+            }
+            let known: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM cloud_sources WHERE id=?1)", [source], |r| r.get(0))?;
+            if !known {
+                return Err(AppError::bad(format!("\"{p}\" is of a storage account that is not connected (any more)")));
+            }
+            let kept = crate::cloud::pseudo(source, &folder);
+            if !out.contains(&kept) {
+                out.push(kept);
+            }
             continue;
         }
         let path = std::path::Path::new(p);
@@ -108,8 +126,8 @@ pub async fn create(State(app): State<AppState>, Json(body): Json<LibraryBody>) 
     }
     let name = body.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad("name is required"))?;
     let (id, shared) = blocking(|| -> Result<(i64, Vec<i64>)> {
-        let paths = clean_paths(&body.paths.unwrap_or_default())?;
         let c = app.db.get()?;
+        let paths = clean_paths(&c, &kind, &body.paths.unwrap_or_default())?;
         // Made by the owner, these folders are no longer ones the server was told to leave alone.
         crate::autolib::taken_up(&app.db, &paths)?;
         // The server may have come upon these very shows a moment ago and made a library of them: that library is
@@ -153,7 +171,7 @@ pub async fn update(State(app): State<AppState>, Path(id): Path<i64>, Json(body)
         // The libraries that shared a folder with it before, and those that do now.
         let mut shared = Vec::new();
         if let Some(paths) = &body.paths {
-            let paths = clean_paths(paths)?;
+            let paths = clean_paths(&c, &lib.kind, paths)?;
             c.execute("UPDATE libraries SET paths=?1 WHERE id=?2", params![serde_json::to_string(&paths)?, id])?;
             shared = sharing(&c, id, &lib.kind, &lib.paths)?;
             for other in sharing(&c, id, &lib.kind, &paths)? {

@@ -13,6 +13,7 @@ Kinoteka reads the folders you already have — video files, artwork, NFO files,
 - **Everything about a title, on request.** One click on a film fetches its description, cast, poster and backgrounds, in the language you choose; **Fetch all** does it for the whole library, and a switch keeps doing it for what you add. A fetch can also bring the trailer, every extra and the theme music, if you tick them. All of it is stored on your server and works offline afterwards.
 - **Live television, and recording it.** Paste the playlist link of a television subscription in Settings and a Live TV tab lists its channels, each with what is on and what comes next; a channel's schedule shows its days, and one press records a programme. The server fetches a channel once for everyone who watches it, at home or away, passes its picture on untouched where the device plays it, and keeps recordings as a library of their own.
 - **A provider's library of films and series.** Some providers sell films and series with their channels, as a "portal" (`portal::[key:…]http://…/api/v1/`). Paste that line in Settings and an Online tab browses it: its sections, filters and search, a film's page, a series by its seasons, and what was left off. Films play through the server, passed on untouched where the device plays them and converted where it does not.
+- **Films kept with a storage service.** Connect a Dropbox account once in Settings and give one of its folders to a library: what is found there is listed with the rest of your films and shows, a small cloud on each poster. The server only reads there, notices by itself what was added or removed, and plays from it as it does from a disk.
 - **Stays at home unless you say otherwise.** Connections from outside the home network are refused. Turn on outside access and they must sign in; accounts are either admins or viewers.
 - **Plugins and hooks:** drop a Python (or any) script into a folder to react to events or add buttons; send events to other apps such as Home Assistant.
 - **Sets itself up.** One command installs it as a container or as a systemd service; a wizard in the browser or the terminal does the rest.
@@ -37,10 +38,13 @@ As installed, Kinoteka never contacts the internet on its own. These are the onl
 | A channel's logo | The first time a list shows the channel; kept afterwards (one that could not be had is asked for again six hours later) | Where the playlist or the guide says |
 | A channel | While someone at home watches it, once for everyone watching; and for each recording, from a minute before its programme to three minutes after | Where the playlist says |
 | A provider's library of films (a portal) | Once you paste its line (*Settings → Online library*): while someone at home browses the Online tab (what it lists is kept for twenty minutes), each picture the first time it is shown (then kept), a film while it plays or is saved, and the release calendar's films looked up by name (each once a week at most). Nothing at all with no line | The portal's own address, and the addresses it gives for pictures and films |
+| A storage service (Dropbox) | Once you connect an account (*Settings → Cloud storage*): when it is connected, while a folder of it is scanned, every 15 minutes to ask whether anything changed in those folders (Settings says how often, or never), and a film kept there while it plays, is looked into, or has a still or its subtitles taken from it. Nothing at all with no account | `api.dropboxapi.com`, `content.dropboxapi.com` (signing in is your own browser's visit to `www.dropbox.com`) |
 
-`--offline` (or `KINOTEKA_OFFLINE=1`) disables all of them for good; updates are then installed from a file, and there is no live television or online library.
+`--offline` (or `KINOTEKA_OFFLINE=1`) disables all of them for good; updates are then installed from a file, and there is no live television, online library or storage service.
 
 A playlist link carries the key to its subscription, and so does the address of every channel in it. The server keeps them to itself: no client is ever sent one (an admin is shown where a playlist comes from, by its host name), and they are taken out of what is logged. A playlist read from the internet may not send the server to an address inside the home network (a channel, a logo or a guide); one read from the home network may.
+
+What reading a storage account takes (the key of the app that asks, and the token the service gave it) is kept in the server's database and nowhere else: no client is sent either, and neither is logged. The server asks the service for reading only.
 
 Inside the home network, when someone opens the list of televisions the server starts listening for Chromecasts by mDNS, and when asked to play on one it connects to it on port 8009. With DLNA switched on, it announces itself on the home network and answers televisions' searches (SSDP, UDP port 1900). The television then fetches the film from the server. (A Chromecast loads Google's player for the film from Google: that is the television's own connection, not the server's.)
 
@@ -323,6 +327,23 @@ Some television providers (Edem among them) sell a library of films and series w
 
 The television pages and the apps have it too. The protocol was learned from the open-source players that speak it (EdemPlayer and OTT-Play) and is tested against a stand-in written from them, `scripts/fake-portal.py`; it has not met a provider's real portal yet, which is what **Check** is for.
 
+## Films kept with a storage service (optional)
+
+Films and shows kept at Dropbox can be part of the library without being copied home. *Settings → Cloud storage → Connect Dropbox*, once:
+
+1. **An app of your own at Dropbox.** Dropbox is read through an app registered there, and Kinoteka has none of its own that every server shares: nobody stands between your server and your Dropbox. In the [Dropbox App Console](https://www.dropbox.com/developers/apps) press *Create app*, choose *Scoped access* and how much it may see (the whole Dropbox, or one folder of its own), give it a name nobody has taken, tick `files.metadata.read` and `files.content.read` on its *Permissions* tab, and copy the *App key* from its *Settings* tab into Kinoteka. The key is not a password; it says which app asks. (A copy of Kinoteka built with a key of its own skips this step: `KINOTEKA_DROPBOX_KEY`, or `KINOTEKA_BUILD_DROPBOX_KEY` when building.)
+2. **The code.** *Open Dropbox* takes your browser to Dropbox, which asks whether the app may read your files and then shows a code. Paste it into Kinoteka. The server needs no address Dropbox could reach, so this works on a server that is only ever seen at home.
+3. **A folder for a library.** *Add a folder* on the account lists its folders; the one you choose joins a library of films or of shows, an existing one or a new one (*Libraries → Edit → Cloud storage…* does the same from the library's side). A library can hold folders on disk and folders at the service together.
+
+From then on:
+
+- **One list.** What is found there is laid out by the same rules as a folder on disk ([How to lay out your folders](#how-to-lay-out-your-folders)): posters, NFO files and subtitles beside a film are read, and details are fetched as for any title. Each of its films and episodes has a small cloud at the bottom left of its poster, on the web client and the television pages; a show, a season or a collection has it when all of it is kept there.
+- **Looked after by itself.** Every 15 minutes the server asks whether anything changed in those folders (one small question a folder) and scans the library when something did; *Look for new and removed files* in Settings says how often, down to never. **Scan now** on a library, and every start of the server, look in any case. When the service cannot be reached, or lets the server in no longer, nothing is taken out of the library for it: the account's line says *Connect again*, and connecting brings it back as it was.
+- **Playing goes through the server.** A device that plays the file as it is gets it from the server, which fetches from Dropbox exactly the ranges the player asks for, so seeking costs nothing. Anything else is converted as it plays, as a film on disk would be. Away from home it plays for a paired app or after signing in, as everything does.
+- **Only reading.** The server asks Dropbox for reading and for nothing else, so **Delete from disk…** refuses a title kept there and says why. *Remove account* forgets the account: its folders leave your libraries with the titles found in them, and nothing at Dropbox is touched.
+
+What this first version does not do yet: fetch a film straight from Dropbox to the device (everything passes through the server, and so through your home's connection); repackage a film whose picture the device plays but whose container or sound it does not (such a film is converted whole); read subtitles inside a film without reading the film through (subtitle files beside it cost nothing); find shows lying in a folder of films (give the folder to a library of shows); Google Drive and OneDrive. The apps list and play what is kept there, without the cloud on the poster yet. It is tested against a stand-in written from Dropbox's documentation, `scripts/fake-dropbox.py`, and has not met the real Dropbox yet.
+
 ## Fetching details (optional)
 
 If a title has no description or artwork, **More → Fetch details from TMDB** on its page looks it up on [The Movie Database](https://www.themoviedb.org/) and saves text, artwork and cast photos into the data folder. Hand-edited fields are never overwritten; fetched fields survive rescans.
@@ -483,6 +504,7 @@ Settings → Ops shows what the server has been doing since it started: the requ
 | `--allowed-hosts` | `KINOTEKA_ALLOWED_HOSTS` | | Extra host names that count as home-network names |
 | | `KINOTEKA_RUN_AS` | `1000:1000` in the image | When started as root with a data folder that is new or root's: the user id (and group id) to hand it to and continue as |
 | | `KINOTEKA_TMDB_KEY` | | A TMDB key for this server; one saved in Settings takes its place |
+| | `KINOTEKA_DROPBOX_KEY` | | The key of a Dropbox app for this server, so that connecting an account asks for none (see [Films kept with a storage service](#films-kept-with-a-storage-service-optional)) |
 | `--demo` | `KINOTEKA_DEMO` | | Run as a public demo of the library in this folder (see [A public demo](#a-public-demo)) |
 | `--demo-media` | `KINOTEKA_DEMO_MEDIA` | | Where a demo's players fetch the films its `demo.json` says are kept there |
 
@@ -582,12 +604,13 @@ In a demo, every request is that of someone who watches, away from home: a token
 ```sh
 cargo test                                   # unit tests
 scripts/make-test-library.sh /tmp/media      # synthetic library (needs ffmpeg)
-python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, names and languages, live television, a provider's library of films, setup, updates
+python3 scripts/smoke-test.py                # end-to-end: first run, scan, playback, HLS, subtitles, plugins, access, pulling, names and languages, live television, a provider's library of films, films kept with a storage service, setup, updates
 python3 scripts/fake-tv-provider.py --more 40   # a stand-in television provider: prints a playlist link to add in Settings
 python3 scripts/test-image.py kinoteka:test  # a built image as a real container (needs Docker): data folder, giving up root, playback
 python3 scripts/tv-walkthrough.py http://127.0.0.1:8321   # the television pages with a remote's keys (needs playwright and Chrome; see its first lines)
 node scripts/web-checks.mjs                  # the web client's rules that need no page: what a film starts with on a device, and which tabs it shows and opens on
 python3 scripts/web-walkthrough.py http://127.0.0.1:8321  # Settings → This device, the player and the bar's tabs in Chrome (needs playwright and Chrome; see its first lines)
+python3 scripts/fake-dropbox.py --root /tmp/account   # a stand-in Dropbox over a folder of yours, to connect in Settings (its first lines say how the server is pointed at it)
 python3 scripts/fake-tmdb.py --port 8398     # a stand-in TMDB, for looking at the release calendar without a key (its first lines say how the server is pointed at it)
 # scripts/fake-ytdlp.py stands in for yt-dlp the same way (`--yt-dlp scripts/fake-ytdlp.py`): every trailer is a test picture, brought down in a couple of seconds
 python3 scripts/calendar-walkthrough.py http://127.0.0.1:8321  # the release calendar in Chrome, films and shows, on a server that asks the stand-in TMDB (see its first lines)

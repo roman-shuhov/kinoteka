@@ -9,7 +9,9 @@ names in Cyrillic, and fetching details in the language a title is named in;
 and, against a stand-in television provider (scripts/fake-tv-provider.py),
 live television: a playlist and its guide, watching, and recording; and against
 a stand-in provider's library of films (scripts/fake-portal.py), browsing it and
-playing from it through the server.
+playing from it through the server; and against a stand-in Dropbox
+(scripts/fake-dropbox.py), films kept with a storage service: connecting the
+account, scanning a folder of it into the libraries, and playing from it.
 
     python3 scripts/smoke-test.py [--binary target/debug/kinoteka] [--media DIR] [--keep]
 
@@ -1860,8 +1862,15 @@ def main():
         with open(os.path.join(data2, "plugins", "television.py"), "w") as f:
             f.write("# kinoteka: events=live.*, recording.*, portal.*\nimport json, sys\ne = json.load(sys.stdin)\n"
                     f"open({tv_events!r}, 'a').write(e['event'] + '\\n')\n")
+        # Where a stand-in Dropbox (scripts/fake-dropbox.py) will answer, once the storage accounts are what is checked;
+        # and a minute that is a second long, for the server's look at what changed there.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            dbx_port = sock.getsockname()[1]
+        dbx = f"http://127.0.0.1:{dbx_port}"
         env2 = {**os.environ, "KINOTEKA_TMDB_API": far + "/3", "KINOTEKA_TMDB_IMG": far + "/t/p", "KINOTEKA_THEMES_API": far + "/themes",
-                "KINOTEKA_IP_LOOKUP": f"{far}/ip-gone,{far}/ip"}
+                "KINOTEKA_IP_LOOKUP": f"{far}/ip-gone,{far}/ip", "KINOTEKA_DROPBOX_API": dbx, "KINOTEKA_DROPBOX_CONTENT": dbx,
+                "KINOTEKA_DROPBOX_SITE": dbx, "KINOTEKA_CLOUD_MINUTE": "1"}
         # On every address, as a server reached from outside listens.
         server = subprocess.Popen([binary, "--data", data2, "--bind", f"0.0.0.0:{port}", "--yt-dlp", fake, "--trusted-proxies", "127.0.0.1"],
                                   stdout=log, stderr=subprocess.STDOUT, env=env2)
@@ -4136,6 +4145,281 @@ def main():
             portal_stand_in.terminate()
             if fussy:
                 fussy.terminate()
+
+        print("Films kept with a storage service (second server, a stand-in Dropbox)")
+        account = os.path.join(tmp, "dropbox-account")
+        ffm = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+
+        def stored_film(path, seconds=3, hue=0, subtitle=None):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            cmd = ffm + ["-f", "lavfi", "-t", str(seconds), "-i", f"testsrc2=size=160x90:rate=12,hue=h={hue}",
+                         "-f", "lavfi", "-t", str(seconds), "-i", "sine=frequency=440:sample_rate=44100"]
+            if subtitle:
+                with open(path + ".srt", "w") as f:
+                    f.write(f"1\n00:00:00,500 --> 00:00:02,000\n{subtitle}\n")
+                cmd += ["-i", path + ".srt", "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:s", "srt"]
+            cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "12", "-c:a", "aac", "-b:a", "48k"]
+            subprocess.run(cmd + (["-movflags", "+faststart"] if path.endswith(".mp4") else []) + [path], check=True)
+            if subtitle:
+                os.remove(path + ".srt")
+
+        atlas_dir = os.path.join(account, "Films", "Cloud Atlas (2012)")
+        atlas_file = os.path.join(atlas_dir, "Cloud Atlas (2012).mp4")
+        stored_film(atlas_file)
+        with open(os.path.join(atlas_dir, "Cloud Atlas (2012).en.srt"), "w") as f:
+            f.write("1\n00:00:00,500 --> 00:00:02,000\nOur lives are not our own.\n")
+        with open(os.path.join(atlas_dir, "Cloud Atlas (2012).nfo"), "w") as f:
+            f.write("<movie><title>Cloud Atlas</title><year>2012</year><plot>Six lives, told by a stand-in.</plot></movie>")
+        subprocess.run(ffm + ["-f", "lavfi", "-i", "color=c=teal:s=200x300", "-frames:v", "1", os.path.join(atlas_dir, "poster.jpg")], check=True)
+        stored_film(os.path.join(account, "Films", "Stalker (1979).mkv"), hue=120, subtitle="The Zone wants to be respected.")
+        for episode in (1, 2):
+            stored_film(os.path.join(account, "Shows", "Dekalog", "Season 01", f"Dekalog S01E0{episode}.mp4"), 2, 200)
+        os.makedirs(os.path.join(account, "Papers", "Taxes"))
+        dropbox_stand_in = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-dropbox.py"), "--root", account, "--port", str(dbx_port)],
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            dropbox_stand_in.stdout.readline()
+
+            def dbx_asked():
+                with urllib.request.urlopen(dbx + "/asked", timeout=10) as r:
+                    return json.loads(r.read())
+
+            def dbx_control(do):
+                urllib.request.urlopen(f"{dbx}/control?do={do}", timeout=10).read()
+
+            def dbx_connect(key="standinkey123"):
+                begun = call("POST", "/cloud/begin", {"service": "dropbox", "app_key": key}, headers=home)
+                with urllib.request.urlopen(begun["url"], timeout=10) as r:
+                    shown = re.search(r'id=code readonly size=48 value="([^"]+)"', r.read().decode())
+                return begun, shown.group(1)
+
+            def films_named(*wanted, gone=()):
+                """Waits until the films listed are all there and those of `gone` are not; gives the films by title."""
+                for _ in range(150):
+                    listed = {i["title"]: i for i in call("GET", "/items?kind=movie&limit=200", headers=home)["items"]}
+                    if all(w in listed for w in wanted) and not any(g in listed for g in gone):
+                        return listed
+                    time.sleep(0.2)
+                return listed
+
+            before = call("GET", "/cloud", headers=home)
+            check("the services a library's folder can be at are told, and no account is connected",
+                  [s["id"] for s in before.get("services", [])] == ["dropbox"] and before.get("sources") == [] and before.get("off") is None
+                  and before["services"][0].get("key") is False, str(before)[:200])
+            outsider = call("GET", "/cloud", headers={"X-Forwarded-For": "203.0.113.9"})
+            check("nobody from outside is told of them", outsider.get("http_error") in (401, 403), str(outsider)[:120])
+            no_key = call("POST", "/cloud/begin", {"service": "dropbox"}, headers=home)
+            odd_key = call("POST", "/cloud/begin", {"service": "dropbox", "app_key": "not a key!"}, headers=home)
+            unknown = call("POST", "/cloud/begin", {"service": "elsewhere", "app_key": "abc"}, headers=home)
+            check("a sign-in needs the key of an app, one that looks like a key, at a service there is",
+                  no_key.get("http_error") == 400 and odd_key.get("http_error") == 400 and unknown.get("http_error") == 400, f"{no_key} {odd_key} {unknown}"[:300])
+            begun, code = dbx_connect()
+            check("a sign-in begins at the service's own page, asked for reading only, with no page to come back to",
+                  begun["url"].startswith(dbx + "/oauth2/authorize?client_id=standinkey123&") and "token_access_type=offline" in begun["url"]
+                  and "code_challenge_method=S256" in begun["url"] and "redirect_uri" not in begun["url"]
+                  and "scope=account_info.read%20files.metadata.read%20files.content.read" in begun["url"], begun.get("url", str(begun))[:300])
+            wrong = call("POST", "/cloud/finish", {"id": begun["id"], "code": "not-the-code"}, headers=home)
+            spaced = call("POST", "/cloud/finish", {"id": begun["id"], "code": "two words"}, headers=home)
+            check("a wrong code is refused in words", wrong.get("http_error") == 400 and "open Dropbox again" in wrong.get("body", "")
+                  and spaced.get("http_error") == 400 and call("GET", "/cloud", headers=home)["sources"] == [], f"{wrong} {spaced}"[:300])
+            # A code mistyped does not end the sign-in: the one the service showed is taken after it.
+            connected = call("POST", "/cloud/finish", {"id": begun["id"], "code": code}, headers=home)
+            source = connected.get("id")
+            signins = dbx_asked()["signins"]
+            check("the code the service showed connects the account, proved by what only the server kept, with no secret sent",
+                  connected.get("name") == "Stand-in Account" and connected.get("account") == "owner@stand-in.example" and connected.get("again") is False
+                  and signins[-1] == {"ok": True, "pkce": True, "scope": "account_info.read files.metadata.read files.content.read", "secret_sent": False},
+                  f"{connected} {signins[-1:]}"[:300])
+            over = call("POST", "/cloud/finish", {"id": begun["id"], "code": code}, headers=home)
+            check("a sign-in that connected is over", over.get("http_error") == 400 and "begin it again" in over.get("body", ""), str(over)[:200])
+            top = call("GET", f"/cloud/{source}/folders", headers=home)
+            inside = call("GET", f"/cloud/{source}/folders?folder=papers", headers=home)
+            nowhere = call("GET", f"/cloud/{source}/folders?folder=Nowhere", headers=home)
+            check("its folders are listed to choose from, whatever case they are asked in",
+                  top.get("dirs") == ["Films", "Papers", "Shows"] and top.get("parent") is None and top.get("path") == f"cloud:{source}"
+                  and inside.get("dirs") == ["Taxes"] and inside.get("parent") == "" and nowhere.get("http_error") == 404, f"{top} {inside} {nowhere}"[:300])
+
+            # A folder of it joins the films that are on the server's own disk.
+            movies_lib = [l for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies"][0]
+            local_paths = list(movies_lib["paths"])
+            photos = call("POST", "/libraries", {"name": "Cloud photos", "kind": "photos", "paths": [f"cloud:{source}/Papers"]}, headers=home)
+            stranger = call("PUT", f"/libraries/{movies_lib['id']}", {"paths": local_paths + ["cloud:999/Films"]}, headers=home)
+            check("a folder at a service is for films or shows, of an account that is connected",
+                  photos.get("http_error") == 400 and stranger.get("http_error") == 400, f"{photos} {stranger}"[:300])
+            call("PUT", f"/libraries/{movies_lib['id']}", {"paths": local_paths + [f"cloud:{source}/films/"]}, headers=home)
+            listed = films_named("Cloud Atlas", "Stalker")
+            # A title is listed as soon as it is found; what it is made of is read after that, through the server.
+            for _ in range(150):
+                if all(listed.get(title, {}).get("duration") for title in ("Cloud Atlas", "Stalker")):
+                    break
+                time.sleep(0.2)
+                listed = films_named("Cloud Atlas", "Stalker")
+            scans_done()
+            atlas, stalker, matrix = listed.get("Cloud Atlas", {}), listed.get("Stalker", {}), listed.get("The Matrix", {})
+            check("what is found there is listed with the films on disk, each saying where it is kept",
+                  atlas.get("source") == "dropbox" and stalker.get("source") == "dropbox" and atlas.get("year") == 2012 and stalker.get("year") == 1979
+                  and matrix and "source" not in matrix, str({t: (i.get("source"), i.get("year")) for t, i in listed.items()})[:300])
+            check("its length is read through the server, by ranges and not by fetching it whole",
+                  abs((atlas.get("duration") or 0) - 3) < 0.5 and any(c.get("range") for c in dbx_asked()["calls"] if c["call"] == "files/download"),
+                  f"{atlas.get('duration')} {[c.get('range') for c in dbx_asked()['calls'] if c['call'] == 'files/download'][:6]}")
+            detail = call("GET", f"/items/{atlas['id']}", headers=home)
+            stored = detail["files"][0]
+            check("a description and a subtitle beside a film there are its own", detail.get("overview") == "Six lives, told by a stand-in."
+                  and [(s["id"], s["language"], s["external"]) for s in stored["subtitles"]] == [("s0", "en", True)]
+                  and stored["path"] == f"cloud:{source}/films/Cloud Atlas (2012)/Cloud Atlas (2012).mp4", f"{detail.get('overview')} {stored.get('subtitles')} {stored.get('path')}"[:300])
+            poster = call("GET", atlas["images"]["poster"].replace("/api/v1", "") + "&w=200", headers=home, raw=True) if atlas.get("images", {}).get("poster") else (0, {}, b"")
+            check("a poster kept beside it there is its poster", poster[0] == 200 and poster[1].get("Content-Type") == "image/jpeg" and len(poster[2]) > 500,
+                  f"{poster[0]} {len(poster[2])}")
+            whole = open(atlas_file, "rb").read()
+            part = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": "bytes=10-109"}, raw=True)
+            every = call("GET", f"/files/{stored['id']}/stream", headers=home, raw=True)
+            tail = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": f"bytes={len(whole) - 7}-"}, raw=True)
+            past = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": f"bytes={len(whole) + 5}-"}, raw=True)
+            head = call("HEAD", f"/files/{stored['id']}/stream", headers=home, raw=True)
+            check("it plays as it is through the server: the range asked for, the whole of it, its end, and what lies past it",
+                  part[0] == 206 and part[2] == whole[10:110] and part[1].get("Content-Range") == f"bytes 10-109/{len(whole)}" and part[1].get("Content-Type") == "video/mp4"
+                  and every[0] == 200 and every[2] == whole and tail[0] == 206 and tail[2] == whole[-7:] and past[0] == 416
+                  and past[1].get("Content-Range") == f"bytes */{len(whole)}" and head[0] == 200 and head[1].get("Content-Length") == str(len(whole))
+                  and head[1].get("Accept-Ranges") == "bytes", f"{part[0]} {every[0]} {tail[0]} {past[0]} {head[0]} {part[1].get('Content-Range')}")
+            direct = call("POST", f"/files/{stored['id']}/playback", {"caps": WEB}, headers=home)
+            forced = call("POST", f"/files/{stored['id']}/playback", {"caps": WEB, "force_transcode": True}, headers=home)
+            playlist = call("GET", f"/hls/{forced.get('session')}/index.m3u8", headers=home, raw=True) if forced.get("session") else (0, {}, b"")
+            piece = call("GET", f"/hls/{forced.get('session')}/seg-0.ts", headers=home, raw=True) if forced.get("session") else (0, {}, b"")
+            check("a player that takes it plays it as it is, and it is converted here for one that does not",
+                  direct.get("method") == "direct" and forced.get("method") == "hls" and playlist[0] == 200 and b"seg-0.ts" in playlist[2]
+                  and piece[0] == 200 and piece[2][:1] == b"G" and len(piece[2]) > 5000, f"{direct.get('method')} {forced.get('method')} {playlist[0]} {piece[0]} {len(piece[2])}")
+            told = json.dumps(forced) + json.dumps(direct)
+            check("where the server reads it is told to no player", "cloud-read" not in told and str(dbx_port) not in told, told[:300])
+            if forced.get("session"):
+                call("DELETE", f"/hls/{forced['session']}", headers=home)
+            beside = call("GET", f"/files/{stored['id']}/subtitles/s0", headers=home, raw=True)
+            stalker_file = call("GET", f"/items/{stalker['id']}", headers=home)["files"][0]
+            within = call("GET", f"/files/{stalker_file['id']}/subtitles/{stalker_file['subtitles'][0]['id']}", headers=home, raw=True) if stalker_file["subtitles"] else (0, {}, b"")
+            check("subtitles beside a film there and inside it are read out", beside[0] == 200 and b"Our lives are not our own." in beside[2]
+                  and within[0] == 200 and b"The Zone wants to be respected." in within[2], f"{beside[0]} {within[0]} {within[2][:80]}")
+            still = call("GET", f"/files/{stalker_file['id']}/frame?w=160", headers=home, raw=True)
+            check("a still is cut from a film there", still[0] == 200 and still[1].get("Content-Type") == "image/jpeg" and len(still[2]) > 300, f"{still[0]} {len(still[2])}")
+            base = api.replace("/api/v1", "")
+
+            # A television that finds the library by DLNA fetches a film kept there as it fetches any other.
+            def television(path, headers=None, limit=None):
+                req = urllib.request.Request(base + path, headers={**home, "User-Agent": "SEC_HHP_[TV] Samsung Q60 Series (55)/1.0 UPnP/1.0", **(headers or {})})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        return r.status, r.headers, r.read(limit) if limit else r.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.headers, e.read()
+
+            call("PUT", "/settings", {"dlna.enabled": True}, headers=home)
+            as_it_is = television(f"/dlna/media/{stored['id']}/film.mp4", {"Range": "bytes=100-299"})
+            converted = television(f"/dlna/media/{stored['id']}/tv.ts", limit=188 * 4)
+            its_poster = television(f"/dlna/art/{atlas['id']}/poster.jpg")
+            its_words = television(f"/dlna/subs/{stored['id']}/0.srt")
+            call("PUT", "/settings", {"dlna.enabled": False}, headers=home)
+            check("a television that found the library by DLNA is sent it as it is, by ranges, or converted",
+                  as_it_is[0] == 206 and as_it_is[2] == whole[100:300] and "DLNA.ORG_OP=01" in (as_it_is[1].get("contentFeatures.dlna.org") or "")
+                  and converted[0] == 200 and converted[1].get("Content-Type") == "video/mpeg" and len(converted[2]) == 188 * 4 and converted[2][0] == 0x47,
+                  f"{as_it_is[0]} {len(as_it_is[2])} {dict(as_it_is[1])} {converted[0]} {len(converted[2])}"[:400])
+            check("…with the poster and the subtitles kept beside it there", its_poster[0] == 200 and its_poster[1].get("Content-Type") == "image/jpeg"
+                  and len(its_poster[2]) > 500 and its_words[0] == 200 and "Our lives are not our own." in its_words[2].decode(errors="replace"),
+                  f"{its_poster[0]} {len(its_poster[2])} {its_words[0]} {its_words[2][:80]}")
+            made_up = urllib.request.Request(f"{base}/cloud-read/0123456789abcdef0123456789abcdef/cloud%3A{source}/films/Stalker%20%281979%29.mkv", headers=home)
+            try:
+                with urllib.request.urlopen(made_up, timeout=10) as r:
+                    guessed = r.status
+            except urllib.error.HTTPError as e:
+                guessed = e.code
+            owner_page = json.dumps(call("GET", "/cloud", headers=home))
+            check("the page ffmpeg reads through is not there for anyone else, and nothing that reads the account is told",
+                  guessed == 404 and "refresh" not in owner_page and "standinkey123" not in owner_page and "access-" not in owner_page, f"{guessed} {owner_page[:200]}")
+            call("PUT", "/settings", {"files.delete": True}, headers=home)
+            plan = call("GET", f"/items/{atlas['id']}/disk", headers=home)
+            tried = call("DELETE", f"/items/{atlas['id']}/disk", headers=home)
+            call("PUT", "/settings", {"files.delete": False}, headers=home)
+            check("a title kept there is not deleted from here, and why is said", plan.get("files") == [] and "storage service" in (plan.get("cannot") or "")
+                  and tried.get("http_error") == 403 and "storage service" in tried.get("body", "") and os.path.exists(atlas_file)
+                  and "Cloud Atlas" in films_named("Cloud Atlas"), f"{plan} {tried}"[:400])
+
+            # Shows, and a collection all of whose films are there.
+            call("POST", "/libraries", {"name": "Stored shows", "kind": "shows", "paths": [f"cloud:{source}/Shows"]}, headers=home)
+            for _ in range(150):
+                dekalog = [i for i in call("GET", "/items?kind=show&limit=200", headers=home)["items"] if i["title"] == "Dekalog"]
+                if dekalog:
+                    break
+                time.sleep(0.2)
+            scans_done()
+            episodes = call("GET", f"/items?root={dekalog[0]['id']}&kind=episode&limit=10", headers=home).get("items", []) if dekalog else []
+            check("a show there is a show with its episodes, and says where it is kept", bool(dekalog) and dekalog[0].get("source") == "dropbox"
+                  and len(episodes) == 2 and all(e.get("source") == "dropbox" for e in episodes), f"{dekalog} {episodes}"[:300])
+            both_there = call("POST", "/collections", {"name": "All in the cloud"}, headers=home)
+            mixed = call("POST", "/collections", {"name": "Here and there"}, headers=home)
+            for made, films in ((both_there, (atlas, stalker)), (mixed, (atlas, matrix))):
+                for film in films:
+                    call("POST", f"/collections/{made.get('id')}/items", {"item_id": film["id"]}, headers=home)
+            tiles = {c["name"]: c.get("source") for c in call("GET", "/collections", headers=home)["collections"]}
+            check("a collection says so when all its films are kept there, and not when some are on disk",
+                  tiles.get("All in the cloud") == "dropbox" and tiles.get("Here and there") is None, f"{both_there} {mixed} {tiles}"[:300])
+            for made in (both_there, mixed):
+                if made.get("id"):
+                    call("DELETE", f"/collections/{made['id']}", headers=home)
+
+            # What changes there is found by asking, with nobody pressing anything.
+            call("PUT", "/settings", {"cloud.every": 1}, headers=home)
+            bad_every = call("PUT", "/settings", {"cloud.every": 99999}, headers=home)
+            stored_film(os.path.join(account, "Films", "Mirror (1975).mp4"), 2, 300)
+            listed = films_named("Mirror")
+            os.remove(os.path.join(account, "Films", "Mirror (1975).mp4"))
+            after = films_named("Cloud Atlas", gone=("Mirror",))
+            check("a film put into the folder turns up by itself, and one taken out goes",
+                  listed.get("Mirror", {}).get("source") == "dropbox" and "Mirror" not in after and "Cloud Atlas" in after and "The Matrix" in after
+                  and bad_every.get("http_error") == 400 and call("GET", "/settings", headers=home).get("cloud.every") == 1, f"{sorted(listed)} {sorted(after)} {bad_every}"[:300])
+            call("PUT", "/settings", {"cloud.every": 0}, headers=home)
+
+            # Tokens: one gone stale is asked for again; access taken back is said, and nothing is dropped for it.
+            refreshes = dbx_asked()["refreshes"]
+            dbx_control("expire")
+            stale = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": "bytes=0-9"}, raw=True)
+            check("a token the service no longer takes is asked for again without a word", stale[0] == 206 and stale[2] == whole[:10]
+                  and dbx_asked()["refreshes"] == refreshes + 1, f"{stale[0]} {dbx_asked()['refreshes']} {refreshes}")
+            dbx_control("revoke")
+            refused = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": "bytes=0-9"}, raw=True)
+            state = call("GET", "/cloud", headers=home)["sources"][0]
+            call("POST", f"/libraries/{movies_lib['id']}/scan", headers=home)
+            for _ in range(100):
+                note = (scans_done().get(movies_lib["name"], {}).get("scan") or {}).get("error") or ""
+                if "Nothing from that folder was removed" in note:
+                    break
+                time.sleep(0.2)
+            kept = films_named("Cloud Atlas", "Stalker")
+            check("access taken back at the service is said on the owner's page, and the films stay listed",
+                  refused[0] == 403 and b"connect it again" in refused[2] and state["state"] == "refused" and "connect it again" in (state["note"] or "")
+                  and "Nothing from that folder was removed" in note and "Cloud Atlas" in kept and "Stalker" in kept, f"{refused[0]} {state} {note}"[:400])
+            begun, code = dbx_connect()
+            back = call("POST", "/cloud/finish", {"id": begun["id"], "code": code}, headers=home)
+            reads = call("GET", f"/files/{stored['id']}/stream", headers={**home, "Range": "bytes=0-9"}, raw=True)
+            check("connected again it is the same account, and reads again", back.get("id") == source and back.get("again") is True
+                  and reads[0] == 206 and call("GET", "/cloud", headers=home)["sources"][0]["state"] == "ok", f"{back} {reads[0]}")
+
+            log.flush()
+            written = open(log.name, errors="replace").read()
+            check("nothing that reads the account, and no address the server reads a film at, is in the server's log",
+                  "refresh-" not in written and "access-" not in written and "cloud-read" not in written and "standinkey123" not in written,
+                  str([line[:200] for line in written.splitlines() if "cloud-read" in line or "access-" in line or "refresh-" in line][:2]))
+
+            # Taken away, its folders leave the libraries and its titles go; the films on disk stay.
+            removed = call("DELETE", f"/cloud/{source}", headers=home)
+            left = films_named("The Matrix", gone=("Cloud Atlas", "Stalker"))
+            libs_after = {l["name"]: l["paths"] for l in call("GET", "/libraries", headers=home)["libraries"]}
+            check("an account taken away takes its folders out of the libraries, and its titles with them",
+                  removed.get("ok") is True and "Cloud Atlas" not in left and "Stalker" not in left and "The Matrix" in left
+                  and libs_after.get(movies_lib["name"]) == local_paths and libs_after.get("Stored shows") == [] and call("GET", "/cloud", headers=home)["sources"] == [],
+                  f"{removed} {sorted(left)[:6]} {libs_after}"[:400])
+            stored_shows = [l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["name"] == "Stored shows"]
+            for lib in stored_shows:
+                call("DELETE", f"/libraries/{lib}", headers=home)
+            scans_done()
+        finally:
+            dropbox_stand_in.terminate()
 
         print("Setup: the data folder, the built-in key, the console wizard (third server)")
         server.terminate()

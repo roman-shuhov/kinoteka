@@ -130,6 +130,7 @@ const SETTINGS: &[&str] = &[
     "transcode.copy",
     "transcode.video",
     "scan.interval_hours",
+    "cloud.every",
     "webhooks",
     "outside.address",
     "outside.port",
@@ -173,6 +174,10 @@ pub async fn get_settings(State(app): State<AppState>) -> Json<Value> {
                 "libraries.find_shows" => {
                     // Whether TV shows the server comes upon become a library by themselves: on unless someone turns it off.
                     m.insert(key.to_string(), json!(crate::autolib::enabled(&app.db)));
+                }
+                "cloud.every" => {
+                    // How many minutes pass between two looks at what changed at the storage services (0: never).
+                    m.insert(key.to_string(), json!(super::cloud::minutes(&app)));
                 }
                 "fetch.auto" => {
                     // Off unless switched on: whether titles are looked up without anyone pressing Fetch.
@@ -287,6 +292,12 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Map<Stri
                     .filter(|p| *p > 0)
                     .map(|p| p.to_string())
                     .ok_or_else(|| AppError::bad("the port from outside is a number from 1 to 65535"))?,
+                "cloud.every" => text
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|m| (0..=24 * 60).contains(m))
+                    .map(|m| m.to_string())
+                    .ok_or_else(|| AppError::bad("cloud.every is a number of minutes, from 0 (never) to 1440"))?,
                 "transcode.video" if !["auto", "on", "off"].contains(&text.as_str()) => {
                     return Err(AppError::bad("transcode.video is \"auto\", \"on\" or \"off\""))
                 }

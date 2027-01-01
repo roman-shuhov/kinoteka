@@ -138,10 +138,12 @@ fn looks(rgb: &[u8], width: usize) -> f64 {
 /// Looks at what a video shows at one moment, or rather at the key frame
 /// before it, which costs a fraction of decoding up to the moment itself.
 /// Says how good a still it would make; nothing where no picture could be had.
-async fn look_at(ffmpeg: &Path, video: &str, at: f64) -> Option<f64> {
+async fn look_at(ffmpeg: &Path, before: &[String], video: &str, at: f64) -> Option<f64> {
     let vf = format!("scale={LOOK_WIDTH}:-2:flags=area");
     let mut cmd = tokio::process::Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-noaccurate_seek", "-ss", &format!("{at:.2}"), "-i", video])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-noaccurate_seek"])
+        .args(before)
+        .args(["-ss", &format!("{at:.2}"), "-i", video])
         .args(["-frames:v", "1", "-an", "-sn", "-dn", "-vf", &vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -253,7 +255,7 @@ impl Images {
     /// The moment of a video that would make the best still, of a handful
     /// looked at several at a time. Nothing where its length is not known or
     /// no moment could be looked at.
-    async fn best_moment(&self, video: &str, duration: f64) -> Option<f64> {
+    async fn best_moment(&self, before: &[String], video: &str, duration: f64) -> Option<f64> {
         let slots = Arc::new(Semaphore::new(self.looks_at_once));
         let mut looking = tokio::task::JoinSet::new();
         let mut candidates = moments(duration);
@@ -262,10 +264,10 @@ impl Images {
             candidates = candidates.into_iter().step_by(3).collect();
         }
         for at in candidates {
-            let (ffmpeg, video, slots) = (self.cfg.ffmpeg.clone(), video.to_string(), slots.clone());
+            let (ffmpeg, before, video, slots) = (self.cfg.ffmpeg.clone(), before.to_vec(), video.to_string(), slots.clone());
             looking.spawn(async move {
                 let _slot = slots.acquire_owned().await.ok()?;
-                look_at(&ffmpeg, &video, at).await.map(|score| (at, score))
+                look_at(&ffmpeg, &before, &video, at).await.map(|score| (at, score))
             });
         }
         let mut best: Option<(f64, f64)> = None;
@@ -283,8 +285,18 @@ impl Images {
     /// A still from a video: the best-looking of a handful of moments from
     /// its first half, so that it is not black, a blur or a bare wall.
     pub async fn frame(&self, video: &Path, duration: f64, hdr: bool, width: u32) -> Result<Rendered> {
-        let meta = tokio::fs::metadata(video).await.map_err(|_| AppError::not_found("video file is gone"))?;
-        let of_file = format!("{}|{}|{}", video.display(), crate::util::mtime_of(&meta), meta.len());
+        // A film kept with a storage service is looked at through the server, a few small reads a moment.
+        let stored = crate::cloud::input(video);
+        let of_file = match &stored {
+            Some(_) => format!("{}|stored", video.display()),
+            None => {
+                let meta = tokio::fs::metadata(video).await.map_err(|_| AppError::not_found("video file is gone"))?;
+                format!("{}|{}|{}", video.display(), crate::util::mtime_of(&meta), meta.len())
+            }
+        };
+        let (before, src) = stored.unwrap_or_else(|| (Vec::new(), crate::util::path_str(video)));
+        // What goes before the input, then the rest.
+        let with = |rest: &[&str]| -> Vec<String> { before.iter().cloned().chain(rest.iter().map(|s| s.to_string())).collect() };
         // "|2": the second way of choosing the moment. Stills made the first way, one fixed moment, are made again.
         let master = self.cache_base("frames", &key(&format!("{of_file}|2")), 0).with_extension("jpg");
         if !tokio::fs::try_exists(&master).await.unwrap_or(false) {
@@ -298,31 +310,24 @@ impl Images {
                 if hdr {
                     vf.push_str(",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p");
                 }
-                let src = crate::util::path_str(video);
                 let mut made = false;
-                if let Some(at) = self.best_moment(&src, duration).await {
+                if let Some(at) = self.best_moment(&before, &src, duration).await {
                     // The key frame that was looked at, by the same quick seek.
                     let at_s = format!("{at:.2}");
                     for vf in [&vf, &plain] {
-                        made = made
-                            || self
-                                .run_ffmpeg(
-                                    &["-noaccurate_seek", "-ss", &at_s, "-i", &src, "-frames:v", "1", "-vf", vf, "-q:v", "3"],
-                                    &master,
-                                )
-                                .await
-                                .is_ok();
+                        let args = with(&["-noaccurate_seek", "-ss", &at_s, "-i", &src, "-frames:v", "1", "-vf", vf, "-q:v", "3"]);
+                        made = made || self.run_ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>(), &master).await.is_ok();
                     }
                 }
                 if !made {
                     // No moment could be looked at: one a little way in, as stills were first made.
                     let at = if duration > 0.0 { (duration * 0.12).clamp(0.0, 600.0) } else { 0.0 };
-                    let first = self
-                        .run_ffmpeg(&["-ss", &format!("{at:.2}"), "-i", &src, "-frames:v", "1", "-vf", &vf, "-q:v", "3"], &master)
-                        .await;
+                    let args = with(&["-ss", &format!("{at:.2}"), "-i", &src, "-frames:v", "1", "-vf", &vf, "-q:v", "3"]);
+                    let first = self.run_ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>(), &master).await;
                     if first.is_err() {
                         // Seeking failed or the tone-map filters are missing: take the first frame, plainly.
-                        self.run_ffmpeg(&["-i", &src, "-frames:v", "1", "-vf", &plain, "-q:v", "3"], &master).await?;
+                        let args = with(&["-i", &src, "-frames:v", "1", "-vf", &plain, "-q:v", "3"]);
+                        self.run_ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>(), &master).await?;
                     }
                 }
                 // The still made the first way is of no more use.

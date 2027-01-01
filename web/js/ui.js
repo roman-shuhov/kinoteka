@@ -18,6 +18,7 @@ const SVG = {
   back10: '<svg viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M4.6 10A8 8 0 1 1 4 13"/></svg>',
   fwd10: '<svg viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M19.4 10A8 8 0 1 0 20 13"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24"><path d="M7.4 18.5a4.6 4.6 0 0 1-.9-9.1 5.9 5.9 0 0 1 11.3 1.1 4.05 4.05 0 0 1-.5 8z"/></svg>',
   skip: '<svg viewBox="0 0 24 24" class="solid"><path d="M5 5.2v13.6a.8.8 0 0 0 1.2.7L16 13.3V19a1 1 0 0 0 2 0V5a1 1 0 0 0-2 0v5.7L6.2 4.5a.8.8 0 0 0-1.2.7z"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
@@ -248,6 +249,7 @@ export function posterCard(it, opts = {}) {
     series || wanted ? null : progressBar(it), series || wanted ? null : playedMark(it), score ? scoreBadge(score) : null, series ? null : lockMark(it),
     // Among films, a show says that it is one.
     opts.kindMark && it.kind === 'show' && !series ? kindMark() : null,
+    series ? null : sourceMark(it),
     wanted ? wantedBadge(it) : null);
   const sub = opts.sub !== undefined ? opts.sub
     : series ? tn(series.count, '{0} film', '{0} films')
@@ -260,6 +262,26 @@ export function posterCard(it, opts = {}) {
   return h('div', { class: 'card-wrap' }, card,
     h('button', { class: 'fetch-one', type: 'button', title: t('Fetch its details'), 'aria-label': t`Fetch details for ${title}`, 'data-nav': 'skip',
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
+}
+
+/** The storage services a title may be kept with: what each is called, and the letter its mark carries. */
+export const SERVICES = { dropbox: ['Dropbox', 'D'] };
+
+/**
+ * Where a title is kept, when that is not the server's own disks: a small cloud in the bottom left corner of its
+ * picture, in the service's colour, with its first letter. The marks are Kinoteka's own, not the services' logos.
+ */
+export function sourceMark(it) {
+  const service = it && it.source && SERVICES[it.source];
+  if (!service) return null;
+  const label = t('Kept with {0}', service[0]);
+  return h('span', { class: `from ${it.source}`, title: label, 'aria-label': label, role: 'img' }, icon('cloud'), h('b', { 'aria-hidden': 'true' }, service[1]));
+}
+
+/** A file's path as people read it: one kept with a service by the service's name ("Dropbox: Films/Solaris.mkv"). */
+export function storedPath(path, service) {
+  const m = /^cloud:\d+\/(.*)$/.exec(path || '');
+  return m ? `${(SERVICES[service] || [t('Cloud storage')])[0]}: ${m[1]}` : path;
 }
 
 /** What tells a show from the films around it, on its poster. */
@@ -300,7 +322,7 @@ export function wideCard(it, opts = {}) {
     wideArt(opts.image !== undefined ? opts.image : it.images.thumb, title, { widths: [320, 480, 780], sizes: '(max-width: 700px) 45vw, 24vw' }),
     opts.play ? h('span', { class: 'play-hint' }, icon('play')) : null,
     it.duration && it.kind !== 'album' ? h('span', { class: 'dur' }, fmt.clock(it.duration)) : null,
-    progressBar(it), playedMark(it), lockMark(it));
+    progressBar(it), playedMark(it), lockMark(it), sourceMark(it));
   const attrs = { class: 'card wide', title };
   if (opts.onclick) {
     attrs.href = opts.href || `#/item/${it.id}`;

@@ -1,7 +1,7 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge, sourceMark, storedPath } from './ui.js';
 import { playItem, playError, autoVersion } from './player.js';
 import { who } from './auth.js';
 import { airingCards } from './live.js';
@@ -310,7 +310,9 @@ function collectionCard(c) {
       ? h('div', { class: `mosaic ${covers.length < 4 ? 'one' : ''}` }, (covers.length < 4 ? covers.slice(0, 1) : covers).map((u) => img(u, { widths: [240, 480], sizes: '13vw' })))
       : h('div', { class: 'blank' }, c.name),
     // A studio's logo, on a plate of its own: most logos are dark on nothing.
-    c.logo ? h('span', { class: 'logo-plate on-card' }, h('img', { src: `${c.logo}?w=240`, alt: '', loading: 'lazy' })) : null);
+    c.logo ? h('span', { class: 'logo-plate on-card' }, h('img', { src: `${c.logo}?w=240`, alt: '', loading: 'lazy' })) : null,
+    // All of its films are kept with one storage service.
+    sourceMark(c));
   return h('a', { class: 'card', href: `#/collection/${c.id}`, title: c.name }, art, h('div', { class: 'title' }, c.name),
     h('div', { class: 'sub' }, tn(c.count, '{0} title', '{0} titles')));
 }
@@ -574,7 +576,7 @@ function fileSection(item, ctx) {
   const rows = [];
   for (const f of item.files) {
     const v = f.video;
-    if (f.path) rows.push([t('File'), h('span', { class: 'path' }, f.path)]);
+    if (f.path) rows.push([t('File'), h('span', { class: 'path' }, storedPath(f.path, item.source))]);
     if (v) rows.push([t('Video'), `${v.codec.toUpperCase()} ${v.width}×${v.height}${v.hdr ? ' HDR' : ''}${v.bit_depth > 8 ? ` ${v.bit_depth}-bit` : ''}, ${Math.round(v.fps * 100) / 100} fps`]);
     if (f.audio.length) rows.push([t('Audio'), f.audio.map((a) => a.label).join('; ')]);
     if (f.subtitles.length) rows.push([t('Subtitles'), f.subtitles.map((s) => s.label).join('; ')]);

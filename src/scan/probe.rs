@@ -138,14 +138,23 @@ fn hms(s: &str) -> Option<f64> {
 const TEXT_SUBS: &[&str] = &["subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "subviewer", "microdvd"];
 
 pub fn probe_file(ffprobe: &Path, path: &Path) -> Result<Probe> {
-    let out = run_with_timeout(
-        Command::new(ffprobe).args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"]).arg(path),
-        Duration::from_secs(60),
-    )
-    .with_context(|| format!("running ffprobe on {}", path.display()))?;
+    let mut cmd = Command::new(ffprobe);
+    cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"]);
+    // A file kept with a storage service is read through the server, by the ranges ffprobe asks for: its start,
+    // and its end where the file keeps its index there.
+    let stored = crate::cloud::input(path);
+    match &stored {
+        Some((options, address)) => cmd.args(options).arg(address),
+        None => cmd.arg(path),
+    };
+    let out = run_with_timeout(&mut cmd, Duration::from_secs(if stored.is_some() { 120 } else { 60 }))
+        .with_context(|| format!("running ffprobe on {}", path.display()))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
-        return Err(anyhow!("ffprobe failed: {}", msg.lines().last().unwrap_or("unknown error")));
+        let last = msg.lines().last().unwrap_or("unknown error");
+        // Where the server reads such a file is nobody's to see.
+        let last = if stored.is_some() { crate::live::addresses_as(last, "the file's address") } else { last.to_string() };
+        return Err(anyhow!("ffprobe failed: {last}"));
     }
     let v: Value = serde_json::from_slice(&out.stdout).context("parsing ffprobe output")?;
     Ok(parse_probe(&v))

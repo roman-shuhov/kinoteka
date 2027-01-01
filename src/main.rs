@@ -11,6 +11,7 @@ mod auth;
 mod autofetch;
 mod autolib;
 mod cast;
+mod cloud;
 mod config;
 mod datadir;
 mod db;
@@ -601,6 +602,14 @@ fn serve(args: ServeArgs) -> Result<()> {
         tmdb_api: env_or("KINOTEKA_TMDB_API", "https://api.themoviedb.org/3"),
         tmdb_img: env_or("KINOTEKA_TMDB_IMG", "https://image.tmdb.org/t/p"),
         github_api: env_or("KINOTEKA_GITHUB_API", "https://api.github.com"),
+        dropbox_api: env_or("KINOTEKA_DROPBOX_API", "https://api.dropboxapi.com"),
+        dropbox_content: env_or("KINOTEKA_DROPBOX_CONTENT", "https://content.dropboxapi.com"),
+        dropbox_site: env_or("KINOTEKA_DROPBOX_SITE", "https://www.dropbox.com"),
+        dropbox_key: std::env::var("KINOTEKA_DROPBOX_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .or_else(|| config::BUILTIN_DROPBOX_KEY.map(str::to_string)),
         // The database lives on GitHub; the project's own site is the second choice.
         themes_api: env_or(
             "KINOTEKA_THEMES_API",
@@ -650,7 +659,8 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     let plugin_token = auth::new_token()?;
     let demo_token = plugin_token.clone();
     let (events, plugin_host) = plugins::start(cfg.clone(), db.clone(), plugin_token.clone());
-    let scanner = scan::Scanner::start(db.clone(), cfg.clone(), events.clone());
+    let cloud = cloud::Cloud::new(db.clone(), cfg.clone());
+    let scanner = scan::Scanner::start(db.clone(), cfg.clone(), events.clone(), cloud.clone());
     let hls = media::hls::HlsManager::new(cfg.transcode_dir(), cfg.ffmpeg.clone());
     // Kept, so that an app's own page goes on showing pictures through a restart of the server.
     let pass = match db.setting("app.pass").filter(|p| !p.is_empty()) {
@@ -689,6 +699,7 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
         cfg: cfg.clone(),
         db: db.clone(),
         scanner: scanner.clone(),
+        cloud: cloud.clone(),
         events: events.clone(),
         plugins: plugin_host,
         hls: hls.clone(),
@@ -827,6 +838,8 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
     live::moves::recover(&app);
     tokio::spawn(portal::keep_tidy(app.clone()));
     tokio::spawn(portal::save::keep_saving(app.clone()));
+    // What changes in a library's folder at a storage service is found by asking now and then.
+    tokio::spawn(api::cloud::keep_asking(app.clone()));
 
     scanner.request_all();
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("cannot listen on {}", cfg.bind))?;

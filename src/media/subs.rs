@@ -124,18 +124,31 @@ async fn store(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// The most a subtitle file beside a film may be.
+pub const SIDECAR_MOST: u64 = 32 * 1024 * 1024;
+
 /// A subtitle file next to the video, converted to WebVTT.
 pub async fn sidecar_vtt(cfg: &Config, path: &Path) -> Result<Vec<u8>> {
     let meta = tokio::fs::metadata(path).await.map_err(|_| AppError::not_found("subtitle file is gone"))?;
-    if meta.len() > 32 * 1024 * 1024 {
+    if meta.len() > SIDECAR_MOST {
         return Err(AppError::bad("subtitle file is too large"));
     }
-    let mtime = crate::util::mtime_of(&meta);
-    let out = cache_path(cfg, &format!("side|{}|{mtime}|{}", path.display(), meta.len()), "vtt");
+    let (mtime, len) = (crate::util::mtime_of(&meta), meta.len());
+    sidecar_vtt_of(cfg, path, mtime, len, || async { Ok(tokio::fs::read(path).await?) }).await
+}
+
+/// The same of a subtitle file whose bytes `read` gives when they are needed: one kept with a storage service,
+/// which is `len` bytes and was last changed at `mtime` as the service listed it.
+pub async fn sidecar_vtt_of<R, F>(cfg: &Config, path: &Path, mtime: i64, len: u64, read: R) -> Result<Vec<u8>>
+where
+    R: FnOnce() -> F,
+    F: std::future::Future<Output = Result<Vec<u8>>>,
+{
+    let out = cache_path(cfg, &format!("side|{}|{mtime}|{len}", path.display()), "vtt");
     if let Some(bytes) = cached(&out).await {
         return Ok(bytes);
     }
-    let text = decode_text(&tokio::fs::read(path).await?);
+    let text = decode_text(&read().await?);
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let vtt = if ext == "vtt" && text.trim_start().starts_with("WEBVTT") {
         text.into_bytes()
@@ -160,10 +173,24 @@ static PASSES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex
 
 /// A text subtitle track inside a film, as WebVTT. `text_streams` are all the film's text subtitle tracks: when the
 /// whole film has to be read for one of them, the others are read out in the same pass.
-pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32, text_streams: &[u32]) -> Result<Vec<u8>> {
-    let meta = tokio::fs::metadata(video).await.map_err(|_| AppError::not_found("video file is gone"))?;
-    let mtime = crate::util::mtime_of(&meta);
-    let kept = |index: u32| cache_path(cfg, &format!("emb|{}|{mtime}|{}|{index}", video.display(), meta.len()), "vtt");
+///
+/// `stored` is what a film kept with a storage service was when last listed (see `cloud`): such a film is read
+/// through the server, all of it, since its own index cannot be looked into from here.
+pub async fn embedded_vtt(
+    cfg: &Config,
+    video: &Path,
+    stored: Option<crate::cloud::Stamp>,
+    stream_index: u32,
+    text_streams: &[u32],
+) -> Result<Vec<u8>> {
+    let (mtime, len) = match stored {
+        Some(stamp) => (stamp.mtime, stamp.size),
+        None => {
+            let meta = tokio::fs::metadata(video).await.map_err(|_| AppError::not_found("video file is gone"))?;
+            (crate::util::mtime_of(&meta), meta.len())
+        }
+    };
+    let kept = |index: u32| cache_path(cfg, &format!("emb|{}|{mtime}|{len}|{index}", video.display()), "vtt");
     let out = kept(stream_index);
     if let Some(bytes) = cached(&out).await {
         return Ok(bytes);
@@ -172,14 +199,16 @@ pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32, text_st
     // small reads a line, seconds in all, where reading them out of the whole file takes minutes for a large film
     // on a network drive.
     let path = video.to_path_buf();
-    match tokio::task::spawn_blocking(move || crate::media::keyframes::subtitles(&path, stream_index)).await {
-        Ok(Ok(vtt)) => {
-            let bytes = vtt.into_bytes();
-            store(&out, &bytes).await;
-            return Ok(bytes);
+    if stored.is_none() {
+        match tokio::task::spawn_blocking(move || crate::media::keyframes::subtitles(&path, stream_index)).await {
+            Ok(Ok(vtt)) => {
+                let bytes = vtt.into_bytes();
+                store(&out, &bytes).await;
+                return Ok(bytes);
+            }
+            Ok(Err(why)) => tracing::info!("{}: subtitles {stream_index} are read out of the whole film ({why})", video.display()),
+            Err(_) => {}
         }
-        Ok(Err(why)) => tracing::info!("{}: subtitles {stream_index} are read out of the whole film ({why})", video.display()),
-        Err(_) => {}
     }
     // Reading them out means reading the whole film, which takes minutes for a large one on a network drive: it is
     // done once for every text track the film has, and one pass at a time, so that a second track asked for meanwhile
@@ -199,7 +228,7 @@ pub async fn embedded_vtt(cfg: &Config, video: &Path, stream_index: u32, text_st
         }
     }
     // Ten minutes, or longer for a film so large that it cannot be read in ten at 20 MB/s.
-    let timeout = Duration::from_secs(600.max(meta.len() / (20 * 1024 * 1024)));
+    let timeout = Duration::from_secs(600.max(len / (20 * 1024 * 1024)));
     let made = match tracks_to_vtt(cfg, video, &todo, timeout).await {
         Ok(made) => made,
         // A track ffmpeg cannot turn into WebVTT spoils a pass for all of them: the one asked for is read alone.
@@ -217,7 +246,12 @@ async fn tracks_to_vtt(cfg: &Config, video: &Path, tracks: &[u32], timeout: Dura
     let dir = cfg.cache_dir().join("subs").join(format!("pass-{}", crate::util::random_hex(6)));
     tokio::fs::create_dir_all(&dir).await?;
     let mut cmd = tokio::process::Command::new(&cfg.ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"]).arg(video);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    // A film kept with a storage service is read through the server.
+    match crate::cloud::input(video) {
+        Some((before, address)) => cmd.args(before).arg("-i").arg(address),
+        None => cmd.arg("-i").arg(video),
+    };
     for index in tracks {
         cmd.args(["-map", &format!("0:{index}"), "-f", "webvtt"]).arg(dir.join(format!("{index}.vtt")));
     }
@@ -233,7 +267,10 @@ async fn tracks_to_vtt(cfg: &Config, video: &Path, tracks: &[u32], timeout: Dura
     let out = ran.map_err(|_| AppError::unavailable("subtitle conversion timed out"))??;
     if !out.status.success() || made.is_empty() {
         let msg = String::from_utf8_lossy(&out.stderr);
-        return Err(AppError::unavailable(format!("subtitle conversion failed: {}", msg.lines().last().unwrap_or("no output"))));
+        let last = msg.lines().last().unwrap_or("no output");
+        // Where the server reads a film kept with a storage service is nobody's to see.
+        let last = if crate::cloud::is_cloud(video) { crate::live::addresses_as(last, "the film's address") } else { last.to_string() };
+        return Err(AppError::unavailable(format!("subtitle conversion failed: {last}")));
     }
     Ok(made)
 }

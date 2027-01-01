@@ -116,6 +116,16 @@
     return h('div', { 'class': 'prog' }, h('i', { style: 'width:' + part + '%' }));
   }
 
+  /** The storage services a title may be kept with: what each is called, and the letter its mark carries. */
+  var SERVICES = { dropbox: ['Dropbox', 'D'] };
+
+  /** Where a title is kept, when that is not the server's own disks: a small cloud in the bottom left corner of its
+   *  picture, with the service's first letter. */
+  KT.from = function (it) {
+    var service = it && it.source && SERVICES[it.source];
+    return service ? h('div', { 'class': 'from ' + it.source, title: t('Kept with {0}', service[0]) }, h('b', {}, service[1])) : null;
+  };
+
   /** A film, a show, or a series of films standing for all of them. */
   KT.tile = function (it, act, grouped) {
     var series = grouped && it.series ? it.series : null;
@@ -130,6 +140,7 @@
         art(it.images && (it.images.poster || it.images.thumb), 320, title),
         series ? h('div', { 'class': 'stack' }, String(series.count)) : null,
         it.state && it.state.played ? h('div', { 'class': 'seen' }) : null,
+        series ? null : KT.from(it),
         !series && it.locked ? h('div', { 'class': 'lock', title: t('Asks for the PIN') }) : null,
         pinned ? KT.wantedBadge(it) : null,
         progress(it.state)),
@@ -174,6 +185,9 @@
       picture = h('div', { 'class': 'art quad n' + covers.length },
         covers.length ? KT.map(covers, function (src) { return art(src, 160, ''); }) : h('div', { 'class': 'blank' }, c.name));
     }
+    // All of its films are kept with one storage service.
+    var from = KT.from(c);
+    if (from) picture.appendChild(from);
     var el = h('div', { 'class': 'tile f', role: 'button', 'aria-label': c.name },
       picture,
       h('div', { 'class': 'name' }, c.name),

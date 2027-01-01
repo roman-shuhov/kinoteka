@@ -138,11 +138,7 @@ fn build_meta(f: &FoundItem) -> Meta {
         ..Default::default()
     };
     let Some((path, _)) = &f.nfo else { return m };
-    let Ok(meta) = std::fs::metadata(path) else { return m };
-    if meta.len() > 4 * 1024 * 1024 {
-        return m;
-    }
-    let Ok(bytes) = std::fs::read(path) else { return m };
+    let Some(bytes) = super::walk::small_file(path, 4 * 1024 * 1024) else { return m };
     let n = parse_nfo(&String::from_utf8_lossy(&bytes));
     if let Some(t) = n.title {
         m.title = t;

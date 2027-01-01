@@ -19,7 +19,7 @@ use crate::auth::Who;
 use crate::config::{APP_NAME, VERSION};
 use crate::db::Db;
 use crate::error::AppError;
-use crate::media::decide::{decide, Caps, Method as Way, PlayRequest, TranscodeSpec};
+use crate::media::decide::{Caps, Method as Way, PlayRequest, TranscodeSpec};
 use crate::media::tools::Converts;
 use crate::model::{self, FileRow};
 use axum::body::Body;
@@ -572,7 +572,9 @@ async fn media(
         return r;
     }
     let Some(row) = shown_file(&app, file) else { return not_found() };
-    if !std::path::Path::new(&row.path).is_file() {
+    // A film kept with a storage service comes through the server, as it does to every player.
+    let stored = crate::cloud::is_cloud_str(&row.path);
+    if !stored && !std::path::Path::new(&row.path).is_file() {
         return not_found();
     }
     let tv = app.dlna.visit(&app, &who, req.headers());
@@ -587,7 +589,20 @@ async fn media(
         let language = blocking(|| language(&app.db));
         content::subtitles_for(&row, &language).map(|n| format!("{}/dlna/subs/{}/{n}.srt", base(&app, req.headers()), row.id))
     });
-    let mut res = crate::api::play::serve_path(std::path::Path::new(&row.path), Some(content::mime_of(&row.path)), req, "no-store").await;
+    let mut res = if stored {
+        let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+        match crate::api::cloud::serve(&app, &row.path, req.method(), range).await {
+            Ok(mut res) => {
+                if let Ok(kind) = HeaderValue::from_str(content::mime_of(&row.path)) {
+                    res.headers_mut().insert(header::CONTENT_TYPE, kind);
+                }
+                res
+            }
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        crate::api::play::serve_path(std::path::Path::new(&row.path), Some(content::mime_of(&row.path)), req, "no-store").await
+    };
     dlna_headers(&mut res, content::AS_IT_IS);
     if let Some(Some(url)) = caption {
         if let Ok(v) = HeaderValue::from_str(&url) {
@@ -639,7 +654,7 @@ async fn converted(app: &AppState, who: &Who, file: FileRow, tv: Option<(i64, St
     let tools = app.probed_tools().await;
     let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
     let ask = PlayRequest { caps: Some(tv_caps()), audio: None, quality: None, force_transcode: true, start: Some(start) };
-    let Way::Transcode(spec) = decide(&probe, std::path::Path::new(&file.path), &ask, &tools, hw).method else {
+    let Ok(Way::Transcode(spec)) = crate::api::play::decide_for(app, &file, &probe, &ask, &tools, hw).map(|d| d.method) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "the film could not be planned for converting").into_response();
     };
     let mut res = Response::new(Body::empty());
@@ -693,7 +708,10 @@ async fn run(
     hw: bool,
 ) -> std::io::Result<(tokio::process::Child, tokio::io::Chain<std::io::Cursor<Vec<u8>>, tokio::process::ChildStdout>)> {
     let args = spec.stream_args(start, hw);
-    tracing::debug!("ffmpeg {}", args.join(" "));
+    // (Where the server reads a film kept with a storage service is not written down.)
+    if !spec.remote() {
+        tracing::debug!("ffmpeg {}", args.join(" "));
+    }
     let mut cmd = tokio::process::Command::new(&app.cfg.ffmpeg);
     cmd.args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     #[cfg(target_os = "linux")]
@@ -740,7 +758,10 @@ async fn art(State(app): State<AppState>, Extension(who): Extension<Who>, Path((
     // A film, a show or a season by its poster; an episode by a picture of itself.
     let mut picture = None;
     if let Some(p) = poster.filter(|_| kind != "episode") {
-        picture = app.images.resized(std::path::Path::new(&p), 320).await.ok();
+        // A poster kept beside a film at a storage service is fetched once, and kept.
+        if let Ok(file) = crate::api::play::picture_file(&app, &p).await {
+            picture = app.images.resized(&file, 320).await.ok();
+        }
     }
     if picture.is_none() {
         picture = crate::api::play::thumb_of(&app, item, 320).await.ok().flatten();
@@ -758,7 +779,17 @@ async fn subtitles(State(app): State<AppState>, Extension(who): Extension<Who>, 
     let Some(n) = name.strip_suffix(".srt").and_then(|n| n.parse::<usize>().ok()) else { return not_found() };
     let Some(row) = shown_file(&app, file) else { return not_found() };
     let Some(side) = row.sidecars.get(n).filter(|s| s.format.eq_ignore_ascii_case("srt")) else { return not_found() };
-    let Ok(bytes) = tokio::fs::read(&side.path).await else { return not_found() };
+    let bytes = if crate::cloud::is_cloud_str(&side.path) {
+        // Subtitles beside a film kept with a storage service are asked of the service.
+        let (cloud, at) = (app.cloud.clone(), side.path.clone());
+        match tokio::task::spawn_blocking(move || cloud.bytes(&at, crate::media::subs::SIDECAR_MOST)).await {
+            Ok(Ok(bytes)) => bytes,
+            _ => return not_found(),
+        }
+    } else {
+        let Ok(bytes) = tokio::fs::read(&side.path).await else { return not_found() };
+        bytes
+    };
     // Old Russian subtitles are often in Windows-1251: televisions get UTF-8, marked as such.
     let text = format!("\u{feff}{}", crate::media::subs::decode_text(&bytes).trim_start_matches('\u{feff}'));
     with_server(([(header::CONTENT_TYPE, "text/srt; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], text).into_response())

@@ -80,8 +80,11 @@ fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {
 
     let mut seen = BTreeSet::new();
     let mut files = Vec::new();
+    // Whether anything of the title is kept with a storage service, which the server only reads.
+    let mut stored = false;
     let mut add = |path: String, what: &'static str, known_size: Option<u64>| {
-        if !inside(&path, roots) || !seen.insert(path.clone()) {
+        // Nothing kept with a storage service is the server's to delete: not a picture or a subtitle beside a film either.
+        if crate::cloud::is_cloud_str(&path) || !inside(&path, roots) || !seen.insert(path.clone()) {
             return;
         }
         // What is no longer there has nothing to delete; what is a folder is not a file of the title's.
@@ -104,6 +107,10 @@ fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {
                 "music" => "music",
                 _ => "film",
             };
+            if crate::cloud::is_cloud_str(&file) {
+                stored = true;
+                continue;
+            }
             let notes = notes_beside(&file);
             add(file, what, Some(size.max(0) as u64));
             for side in serde_json::from_str::<Vec<crate::scan::walk::Sidecar>>(&sidecars).unwrap_or_default() {
@@ -133,6 +140,11 @@ fn plan(app: &AppState, conn: &Connection, id: i64) -> Result<Plan> {
     let mut cannot = None;
     if !app.db.setting_bool("files.delete", false) {
         cannot = Some("Deleting from disk is switched off in Settings.".to_string());
+    } else if files.is_empty() && stored {
+        cannot = Some(
+            "This title is kept with a storage service, which the server only reads. Delete it there: it leaves the library when that is noticed."
+                .to_string(),
+        );
     } else if files.is_empty() {
         cannot = Some("None of this title's files are in the library's folders any more.".to_string());
     } else {

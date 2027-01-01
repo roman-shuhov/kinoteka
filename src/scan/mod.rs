@@ -54,6 +54,8 @@ pub struct Scanner {
     pool: rayon::ThreadPool,
     /// Called with the library's id when a scan of it has ended well.
     after_scan: Mutex<Option<AfterScan>>,
+    /// The storage accounts a library's folders may be at.
+    cloud: Arc<crate::cloud::Cloud>,
 }
 
 /// What is run when a scan ends: it is handed the library's id.
@@ -65,7 +67,7 @@ enum Probed {
 }
 
 impl Scanner {
-    pub fn start(db: Arc<Db>, cfg: Config, events: Events) -> Arc<Scanner> {
+    pub fn start(db: Arc<Db>, cfg: Config, events: Events, cloud: Arc<crate::cloud::Cloud>) -> Arc<Scanner> {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8);
         let scanner = Arc::new(Scanner {
             db,
@@ -78,6 +80,7 @@ impl Scanner {
             pending: Mutex::new(HashMap::new()),
             watched: Mutex::new(Vec::new()),
             after_scan: Mutex::new(None),
+            cloud,
             pool: rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("probe-{i}")).build().expect("probe pool"),
         });
 
@@ -338,9 +341,30 @@ impl Scanner {
         let mut empty = Vec::new();
         let mut unreadable = Vec::new();
         let mut odd_names: Vec<(String, usize, String)> = Vec::new();
+        // What a storage service lists for this library's folders there, walked like folders on a disk.
+        let mut stored = crate::cloud::Tree::default();
+        let mut stored_counts: HashMap<String, usize> = HashMap::new();
+        for p in lib.paths.iter().filter(|p| crate::cloud::is_cloud_str(p)) {
+            match self.cloud.list(p) {
+                Ok((tree, left_out)) => {
+                    stored_counts.insert(p.clone(), tree.count());
+                    stored.join(tree);
+                    if left_out > 0 {
+                        odd_names.push((p.clone(), left_out, "a name with \"/\" or \"\\\" in it".to_string()));
+                    }
+                }
+                // A service that does not answer is not a folder whose films are gone.
+                Err(e) => unreadable.push(format!("{p} ({})", e.message())),
+            }
+        }
+        walk::walk_stored(Some(Arc::new(stored)));
         for p in &lib.paths {
             let path = Path::new(p);
-            if !path.is_dir() {
+            let at_service = crate::cloud::is_cloud_str(p);
+            if at_service && !stored_counts.contains_key(p) {
+                continue;
+            }
+            if !at_service && !path.is_dir() {
                 missing.push(p.clone());
                 continue;
             }
@@ -361,7 +385,12 @@ impl Scanner {
             if let Some((place, why)) = &errors.first {
                 let more = if errors.count > 1 { format!(", and {} more", errors.count - 1) } else { String::new() };
                 unreadable.push(format!("{p} ({} could not be read: {why}{more})", place.display()));
-            } else if found.len() == before && std::fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(true) {
+            } else if found.len() == before
+                && match stored_counts.get(p) {
+                    Some(files) => *files == 0,
+                    None => std::fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(true),
+                }
+            {
                 // Nothing at all inside: what an unmounted share looks like.
                 empty.push(p.clone());
             } else {
@@ -390,7 +419,10 @@ impl Scanner {
         let first_scan = lib.scanned_at.is_none();
         let res = {
             let mut conn = self.db.get()?;
-            sync::apply(&mut conn, &lib, &roots_ok, &found)?
+            let applied = sync::apply(&mut conn, &lib, &roots_ok, &found);
+            // What was listed is let go of, whether or not the library took it.
+            walk::walk_stored(None);
+            applied?
         };
         drop(found);
 
@@ -433,8 +465,12 @@ impl Scanner {
             notes.push(format!("Not everything could be read in {u}. Nothing from that folder was removed this time."));
         }
         for (p, n, first) in &odd_names {
-            // Names in an encoding from before UTF-8 (Windows-1251, KOI8-R), as old FTP and Windows clients wrote them.
             let (what, it) = if *n == 1 { ("file or folder was", "it") } else { ("files or folders were", "them") };
+            if crate::cloud::is_cloud_str(p) {
+                notes.push(format!("{n} {what} left out of {p}: {first} cannot be kept and found again. Rename {it} and scan again."));
+                continue;
+            }
+            // Names in an encoding from before UTF-8 (Windows-1251, KOI8-R), as old FTP and Windows clients wrote them.
             notes.push(format!(
                 "{n} {what} left out of {p}: a name that is not written in UTF-8, as all the others are, cannot be kept and \
                  found again (the first is {first}). Rename {it} and scan again."

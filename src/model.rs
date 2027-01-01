@@ -53,7 +53,9 @@ pub fn item_cols_in(scope: SeriesScope) -> String {
          CASE WHEN sc.id IS NULL THEN 0 ELSE (SELECT COUNT(*) FROM {series_films}) END AS series_count,
          (SELECT group_concat(json_extract(a.value, '$.language')) FROM files f,
                  json_each(CASE WHEN json_valid(f.probe) THEN f.probe ELSE '{{}}' END, '$.audio') a
-          WHERE f.item_id=i.id AND f.role='main') AS audio_langs",
+          WHERE f.item_id=i.id AND f.role='main') AS audio_langs,
+         CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_files) THEN NULL
+              ELSE CASE i.kind WHEN 'show' THEN {of_show} WHEN 'season' THEN {of_season} ELSE {of_film} END END AS source",
         img("i.id", "poster", "poster"),
         img("i.id", "backdrop", "backdrop"),
         img("i.id", "thumb", "thumb"),
@@ -61,6 +63,11 @@ pub fn item_cols_in(scope: SeriesScope) -> String {
         img("i.root_id", "poster", "root_poster"),
         img("i.root_id", "backdrop", "root_backdrop"),
         series_films = series_films_in(scope),
+        // The storage service a title's films are kept with: a show's and a season's by their episodes. A server
+        // with nothing at a service (most of them) is asked once a list, not once a title.
+        of_show = crate::cloud::service_sql("f.item_id IN (SELECT e.id FROM items e WHERE e.root_id=i.id)"),
+        of_season = crate::cloud::service_sql("f.item_id IN (SELECT e.id FROM items e WHERE e.parent_id=i.id)"),
+        of_film = crate::cloud::service_sql("f.item_id=i.id"),
     )
 }
 
@@ -258,6 +265,10 @@ pub struct ItemSummary {
     /// The day it came out or comes out, where known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// The storage service its film is kept with (`dropbox`), of a title none of which is on the server's own
+    /// disks: what a small mark on its poster says. A show's is its episodes'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// "rus,eng,rus" as the file names its tracks, to `["ru", "en"]`.
@@ -367,6 +378,7 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
         locked: r.get::<_, Option<i64>>("locked")?.unwrap_or(0) != 0,
         wanted: r.get::<_, Option<i64>>("wanted")?.unwrap_or(0) != 0,
         release_date: r.get("release_date")?,
+        source: r.get("source")?,
     })
 }
 

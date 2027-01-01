@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -316,6 +316,36 @@ CREATE TABLE portal_matches(
 /// while or until it is taken back; a device the owner lets share may hand passes out.
 /// Version 20: a series recorded every week from the television guide. Each rule names a channel and a programme;
 /// the server finds each airing of it in the guide, around the day and time it is usually on, and records it.
+/// Version 21: accounts at storage services (Dropbox) whose folders a library scans. `cloud_files` says what each
+/// file found there is read by; it is written anew with every listing of its folder.
+const SCHEMA_V21: &str = r#"
+CREATE TABLE cloud_sources(
+  id INTEGER PRIMARY KEY,
+  service TEXT NOT NULL,                 -- dropbox
+  name TEXT NOT NULL,                    -- whose account, as the service names them
+  account TEXT,                          -- the account itself (its address), to know it again
+  auth TEXT NOT NULL,                    -- JSON: what reading it takes; never sent to a client
+  state TEXT NOT NULL DEFAULT 'ok',      -- ok | refused (the owner connects it again)
+  note TEXT,                             -- why it is refused
+  created_at INTEGER NOT NULL,
+  listed_at INTEGER                      -- when a folder of it was last listed
+);
+CREATE TABLE cloud_files(
+  path TEXT PRIMARY KEY,                 -- as the library knows it: cloud:<source>/<folder>/<file>
+  source_id INTEGER NOT NULL REFERENCES cloud_sources(id) ON DELETE CASCADE,
+  remote TEXT NOT NULL,                  -- the service's own name for the file
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL
+);
+CREATE INDEX cloud_files_source ON cloud_files(source_id);
+CREATE TABLE cloud_folders(
+  path TEXT PRIMARY KEY,                 -- a library's folder at a service: cloud:<source>/<folder>
+  source_id INTEGER NOT NULL,
+  cursor TEXT,                           -- where the service is asked from for what changed since
+  listed_at INTEGER NOT NULL
+);
+"#;
+
 const SCHEMA_V20: &str = r#"
 CREATE TABLE live_series(
   id INTEGER PRIMARY KEY,
@@ -701,6 +731,9 @@ impl Db {
                 }
                 if version < 20 {
                     tx.execute_batch(SCHEMA_V20)?;
+                }
+                if version < 21 {
+                    tx.execute_batch(SCHEMA_V21)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

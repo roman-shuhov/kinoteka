@@ -18,6 +18,11 @@ pub const COMMIT: &str = env!("KINOTEKA_COMMIT");
 /// for a running server cannot slip into a binary by accident.
 pub const BUILTIN_TMDB_KEY: Option<&str> = option_env!("KINOTEKA_BUILD_TMDB_KEY");
 
+/// The key of Kinoteka's own app at Dropbox, put into official builds through the `KINOTEKA_BUILD_DROPBOX_KEY` build
+/// variable, once there is such an app. It is no secret (the sign-in proves itself without one), and it is not part
+/// of the source tree. Without it, whoever connects a Dropbox types the key of an app of their own.
+pub const BUILTIN_DROPBOX_KEY: Option<&str> = option_env!("KINOTEKA_BUILD_DROPBOX_KEY");
+
 pub const DEFAULT_UPDATE_REPO: &str = match option_env!("KINOTEKA_UPDATE_REPO") {
     Some(r) => r,
     None => "",
@@ -45,6 +50,12 @@ pub struct Config {
     pub tmdb_api: String,
     pub tmdb_img: String,
     pub github_api: String,
+    /// Where Dropbox is asked: its calls, its files, and the page a sign-in opens. Its own, unless a test says otherwise.
+    pub dropbox_api: String,
+    pub dropbox_content: String,
+    pub dropbox_site: String,
+    /// The key of a Dropbox app that came with this copy; one typed into Settings wins over it.
+    pub dropbox_key: Option<String>,
     /// Where the open theme-song database (ThemerrDB) is read from, in order of preference.
     pub themes_api: Vec<String>,
     /// Where the home's public address is looked up when the owner allows it, in order of preference.

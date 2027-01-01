@@ -164,11 +164,21 @@ pub async fn media(
     let res = match (name.as_str(), &handed.session) {
         ("film", None) => {
             let file = file()?;
-            play::serve_path(std::path::Path::new(&file.path), Some(handed.mime), req, "no-cache").await
+            if crate::cloud::is_cloud_str(&file.path) {
+                // One kept with a storage service is asked of the service, by the range the television asks for.
+                let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+                let mut res = super::cloud::serve(&app, &file.path, req.method(), range).await?;
+                if let Ok(kind) = HeaderValue::from_str(handed.mime) {
+                    res.headers_mut().insert(header::CONTENT_TYPE, kind);
+                }
+                res
+            } else {
+                play::serve_path(std::path::Path::new(&file.path), Some(handed.mime), req, "no-cache").await
+            }
         }
         ("poster.jpg", _) => {
             let path = handed.poster.clone().ok_or_else(|| AppError::not_found("this film has no poster"))?;
-            let r = app.images.resized(std::path::Path::new(&path), 600).await?;
+            let r = app.images.resized(&play::picture_file(&app, &path).await?, 600).await?;
             play::serve_path(&r.path, Some(r.mime), req, "max-age=600").await
         }
         ("subtitles.vtt", _) => {

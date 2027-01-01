@@ -488,6 +488,7 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut covers = covers_of_all(conn)?;
+    let stored = stored_collections(conn)?;
     // Faces by name, and who the people are, read once and only when a person's collection wants them.
     let mut faces: Option<HashMap<String, i64>> = None;
     let mut known: Option<crate::subjects::Known> = None;
@@ -534,12 +535,33 @@ pub fn collection_list(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         out.push(json!({
             "id": id, "name": name, "overview": overview, "auto": auto != 0, "kind": kind, "rule": rule_json(rule.as_deref()),
             "count": count, "poster": poster, "backdrop": backdrop, "logo": logo,
+            // The storage service all its films are kept with, where none is on the server's own disks.
+            "source": stored.get(&id),
             // Those of them that have a picture: a film without artwork has none to put in the mosaic.
             "covers": pictures,
             "more": more,
         }));
     }
     Ok(out)
+}
+
+/// The collections whose films are all kept with one storage service, each with that service (`dropbox`): a show
+/// among them counts by its episodes. Nothing is looked at while no library has a folder at a service.
+fn stored_collections(conn: &rusqlite::Connection) -> rusqlite::Result<HashMap<i64, String>> {
+    let any: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM cloud_files)", [], |r| r.get(0))?;
+    if !any {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT ci.collection_id,
+                CASE WHEN COUNT(*)>0 AND COUNT(*)=COUNT(cs.id) AND MIN(cs.service)=MAX(cs.service) THEN MIN(cs.service) END
+           FROM collection_items ci
+           JOIN files f ON f.role='main' AND (f.item_id=ci.item_id OR f.item_id IN (SELECT e.id FROM items e WHERE e.root_id=ci.item_id))
+           LEFT JOIN cloud_files cf ON cf.path=f.path LEFT JOIN cloud_sources cs ON cs.id=cf.source_id
+          GROUP BY ci.collection_id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?;
+    Ok(rows.flatten().filter_map(|(id, service)| service.map(|s| (id, s))).collect())
 }
 
 /// Every collection's first four titles (by year, then title) that anyone may see and that are no copy of another
