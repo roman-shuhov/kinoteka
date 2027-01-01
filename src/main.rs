@@ -740,9 +740,9 @@ async fn run(cfg: Config, db: Arc<db::Db>, net_policy: access::NetPolicy) -> Res
                     }
                     Err(e) => tracing::warn!("could not look for TV shows beside the libraries: {}", e.message()),
                 }
-                // A film pinned from the calendar that the scan found for real: what was fetched for the pin goes to it.
+                // A film or a show pinned from the calendar that the scan found for real: what was fetched for the pin goes to it.
                 if let Err(e) = wanted::fold(&app) {
-                    tracing::warn!("pinned films could not be matched with the films found: {}", e.message());
+                    tracing::warn!("pinned titles could not be matched with those found: {}", e.message());
                 }
                 app.smart.touch();
                 if app.db.setting_bool("fetch.auto", false) && autofetch::possible(&app) {

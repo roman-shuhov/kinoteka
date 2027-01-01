@@ -199,6 +199,9 @@ MORE_VIDEOS.update({1001: [("baby1Traile", "Trailer", "Trailer")], 1003: [("elio
 # pinned one's: TMDB counts its films and its shows apart), and the shows of the people above: one she plays in, one
 # he created.
 COMING_SHOW = {"id": PINNED["id"], "en": "The Coming Show", "ru": "Грядущий сериал", "date": "2099-07-04", "rating": 8.1}
+# What a pin of the show pulls: its trailer and a featurette, and its theme music (kept apart from the film's, of the same number).
+SHOW_VIDEOS = [("showTrailrA", "Trailer", "Series Trailer"), ("showFeatrtA", "Featurette", "Behind the show")]
+SHOW_THEMES = {PINNED["id"]: "showThemeAA"}
 PEOPLE_SHOWS = {1: [(2001, "Parks and Recreation", "2009-04-09", 8.0, 5000, "Leslie Knope")],
                 2: [(2002, "A Created Show", "2021-03-03", 7.0, 800, None)]}
 # Trailers of the film above: an official one in English, and one dubbed in Russian that a fan uploaded.
@@ -272,6 +275,9 @@ def tmdb_answer(path, query):
                   "poster_path": f"/show-{i}.jpg", "character": role, "job": "Creator"}
                  for i, name, date, rating, votes, role in PEOPLE_SHOWS.get(int(parts[1]), [])]
         return {"id": int(parts[1]), "cast": shows if acting else [], "crew": [] if acting else shows + [dict(shows[0], id=2003, job="Editor")] if shows else []}
+    if parts[0] == "tv" and len(parts) == 3 and parts[2] == "videos" and parts[1] == str(COMING_SHOW["id"]):
+        return {"id": COMING_SHOW["id"], "results": [{"site": "YouTube", "key": key, "type": kind_, "name": name, "official": True, "size": 1080,
+                                                      "iso_639_1": "en"} for key, kind_, name in SHOW_VIDEOS]}
     if parts[0] == "tv" and len(parts) == 2 and parts[1] == str(COMING_SHOW["id"]):
         # A look at the show: everything at once, as a look at a film asks. It is rated for fourteen and up.
         return {"id": COMING_SHOW["id"], "name": COMING_SHOW[lang], "original_name": COMING_SHOW["en"], "first_air_date": COMING_SHOW["date"],
@@ -426,6 +432,9 @@ class StandIn(http.server.BaseHTTPRequestHandler):
         elif url.path.startswith("/themes/movies/themoviedb/") and url.path[26:-5].isdigit() and int(url.path[26:-5]) in THEMES:
             ident = int(url.path[26:-5])
             body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + THEMES[ident]}, 200
+        elif url.path.startswith("/themes/tv_shows/themoviedb/") and url.path[28:-5].isdigit() and int(url.path[28:-5]) in SHOW_THEMES:
+            ident = int(url.path[28:-5])
+            body, code = {"id": ident, "youtube_theme_url": "https://www.youtube.com/watch?v=" + SHOW_THEMES[ident]}, 200
         data = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -2734,6 +2743,56 @@ def main():
               and (named_shows.get("counts") or [{}])[0].get("tmdb") == 1 and any(q.get("query") == ["breaking"] for q in searched_shows),
               str(her_shows)[:300] + str(his_shows)[:200] + str(named_shows)[:200])
 
+        print("Films and shows together (second server)")
+        spans = f"{aired}-01-01..{aired}-12-31,2099-01-01..2099-12-31,2098-01-01..2098-12-31"
+        before = len(StandIn.asked)
+        apart = [call("GET", f"/calendar/counts?ranges={spans}{kind}", headers=home) for kind in ("", "&kind=show")]
+        asked_apart = len(StandIn.asked) - before
+        both_counted = call("GET", f"/calendar/counts?ranges={spans}&kind=all", headers=home)
+        asked_together = len(StandIn.asked) - before - asked_apart
+        summed = [[sum(c.get(what) or 0 for c in pair) for pair in zip(*(a.get("counts", []) for a in apart))] for what in ("tmdb", "own")]
+        check("asked for both, each stretch counts its films and its shows together, with nothing asked of TMDB again",
+              both_counted.get("kind") == "all" and both_counted.get("tmdb_note") is None and len(both_counted.get("counts", [])) == 3
+              and [c.get("tmdb") for c in both_counted.get("counts", [])] == summed[0] and [c.get("own") for c in both_counted.get("counts", [])] == summed[1]
+              and summed[0][1] > (apart[1]["counts"][1].get("tmdb") or 0) > 0 and sum(summed[1]) >= 2 and asked_together == 0,
+              str(both_counted)[:300] + str(summed) + str((asked_apart, asked_together)))
+        told_apart = [[(c.get("of") or {}).get(kind) for c in both_counted.get("counts", [])] for kind in ("movie", "show")]
+        check("…and beside each sum, its films and its shows apart; asked for one kind, there is nothing to tell apart",
+              told_apart == [[{"own": c.get("own"), "tmdb": c.get("tmdb")} for c in a.get("counts", [])] for a in apart]
+              and not any("of" in c for a in apart for c in a.get("counts", [])), str(told_apart)[:400])
+        each = {}
+        for y in (aired, year, "2099"):
+            of_films = call("GET", f"/calendar/films?from={y}-01-01&to={y}-12-31", headers=home)
+            of_shows = call("GET", f"/calendar/films?from={y}-01-01&to={y}-12-31&kind=show", headers=home)
+            of_both = call("GET", f"/calendar/films?from={y}-01-01&to={y}-12-31&kind=all", headers=home)
+            each[y] = (of_films, of_shows, of_both)
+        def as_listed(y):
+            of_films, of_shows, of_both = each[y]
+            wanted = sorted([("movie", f["tmdb"], f.get("item")) for f in of_films.get("films", [])] + [("show", f["tmdb"], f.get("item")) for f in of_shows.get("films", [])],
+                            key=lambda t: (t[0], t[1]))
+            got = sorted([(f.get("kind"), f["tmdb"], f.get("item")) for f in of_both.get("films", [])], key=lambda t: (t[0], t[1]))
+            return (of_both.get("kind") == "all" and got == wanted and of_both.get("count") == (of_films.get("count") or 0) + (of_shows.get("count") or 0)
+                    and of_both.get("counts") == {"movie": of_films.get("count"), "show": of_shows.get("count")}
+                    and "counts" not in of_films and "counts" not in of_shows
+                    and sorted(i["id"] for i in of_both.get("own", [])) == sorted([i["id"] for i in of_films.get("own", [])] + [i["id"] for i in of_shows.get("own", [])])
+                    and of_both.get("can_pin") is True and of_both.get("tmdb_note") is None)
+        kinds_mixed = {y: sorted({f.get("kind") for f in each[y][2].get("films", [])}) for y in each}
+        own_mixed = {y: sorted({i.get("kind") for i in each[y][2].get("own", [])}) for y in each}
+        check("…and lists them together, each title saying which it is: the films and the shows listed apart, no more and no less",
+              all(as_listed(y) for y in each) and ["movie", "show"] in kinds_mixed.values() and ["movie", "show"] in own_mixed.values()
+              and all(f.get("kind") == "movie" for f in each[aired][0].get("films", [])) and all(f.get("kind") == "show" for f in each[aired][1].get("films", [])),
+              str(kinds_mixed) + str(own_mixed) + str({y: [(f.get("kind"), f.get("tmdb")) for f in each[y][2].get("films", [])][:6] for y in each})[:500])
+        her_all = call("GET", "/calendar/films?from=2008-01-01&to=2009-12-31&actor=1&kind=all", headers=home)
+        her_counts = call("GET", "/calendar/counts?ranges=2008-01-01..2009-12-31&actor=1&kind=all", headers=home)
+        people_all = call("GET", "/calendar/people?q=amy&role=actor&kind=all", headers=home)
+        people_apart = [call("GET", f"/calendar/people?q=amy&role=actor{kind}", headers=home) for kind in ("", "&kind=show")]
+        of_amy = lambda answer: next((p.get("films", 0) for p in answer.get("people", []) if p.get("tmdb") == 1), 0)
+        check("an actor's films and shows together, and the library's count of both beside their name",
+              sorted((f.get("kind"), f.get("tmdb")) for f in her_all.get("films", [])) == [("movie", 1001), ("show", 2001)]
+              and her_all.get("count") == 2 and (her_counts.get("counts") or [{}])[0].get("tmdb") == 2
+              and of_amy(people_all) == of_amy(people_apart[0]) + of_amy(people_apart[1]) and of_amy(people_all) >= 1,
+              str(her_all)[:300] + str(her_counts)[:200] + str([of_amy(a) for a in [people_all] + people_apart]))
+
         print("A film pinned from the release calendar (second server)")
         movie_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "movies")
         check("pinning is refused to a stranger the server does not let in, and offered to whoever watches",
@@ -2898,6 +2957,108 @@ def main():
               and not os.path.exists(os.path.join(data2, "metadata", "items", str(repinned.get("item"))))
               and call("DELETE", f"/calendar/wanted/{real_film}", headers=home).get("http_error") == 404
               and call("GET", f"/items/{real_film}", headers=home).get("id") == real_film, str(unpinned))
+
+        print("A show pinned from the release calendar (second server)")
+        show_libs = sorted(l["id"] for l in call("GET", "/libraries", headers=home)["libraries"] if l["kind"] == "shows")
+        check("whoever may pin a film may pin a show, where there is a library of shows: the calendar says which of its titles may be pinned",
+              shows_listed.get("can_pin_shows") is True and shows_listed.get("can_pin") is False
+              and films_listed.get("can_pin_shows") is False and films_listed.get("can_pin") is True
+              and each["2099"][2].get("can_pin") is True and each["2099"][2].get("can_pin_shows") is True
+              and show_look.get("can_pin_shows") is True and glance.get("can_pin_shows") is False and len(show_libs) >= 1
+              and call("POST", "/calendar/wanted", {"tmdb": COMING_SHOW["id"], "kind": "show"}).get("http_error") in (401, 403),
+              str([shows_listed.get("can_pin_shows"), films_listed.get("can_pin_shows"), each["2099"][2].get("can_pin_shows"), show_look.get("can_pin_shows")]))
+        # The film of the same number is pinned beside it: TMDB counts its films and its shows apart, and so do the pins.
+        film_twin = call("POST", "/calendar/wanted", {"tmdb": PINNED["id"], "title": PINNED["en"], "date": PINNED["date"]}, headers=home)
+        pulls_done(film_twin.get("item", 0))
+        show_ready = call("GET", show_path, headers=home)
+        show_pinned = call("POST", "/calendar/wanted", {"tmdb": COMING_SHOW["id"], "kind": "show", "title": COMING_SHOW["en"], "date": COMING_SHOW["date"]},
+                           headers=home)
+        show_pin = show_pinned.get("item") or 0
+        show_jobs = pulls_done(show_pin)
+        show_page = call("GET", f"/items/{show_pin}", headers=home)
+        check("a show the library lacks is pinned from the calendar: a title in the first library of shows, with TMDB's details, and no season or episode",
+              show_pinned.get("created") is True and show_page.get("kind") == "show" and show_page.get("wanted") is True
+              and show_page.get("library_id") == show_libs[0] and show_page.get("tmdb_id") == COMING_SHOW["id"]
+              and show_page.get("title") in (COMING_SHOW["ru"], COMING_SHOW["en"]) and show_page.get("release_date") == COMING_SHOW["date"]
+              and show_page.get("year") == 2099 and show_page.get("rating") == COMING_SHOW["rating"] and show_page.get("fetched") is True
+              and not show_page.get("children_items") and not show_page.get("play_next") and bool(show_page.get("images", {}).get("poster")),
+              str(show_pinned) + str({k: show_page.get(k) for k in ("kind", "wanted", "library_id", "tmdb_id", "title", "release_date", "year", "rating", "fetched")}))
+        check("…with the trailer it was looked at with, its other videos and its theme music; the film of its number is another title with its own",
+              (show_ready.get("trailer") or {}).get("state") == "ready" and show_pinned.get("trailer_there") is True
+              and "youtube:showTrailrA" not in [j["key"] for j in show_jobs]
+              and media_of(show_pin) == (["youtube:showFeatrtA", "youtube:showTrailrA"], ["youtube:showThemeAA"])
+              and film_twin.get("created") is True and film_twin.get("item") != show_pin
+              and call("GET", f"/items/{film_twin.get('item')}", headers=home).get("kind") == "movie"
+              and media_of(film_twin.get("item", 0)) == (["youtube:pinFeatureA", "youtube:pinTrailerA"], ["youtube:pinThemeAAA"]),
+              str(show_pinned) + str(show_jobs)[:300] + str(film_twin))
+        show_again = call("POST", "/calendar/wanted", {"tmdb": COMING_SHOW["id"], "kind": "shows", "title": COMING_SHOW["en"]}, headers=home)
+        among_shows = [i for i in call("GET", f"/items?kind=show&library={show_libs[0]}&limit=200", headers=home)["items"] if i["id"] == show_pin]
+        on_shows = [f for f in call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31&kind=show", headers=home).get("films", []) if f.get("tmdb") == COMING_SHOW["id"]]
+        on_both = {f.get("kind"): f for f in call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31&kind=all", headers=home).get("films", [])
+                   if f.get("tmdb") == COMING_SHOW["id"]}
+        on_films = [f for f in call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31", headers=home).get("films", []) if f.get("tmdb") == PINNED["id"]]
+        look_after = call("GET", show_path, headers=home)
+        lucky = {i["id"] for _ in range(20) for i in call("GET", f"/items?kind=show&library={show_libs[0]}&sort=random&limit=1", headers=home)["items"]}
+        check("pinned again, it is the same title; it stands among the shows, said to be pinned, with the day it starts, and is never the pick at random",
+              show_again == {"item": show_pin, "created": False} and bool(among_shows) and among_shows[0].get("wanted") is True
+              and among_shows[0].get("release_date") == COMING_SHOW["date"] and show_pin not in lucky and len(lucky) >= 1, str(show_again) + str(among_shows)[:300])
+        check("on the calendar it is pinned among the shows and opens its page, of shows alone or with the films; the film of its number opens the film's",
+              bool(on_shows) and on_shows[0].get("item") == show_pin and on_shows[0].get("pinned") is True
+              and (on_both.get("show") or {}).get("item") == show_pin and (on_both.get("show") or {}).get("pinned") is True
+              and (on_both.get("movie") or {}).get("item") == film_twin.get("item") and (on_both.get("movie") or {}).get("pinned") is True
+              and bool(on_films) and on_films[0].get("item") == film_twin.get("item")
+              and look_after.get("item") == show_pin and look_after.get("pinned") is True and (look_after.get("trailer") or {}).get("state") == "none",
+              str(on_shows)[:200] + str(on_both)[:400] + str(look_after)[:200])
+        call("POST", f"/libraries/{show_libs[0]}/scan", {}, headers=home)
+        time.sleep(0.5)
+        scans_done()
+        show_clip_of = [f for f in call("GET", f"/items/{show_pin}", headers=home).get("extras", []) if f.get("origin") == "youtube:showTrailrA"]
+        show_played = call("POST", f"/files/{show_clip_of[0]['id']}/playback", {"caps": WEB}, headers=home) if show_clip_of else {}
+        show_told = call("POST", f"/items/{show_pin}/progress", {"position": 2.0, "duration": 2.0, "event": "ended"}, headers=home)
+        check("a scan of its library leaves it be, its trailer plays, and what a player tells of it counts for nothing",
+              call("GET", f"/items/{show_pin}", headers=home).get("wanted") is True and bool(show_played.get("url")) and show_told.get("played") is False,
+              str(show_played)[:200] + str(show_told))
+        show_unpinned = call("DELETE", f"/calendar/wanted/{show_pin}", headers=home)
+        show_gone = call("GET", f"/items/{show_pin}", headers=home).get("http_error")
+        film_stays = call("GET", f"/items/{film_twin.get('item')}", headers=home).get("wanted")
+        show_anew = call("POST", "/calendar/wanted", {"tmdb": COMING_SHOW["id"], "kind": "show", "title": COMING_SHOW["en"], "date": COMING_SHOW["date"]}, headers=home)
+        show_pin2 = show_anew.get("item") or 0
+        pulls_done(show_pin2)
+        check("unpinned, it goes, with what was fetched for it, and the film of its number stays pinned; pinned anew, it is a title of its own",
+              show_unpinned.get("ok") is True and show_gone == 404 and film_stays is True
+              and not os.path.exists(os.path.join(data2, "metadata", "items", str(show_pin)))
+              and show_anew.get("created") is True and show_pin2 > max(show_pin, film_twin.get("item", 0))
+              and media_of(show_pin2) == (["youtube:showFeatrtA", "youtube:showTrailrA"], ["youtube:showThemeAA"]), str(show_unpinned) + str(show_anew))
+        # The show itself comes, into another library, its folder saying no year and not fetched yet: found by its name.
+        place("coming/The Coming Show/Season 01/The Coming Show S01E01.mkv")
+        place("coming/The Coming Show/Season 01/The Coming Show S01E02.mkv")
+        show_came = call("POST", "/libraries", {"name": "Пришедшие сериалы", "kind": "shows", "paths": [os.path.join(cyr, "coming")]}, headers=home)
+        show_came_id = show_came.get("id") or show_came.get("library", {}).get("id")
+        scans_done()
+        for _ in range(100):
+            if call("GET", f"/items/{show_pin2}", headers=home).get("http_error") == 404:
+                break
+            time.sleep(0.2)
+        came_shows = call("GET", f"/items?kind=show&library={show_came_id}", headers=home).get("items", [])
+        real_show = call("GET", f"/items/{came_shows[0]['id']}", headers=home) if came_shows else {}
+        show_moved = [f for f in real_show.get("extras", []) if f.get("origin") == "youtube:showTrailrA"]
+        show_moved_plays = call("GET", f"/files/{show_moved[0]['id']}/stream", headers={**home, "Range": "bytes=0-99"}, raw=True)[0] if show_moved else 0
+        on_shows_now = [f for f in call("GET", "/calendar/films?from=2099-01-01&to=2099-12-31&kind=show", headers=home).get("films", []) if f.get("tmdb") == COMING_SHOW["id"]]
+        check("when the show itself comes, the pin goes into it: its trailers, extras and theme move over, and it is fetched as the pin was",
+              call("GET", f"/items/{show_pin2}", headers=home).get("http_error") == 404 and real_show.get("tmdb_id") == COMING_SHOW["id"]
+              and not real_show.get("wanted") and len(real_show.get("children_items") or []) == 1
+              and media_of(real_show.get("id", 0)) == (["youtube:showFeatrtA", "youtube:showTrailrA"], ["youtube:showThemeAA"]) and show_moved_plays in (200, 206)
+              and not os.path.exists(os.path.join(data2, "metadata", "items", str(show_pin2)))
+              and bool(on_shows_now) and on_shows_now[0].get("item") == real_show.get("id") and on_shows_now[0].get("pinned") is False,
+              str(real_show)[:400] + str(on_shows_now)[:200])
+        show_once_more = call("POST", "/calendar/wanted", {"tmdb": COMING_SHOW["id"], "kind": "show", "title": COMING_SHOW["en"]}, headers=home)
+        check("a show the library has is not pinned over, and is not unpinned; the film of its number is still the film's pin",
+              show_once_more == {"item": real_show.get("id"), "created": False}
+              and call("DELETE", f"/calendar/wanted/{real_show.get('id')}", headers=home).get("http_error") == 404
+              and call("GET", f"/items/{real_show.get('id')}", headers=home).get("id") == real_show.get("id")
+              and call("GET", f"/items/{film_twin.get('item')}", headers=home).get("wanted") is True, str(show_once_more))
+        call("DELETE", f"/libraries/{show_came_id}", headers=home)
+        call("DELETE", f"/calendar/wanted/{film_twin.get('item')}", headers=home)
 
         print("The home's address: the router left alone unless asked, the internet asked once at a press (second server)")
         reach = lambda: call("GET", "/access", headers=home).get("from_outside", {})

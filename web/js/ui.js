@@ -246,6 +246,8 @@ export function posterCard(it, opts = {}) {
   const art = h('div', { class: 'art' },
     it.images.poster ? img(it.images.poster, { widths: [240, 320, 480], sizes: '(max-width: 700px) 30vw, 13vw', alt: '' }) : noPoster(it, title),
     series || wanted ? null : progressBar(it), series || wanted ? null : playedMark(it), score ? scoreBadge(score) : null, series ? null : lockMark(it),
+    // Among films, a show says that it is one.
+    opts.kindMark && it.kind === 'show' && !series ? kindMark() : null,
     wanted ? wantedBadge(it) : null);
   const sub = opts.sub !== undefined ? opts.sub
     : series ? tn(series.count, '{0} film', '{0} films')
@@ -260,12 +262,20 @@ export function posterCard(it, opts = {}) {
       onclick: (e) => opts.onFetch(it, e.currentTarget) }, icon('fetch'), h('span', {}, 'TMDB')));
 }
 
-/** What a pinned film's poster says: only trailers and extras are here, and the day the film comes out (or came out). */
+/** What tells a show from the films around it, on its poster. */
+export function kindMark() {
+  return h('span', { class: 'kind-mark' }, icon('show'), h('span', {}, t('TV show')));
+}
+
+/**
+ * What a pinned film's poster says: only trailers and extras are here, and the day the film comes out (or came out).
+ * A pinned show's says the day it starts (or started).
+ */
 export function wantedBadge(it) {
   const day = fmt.isoDay(it.release_date);
   const coming = it.release_date && it.release_date.slice(0, 10) > new Date().toISOString().slice(0, 10);
-  return h('span', { class: `wanted-badge${coming ? ' coming' : ''}` },
-    h('b', {}, t('Trailers only')), day ? h('span', {}, coming ? t('Comes out {0}', day) : t('Out {0}', day)) : null);
+  const when = !day ? null : it.kind === 'show' ? (coming ? t('Starts {0}', day) : t('Started {0}', day)) : coming ? t('Comes out {0}', day) : t('Out {0}', day);
+  return h('span', { class: `wanted-badge${coming ? ' coming' : ''}` }, h('b', {}, t('Trailers only')), when ? h('span', {}, when) : null);
 }
 
 /** A title that asks for the adult PIN before it plays: a lock in a corner of its picture. */

@@ -288,4 +288,29 @@ h1 { font-size: 3.3rem; line-height: 1.06; font-weight: 600; letter-spacing: -.0
 .tile.ghost .name { color: #a9b8ab; }
 .online-mark { position: absolute; left: .6rem; top: .6rem; padding: .2rem .7rem; border-radius: 1rem; background: #d9b76c; color: #221904;
   font-size: 1rem; font-weight: 600; }
+/* The calendar's films and shows each have a switch: one that is on says so with a tick. */
+.kinds .chip.now:before { content: "\2713"; margin-right: .5rem; color: #d9b76c; }
+/* A show listed among films says that it is one, in a corner of its poster. */
+.kind-mark { position: absolute; right: .5rem; top: .5rem; padding: .15rem .6rem; border-radius: .35rem; background: #f1e9d6; color: #0b1612;
+  font-size: .95rem; font-weight: 600; box-shadow: 0 .1rem .4rem rgba(0, 0, 0, .45); }
+.note.behind { margin: 0 .9rem 1.2rem; font-size: 1.25rem; color: #d9b76c; }
+/* A look at a title of the calendar: its backdrop, and then its trailer, behind what TMDB tells of it. */
+.look .stage { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: #0b1612; }
+.look .stage img, .look .stage video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.look .stage img { object-fit: cover; opacity: .34; }
+.look .stage video { object-fit: contain; background: #000; }
+.look .stage:after { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+  background: -webkit-linear-gradient(left, rgba(11, 22, 18, .97), rgba(11, 22, 18, .9) 40%, rgba(11, 22, 18, .35) 72%, rgba(11, 22, 18, 0));
+  background: linear-gradient(to right, rgba(11, 22, 18, .97), rgba(11, 22, 18, .9) 40%, rgba(11, 22, 18, .35) 72%, rgba(11, 22, 18, 0)); }
+.look .info { max-width: 40rem; }
+.look .original { font-size: 1.3rem; color: #a9b8ab; margin: -.3rem 0 .7rem; }
+.look .people { font-size: 1.2rem; color: #d6cdb8; margin: -.5rem 0 1.1rem; }
+.look .story { -webkit-line-clamp: 4; max-height: 7.6rem; }
+.look-status { font-size: 1.2rem; color: #d9b76c; margin-bottom: 1.1rem; max-width: 34rem; }
+.look-status .bar { display: none; height: .3rem; margin-top: .5rem; border-radius: .2rem; background: rgba(241, 233, 214, .18); overflow: hidden; }
+.look-status.busy .bar { display: block; }
+.look-status .bar i { display: block; height: 100%; width: 0; background: #d9b76c; -webkit-transition: width .6s; transition: width .6s; }
+/* Full screen: the trailer alone. */
+.look.full .view { display: none; }
+.look.full .stage:after { display: none; }
 .sheet.ask p { white-space: pre-line; }

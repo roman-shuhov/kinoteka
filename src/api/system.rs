@@ -85,7 +85,7 @@ pub async fn info(State(app): State<AppState>) -> Result<Json<Value>> {
             "tmdb_logo": super::WebAssets::get("tmdb.svg").is_some(),
             "counts": {
                 "movies": count("SELECT COUNT(*) FROM items WHERE kind='movie' AND wanted=0"),
-                "shows": count("SELECT COUNT(*) FROM items WHERE kind='show'"),
+                "shows": count("SELECT COUNT(*) FROM items WHERE kind='show' AND wanted=0"),
                 "episodes": count("SELECT COUNT(*) FROM items WHERE kind='episode'"),
                 "photos": count("SELECT COUNT(*) FROM items WHERE kind='photo'"),
                 "videos": count("SELECT COUNT(*) FROM items WHERE kind='video'"),

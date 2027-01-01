@@ -667,12 +667,17 @@ function collectionLinks(item) {
 /**
  * On the page of a film pinned from the release calendar: before anything else, that only its trailers and extras are
  * here and when the film comes out; for the owner, a press to unpin it. While its trailers are still being fetched the
- * page looks again now and then, for a few minutes.
+ * page looks again now and then, for a few minutes. On a pinned show's page the same, of the show and the day it starts.
  */
 function wantedNote(item, ctx) {
   if (!item.wanted) return null;
   const day = fmt.isoDay(item.release_date);
   const coming = item.release_date && item.release_date.slice(0, 10) > new Date().toISOString().slice(0, 10);
+  const itself = item.kind === 'show'
+    ? (day ? (coming ? t('The show itself starts {0}, and is not in your library.', day) : t('The show itself started {0}, and is not in your library.', day))
+      : t('The show itself is not in your library.'))
+    : day ? (coming ? t('The film itself comes out {0}, and is not in your library.', day) : t('The film itself came out {0}, and is not in your library.', day))
+      : t('The film itself is not in your library.');
   const waiting = !item.extras.length && !(item.music || []).length;
   if (waiting) {
     const tries = (wantedNote.tries[item.id] = (wantedNote.tries[item.id] || 0) + 1);
@@ -681,9 +686,7 @@ function wantedNote(item, ctx) {
   return h('div', { class: 'wanted-note', role: 'note' }, icon('clapper'),
     h('div', {},
       h('b', {}, t('Only its trailers and extras are here')),
-      h('p', {}, [day ? (coming ? t('The film itself comes out {0}, and is not in your library.', day) : t('The film itself came out {0}, and is not in your library.', day))
-        : t('The film itself is not in your library.'),
-      waiting ? t('Its trailers and extras are on their way: they show up here as they come.') : null].filter(Boolean).join(' '))),
+      h('p', {}, [itself, waiting ? t('Its trailers and extras are on their way: they show up here as they come.') : null].filter(Boolean).join(' '))),
     // Whoever may pin may unpin; the public demo has no pins.
     !who.demo ? h('button', { class: 'btn small', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
       await api.del(`/calendar/wanted/${item.id}`);
@@ -761,19 +764,28 @@ function showPage(ctx, show, wantedSeason) {
     if (season.overview) list.prepend(h('p', { class: 'lede', style: { marginBottom: '.8rem' } }, season.overview));
   }
 
+  // A show pinned from the calendar has no episode to play: its page offers the first of its trailers, as a pinned film's does.
+  const wanted = show.wanted;
+  const trailer = wanted ? (show.extras || []).find((f) => f.extra_type === 'trailer') : null;
+  const starts = wanted && show.release_date && show.release_date.slice(0, 10) > new Date().toISOString().slice(0, 10);
   const page = h('div', {},
     hiddenNote(show, ctx),
     hero(show, {
+      extra: wanted ? 'wanted' : null,
       body: [
+        wantedNote(show, ctx),
         show.tagline ? h('p', { class: 'tagline' }, show.tagline) : null,
-        facts([[t('Year'), show.year], [t('Seasons'), seasons.filter((s) => s.index > 0).length || null], [t('Rated'), rated(show)],
-          [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
-        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null, fetchNowButton(show, ctx), watchedButton(show, ctx), moreButton(show, ctx), hideButton(show, ctx)),
+        facts([[t('Year'), show.year], wanted ? [starts ? t('Starts') : t('Started'), fmt.isoDay(show.release_date)] : [t('Seasons'), seasons.filter((s) => s.index > 0).length || null],
+          [t('Rated'), rated(show)], [t('Score'), show.rating ? show.rating.toFixed(1) : null], [t('Network'), show.studio]]),
+        h('div', { class: 'btn-row' }, next ? playButtons(show, ctx, next) : null,
+          trailer ? h('button', { class: 'btn primary', type: 'button', onclick: () => play(show, { fileId: trailer.id }) }, icon('play'), t('Trailer')) : null,
+          fetchNowButton(show, ctx), wanted ? null : watchedButton(show, ctx), moreButton(show, ctx), hideButton(show, ctx)),
         show.overview ? h('p', { class: 'overview' }, show.overview) : null,
         collectionLinks(show),
       ],
     }),
-    h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, t('Episodes')), list),
+    wanted && !seasons.length ? null
+      : h('section', { class: 'section' }, seasons.length > 1 ? h('div', { style: { marginBottom: '1rem', overflowX: 'auto' } }, tabs) : h('h2', {}, t('Episodes')), list),
     // What is still to air on television, of a show recorded every week: greyed, a press away from its channel.
     show.airings && show.airings.length ? h('section', { class: 'section flush airings' }, h('h2', {}, t('Coming up on TV')), h('div', { class: 'scroller' }, airingCards(show.airings))) : null,
     extrasSection(show, ctx), music(show, ctx), peopleSection(show));
@@ -815,7 +827,8 @@ export async function collectionsView(ctx) {
   // A TV show is a collection too, of its episodes: the shows stand here as a group of their own.
   const [{ collections }, shows] = await Promise.all([
     api.get('/collections'),
-    api.get(`/items${api.query({ kind: 'show', sort: 'title', limit: 500 })}`).then((r) => r.items, () => []),
+    // (One pinned from the calendar has no episodes to be a collection of.)
+    api.get(`/items${api.query({ kind: 'show', sort: 'title', limit: 500 })}`).then((r) => r.items.filter((it) => !it.wanted), () => []),
   ]);
   const page = h('div', { class: 'page' },
     h('div', { class: 'page-head' }, h('h1', {}, t('Collections'), h('span', { class: 'count' }, String(collections.length + shows.length))),

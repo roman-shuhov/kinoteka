@@ -9,6 +9,10 @@
 //! that first aired in it, TMDB's and the library's own, narrowed down the same ways. A show is looked at like a
 //! film, trailer and all; it is not pinned (a pin is a film's), and a country means where a show was made, since a
 //! show has no day of its own in each country's cinemas.
+//!
+//! Asked for both (`kind=all`), a stretch counts and lists its films and its shows together, each title saying which
+//! it is. TMDB and the library are asked a kind at a time, exactly as for that kind alone, so nothing more is kept
+//! and nothing is asked twice by whoever looks at the films, then at the shows, then at both.
 
 use super::{blocking, AppState};
 use crate::auth::Who;
@@ -55,7 +59,7 @@ pub struct Filters {
     /// Words of a title.
     #[serde(default)]
     q: Option<String>,
-    /// `show` for the calendar of shows; films without it.
+    /// `show` for the calendar of shows, `all` for films and shows together; films without it.
     #[serde(default)]
     kind: Option<String>,
 }
@@ -76,6 +80,34 @@ fn word_of(of: Kind) -> &'static str {
     }
 }
 
+/// The kinds a calendar is of, as a query string says it: films and shows together for `all` (or `both`), and
+/// otherwise the one kind `kind_of` reads. Films come first: they are what the calendar was made for.
+fn kinds_of(text: Option<&str>) -> &'static [Kind] {
+    match text.map(str::trim) {
+        Some("all" | "both") => &[Kind::Movie, Kind::Tv],
+        other => match kind_of(other) {
+            Kind::Movie => &[Kind::Movie],
+            Kind::Tv => &[Kind::Tv],
+        },
+    }
+}
+
+/// The word for what an answer is of: a kind's own, or `all` for films and shows together.
+fn word_of_all(kinds: &[Kind]) -> &'static str {
+    match kinds {
+        [one] => word_of(*one),
+        _ => "all",
+    }
+}
+
+/// Two counts as one: their sum, or the one there is where the other could not be had.
+fn together(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
+}
+
 /// The number a look at a title goes by where trailers are pulled (`pull::PullManager::look_at`): TMDB's own for a
 /// film, and the same below nought for a show, since TMDB counts its films and its shows apart.
 fn look_of(of: Kind, tmdb: i64) -> i64 {
@@ -86,9 +118,19 @@ fn look_of(of: Kind, tmdb: i64) -> i64 {
 }
 
 impl Filters {
-    /// Films, or shows.
+    /// Films, or shows: of filters that are of one kind (see `only`).
     fn of(&self) -> Kind {
         kind_of(self.kind.as_deref())
+    }
+
+    /// Films, shows, or both together.
+    fn kinds(&self) -> &'static [Kind] {
+        kinds_of(self.kind.as_deref())
+    }
+
+    /// The same filters of one kind alone: TMDB and the library are asked a kind at a time.
+    fn only(&self, of: Kind) -> Filters {
+        Filters { kind: Some(word_of(of).to_string()), ..self.clone() }
     }
 
     fn region(&self) -> Option<String> {
@@ -413,19 +455,39 @@ pub struct CountsQuery {
 /// How many films came out in each stretch asked: `tmdb`, TMDB's count (rough, and `null` where it could not be
 /// asked), and `own`, the library's; narrowed down as `Filters` say. `country` is the country whose dates were gone
 /// by, `null` where films go by the day they first came out anywhere. Asked for shows (`kind=show`), how many first
-/// aired in each stretch, and `country` is where those counted were made.
+/// aired in each stretch, and `country` is where those counted were made. Asked for both (`kind=all`), the films and
+/// the shows of each stretch added up, with each kind's own numbers beside the sum (`of`: `movie` and `show`, each
+/// with `own` and `tmdb`); where TMDB could be asked about one kind only, that kind's count with the note.
 pub async fn counts(State(app): State<AppState>, Query(q): Query<CountsQuery>) -> Result<Json<Value>> {
     let ranges = ranges(&q.ranges)?;
     let filters = q.filters;
-    let own = blocking(|| -> Result<Vec<i64>> { Ok(own_counts(&*app.db.get()?, &ranges, &filters)?) })?;
-    let (app2, asked, f) = (app.clone(), ranges.clone(), filters.clone());
-    let (tmdb, note) = tokio::task::spawn_blocking(move || tmdb_counts(&app2, &asked, &f)).await?;
+    let kinds = filters.kinds();
+    // A kind at a time; of both, each stretch's films and shows are added up, and told apart beside the sum.
+    let mut each: Vec<(Kind, Vec<i64>, Vec<Option<i64>>)> = Vec::new();
+    let mut note = None;
+    for &of in kinds {
+        let f = filters.only(of);
+        let own = blocking(|| -> Result<Vec<i64>> { Ok(own_counts(&*app.db.get()?, &ranges, &f)?) })?;
+        let (app2, asked) = (app.clone(), ranges.clone());
+        let (tmdb, said) = tokio::task::spawn_blocking(move || tmdb_counts(&app2, &asked, &f)).await?;
+        each.push((of, own, tmdb));
+        note = note.or(said);
+    }
     let counts: Vec<Value> = ranges
         .iter()
-        .zip(own.iter().zip(tmdb.iter()))
-        .map(|((from, to), (own, tmdb))| json!({ "from": from, "to": to, "own": own, "tmdb": tmdb }))
+        .enumerate()
+        .map(|(n, (from, to))| {
+            let own: i64 = each.iter().map(|(_, own, _)| own[n]).sum();
+            let tmdb = each.iter().fold(None, |sum, (_, _, tmdb)| together(sum, tmdb[n]));
+            let mut count = json!({ "from": from, "to": to, "own": own, "tmdb": tmdb });
+            if each.len() > 1 {
+                count["of"] =
+                    each.iter().map(|(of, own, tmdb)| (word_of(*of).to_string(), json!({ "own": own[n], "tmdb": tmdb[n] }))).collect();
+            }
+            count
+        })
         .collect();
-    Ok(Json(json!({ "kind": word_of(filters.of()), "counts": counts, "tmdb_note": note, "country": filters.dates_of() })))
+    Ok(Json(json!({ "kind": word_of_all(kinds), "counts": counts, "tmdb_note": note, "country": filters.dates_of() })))
 }
 
 #[derive(Deserialize)]
@@ -444,16 +506,22 @@ pub struct PinFilm {
     title: Option<String>,
     #[serde(default)]
     date: Option<String>,
+    /// `show` to pin a show; a film without it.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// `POST /calendar/wanted`: pins a film of the calendar the library does not have, so that it opens like one of the
 /// library's: TMDB's details, artwork and cast, and its trailers, extras and theme music fetched at once (see
 /// `wanted`). Answers its title's `item`; a film the library has already is answered with that one (`created: false`).
+/// With `"kind": "show"`, a show, pinned among the shows.
 pub async fn pin_film(State(app): State<AppState>, Extension(who): Extension<Who>, Json(b): Json<PinFilm>) -> Result<Json<Value>> {
     who.not_a_guest()?;
     let app2 = app.clone();
-    let out = tokio::task::spawn_blocking(move || crate::wanted::pin(&app2, b.tmdb, b.title.as_deref().unwrap_or(""), b.date.as_deref()))
-        .await??;
+    let of = kind_of(b.kind.as_deref());
+    let out =
+        tokio::task::spawn_blocking(move || crate::wanted::pin(&app2, of, b.tmdb, b.title.as_deref().unwrap_or(""), b.date.as_deref()))
+            .await??;
     // The collections that keep to a search, and the series TMDB puts it in, see it.
     app.smart.touch();
     Ok(Json(out))
@@ -467,89 +535,129 @@ pub async fn unpin_film(State(app): State<AppState>, Extension(who): Extension<W
     Ok(Json(json!({ "ok": true })))
 }
 
+/// One kind's titles of a stretch as TMDB has them, the best known first, and how many it knows in all: someone's, or
+/// a title's, from their list (`listed_films`), and otherwise the first pages of all TMDB lists for the stretch, kept
+/// a while. `f` is of one kind (`Filters::only`).
+fn stretch_titles(app: &AppState, f: &Filters, from: &str, to: &str, lang: &str) -> Result<(Vec<Value>, Option<i64>)> {
+    if f.listed() {
+        // Someone's films, or a title's: those of the stretch, the best known first.
+        let list = listed_films(app, f, lang)?;
+        let mut films: Vec<Value> = in_stretch(&list, from, to).cloned().collect();
+        let total = films.len() as i64;
+        films.sort_by_key(|v| std::cmp::Reverse(v["vote_count"].as_i64().unwrap_or(0)));
+        films.truncate(MOST_LISTED);
+        return Ok((films, Some(total)));
+    }
+    let region = f.region();
+    let key = format!("films:{from}:{to}:{lang}:{}", f.key());
+    let answer = match kept(&key) {
+        Some(v) => v,
+        None => {
+            let tmdb = Tmdb::from_settings(&app.cfg, &app.db)?.in_language(lang);
+            let mut list: Vec<Value> = Vec::new();
+            let mut total = None;
+            for page in 1..=FILM_PAGES {
+                let v = stretch_of(&tmdb, f.of(), from, to, region.as_deref(), page)?;
+                total = total.or(v["total_results"].as_i64());
+                let results = v["results"].as_array().cloned().unwrap_or_default();
+                let last = results.is_empty() || v["total_pages"].as_u64().unwrap_or(1) <= u64::from(page);
+                list.extend(results);
+                if last {
+                    break;
+                }
+            }
+            let v = json!({ "results": list, "total": total });
+            keep(key, to, v.clone());
+            v
+        }
+    };
+    Ok((answer["results"].as_array().cloned().unwrap_or_default(), answer["total"].as_i64()))
+}
+
 /// The films of a stretch: the library's own (`own`, in the order they came out) and TMDB's best known
 /// (`films`, each with the library's title where the library has it), with how many TMDB knows in all. Asked for
 /// shows (`kind=show`), the shows that first aired in it, told the same way; `kind` says which the answer is of.
+/// Asked for both (`kind=all`), the films and the shows together, the best known of either first: every title of
+/// `films` says its own `kind`, as the library's do, and `count` is of both, with each kind's own beside it
+/// (`counts`: `movie` and `show`).
 pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, Query(q): Query<FilmsQuery>) -> Result<Json<Value>> {
     let (from, to) = match (day(&q.from), day(&q.to)) {
         (Some(from), Some(to)) if from <= to => (from, to),
         _ => return Err(AppError::bad("from and to are days, YYYY-MM-DD, the first not after the second")),
     };
     let filters = q.filters;
-    let of = filters.of();
+    let kinds = filters.kinds();
     let own = blocking(|| -> Result<Vec<model::ItemSummary>> {
         let c = app.db.get()?;
         let [actor, director, like] = filters.own_args();
+        let either: Vec<String> = kinds.iter().map(|&of| format!("({})", own_condition(of))).collect();
         Ok(model::select_items(
             &c,
-            &format!("WHERE {} ORDER BY COALESCE(i.release_date, printf('%04d-12-31', i.year)), i.sort_title", own_condition(of)),
+            &format!("WHERE ({}) ORDER BY COALESCE(i.release_date, printf('%04d-12-31', i.year)), i.sort_title", either.join(" OR ")),
             &[from.clone().into(), to.clone().into(), actor, director, like],
         )?)
     })?;
     let (app2, f, t, filters2) = (app.clone(), from.clone(), to.clone(), filters.clone());
-    let asked = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Option<i64>)> {
+    // A kind at a time, as for that kind alone. Of both, what one kind could not be asked is said, and the other stays.
+    let (mut list, totals, note) = tokio::task::spawn_blocking(move || {
         let lang = language(&app2);
-        if filters2.listed() {
-            // Someone's films, or a title's: those of the stretch, the best known first.
-            let list = listed_films(&app2, &filters2, &lang)?;
-            let mut films: Vec<Value> = in_stretch(&list, &f, &t).cloned().collect();
-            let total = films.len() as i64;
-            films.sort_by_key(|v| std::cmp::Reverse(v["vote_count"].as_i64().unwrap_or(0)));
-            films.truncate(MOST_LISTED);
-            return Ok((films, Some(total)));
-        }
-        let region = filters2.region();
-        let key = format!("films:{f}:{t}:{lang}:{}", filters2.key());
-        let answer = match kept(&key) {
-            Some(v) => v,
-            None => {
-                let tmdb = Tmdb::from_settings(&app2.cfg, &app2.db)?.in_language(&lang);
-                let mut list: Vec<Value> = Vec::new();
-                let mut total = None;
-                for page in 1..=FILM_PAGES {
-                    let v = stretch_of(&tmdb, of, &f, &t, region.as_deref(), page)?;
-                    total = total.or(v["total_results"].as_i64());
-                    let results = v["results"].as_array().cloned().unwrap_or_default();
-                    let last = results.is_empty() || v["total_pages"].as_u64().unwrap_or(1) <= u64::from(page);
-                    list.extend(results);
-                    if last {
-                        break;
-                    }
+        let mut list: Vec<(Kind, Value)> = Vec::new();
+        let (mut totals, mut note) = (Vec::new(), None);
+        for &of in kinds {
+            match stretch_titles(&app2, &filters2.only(of), &f, &t, &lang) {
+                Ok((titles, count)) => {
+                    list.extend(titles.into_iter().map(|title| (of, title)));
+                    totals.push((of, count));
                 }
-                let v = json!({ "results": list, "total": total });
-                keep(key, &t, v.clone());
-                v
+                Err(e) => {
+                    totals.push((of, None));
+                    note = Some(e.message());
+                }
             }
-        };
-        Ok((answer["results"].as_array().cloned().unwrap_or_default(), answer["total"].as_i64()))
+        }
+        (list, totals, note)
     })
     .await?;
-    let (list, total, note) = match asked {
-        Ok((list, total)) => (list, total, None),
-        Err(e) => (Vec::new(), None, Some(e.message())),
-    };
+    let total = totals.iter().fold(None, |sum, (_, count)| together(sum, *count));
+    if kinds.len() > 1 {
+        // Together, the best known of either first, as each kind's own list goes: by TMDB's own measure of it where
+        // the stretch is all TMDB knows, and by how many rated it where it is someone's list, or a title's.
+        if filters.listed() {
+            list.sort_by_key(|(_, v)| std::cmp::Reverse(v["vote_count"].as_i64().unwrap_or(0)));
+        } else {
+            let known = |v: &Value| v["popularity"].as_f64().unwrap_or(0.0);
+            list.sort_by(|(_, a), (_, b)| known(b).partial_cmp(&known(a)).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
     // Which of TMDB's films the library has, or has pinned: those open their page. A pinned film is not the library's
-    // own: it stays among TMDB's, marked as pinned. (TMDB counts its films and its shows apart, so the kind is asked.)
-    let ids: Vec<i64> = list.iter().filter_map(|f| f["id"].as_i64()).collect();
-    let mine: HashMap<i64, (i64, bool)> = blocking(|| -> Result<HashMap<i64, (i64, bool)>> {
-        let c = app.db.get()?;
-        let mut stmt = c.prepare(&format!(
-            "SELECT i.tmdb_id, i.id, i.wanted FROM items i
-             WHERE i.kind='{}' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))
-             ORDER BY i.wanted DESC",
-            word_of(of),
-            model::not_a_copy("i")
-        ))?;
-        let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+    // own: it stays among TMDB's, marked as pinned. (TMDB counts its films and its shows apart, so each kind is asked
+    // about by itself.)
+    let mut mine: HashMap<(&'static str, i64), (i64, bool)> = HashMap::new();
+    for &of in kinds {
+        let ids: Vec<i64> = list.iter().filter(|(kind, _)| *kind == of).filter_map(|(_, f)| f["id"].as_i64()).collect();
+        let found = blocking(|| -> Result<Vec<(i64, (i64, bool))>> {
+            let c = app.db.get()?;
+            let mut stmt = c.prepare(&format!(
+                "SELECT i.tmdb_id, i.id, i.wanted FROM items i
+                 WHERE i.kind='{}' AND i.hidden=0 AND {} AND i.tmdb_id IN (SELECT value FROM json_each(?1))
+                 ORDER BY i.wanted DESC",
+                word_of(of),
+                model::not_a_copy("i")
+            ))?;
+            let rows = stmt.query_map([serde_json::to_string(&ids).unwrap_or_default()], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
         // A film the library has for real wins over its pin: later rows replace earlier ones.
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    })?;
+        mine.extend(found.into_iter().map(|(tmdb, title)| ((word_of(of), tmdb), title)));
+    }
     let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let films: Vec<Value> = list
         .iter()
-        .filter_map(|f| {
+        .filter_map(|(of, f)| {
             let id = f["id"].as_i64()?;
+            let mine = mine.get(&(word_of(*of), id));
             Some(json!({
+                "kind": word_of(*of),
                 "tmdb": id,
                 "title": text(&f["title"]).or_else(|| text(&f["original_title"]))?,
                 "original_title": text(&f["original_title"]),
@@ -559,18 +667,35 @@ pub async fn films(State(app): State<AppState>, Extension(who): Extension<Who>, 
                 "votes": f["vote_count"].as_i64().unwrap_or(0),
                 "poster": f["poster_path"].as_str().filter(|p| crate::tmdb::valid_image_path(p))
                     .map(|p| format!("/api/v1/calendar/picture?path={}", crate::util::url_encode(p))),
-                "item": mine.get(&id).map(|(item, _)| item),
-                "pinned": mine.get(&id).is_some_and(|(_, pinned)| *pinned),
+                "item": mine.map(|(item, _)| item),
+                "pinned": mine.is_some_and(|(_, pinned)| *pinned),
             }))
         })
         .collect();
-    Ok(Json(json!({
-        "kind": word_of(of),
+    let mut answer = json!({
+        "kind": word_of_all(kinds),
         "from": from, "to": to, "own": own, "films": films, "count": total, "tmdb_note": note, "country": filters.dates_of(),
         // Whoever may watch may pin one of these films, but a guest's phone, and where nothing may be fetched (offline, or
-        // the public demo). A show is not pinned: a pin is a film's.
-        "can_pin": of == Kind::Movie && !app.cfg.offline && !who.is_guest(),
-    })))
+        // the public demo). Said of the films among them: a client from before shows could be pinned asks for a pin
+        // without saying of what, and would get the film of a show's number.
+        "can_pin": kinds.contains(&Kind::Movie) && !app.cfg.offline && !who.is_guest(),
+        // And one of these shows, where there is a library of shows to pin it in.
+        "can_pin_shows": kinds.contains(&Kind::Tv) && may_pin_shows(&app, &who)?,
+    });
+    if totals.len() > 1 {
+        answer["counts"] = totals.iter().map(|(of, count)| (word_of(*of).to_string(), json!(count))).collect();
+    }
+    Ok(Json(answer))
+}
+
+/// Whether this visitor may pin a show: whoever may pin a film, where there is a library of shows for it.
+fn may_pin_shows(app: &AppState, who: &Who) -> Result<bool> {
+    if app.cfg.offline || who.is_guest() {
+        return Ok(false);
+    }
+    blocking(|| -> Result<bool> {
+        Ok(app.db.get()?.query_row("SELECT EXISTS (SELECT 1 FROM libraries WHERE kind='shows')", [], |r| r.get(0))?)
+    })
 }
 
 #[derive(Deserialize)]
@@ -580,7 +705,8 @@ pub struct PeopleQuery {
     /// `actor` or `director`: who is wanted, and listed first.
     #[serde(default)]
     role: Option<String>,
-    /// `show` where the calendar is of shows: the library's shows are counted, not its films.
+    /// `show` where the calendar is of shows: the library's shows are counted, not its films. `all` where it is of
+    /// both: the library's films and shows are counted together.
     #[serde(default)]
     kind: Option<String>,
 }
@@ -611,23 +737,28 @@ pub async fn people(State(app): State<AppState>, Query(q): Query<PeopleQuery>) -
         return Ok(Json(json!({ "people": [], "tmdb_note": null })));
     }
     let role = if q.role.as_deref() == Some("director") { "director" } else { "actor" };
-    let of = kind_of(q.kind.as_deref());
     // Of a show, whoever created it counts with whoever directed it, as on the calendar itself.
-    let roles = match (of, role) {
-        (Kind::Tv, "director") => "cr.role IN ('director', 'creator')",
-        (_, "director") => "cr.role='director'",
-        _ => "cr.role='actor'",
-    };
+    let theirs: Vec<String> = kinds_of(q.kind.as_deref())
+        .iter()
+        .map(|&of| {
+            let roles = match (of, role) {
+                (Kind::Tv, "director") => "cr.role IN ('director', 'creator')",
+                (_, "director") => "cr.role='director'",
+                _ => "cr.role='actor'",
+            };
+            format!("(i.kind='{}' AND {roles})", word_of(of))
+        })
+        .collect();
+    let theirs = theirs.join(" OR ");
     let like = format!("%{}%", like_escape(&crate::util::search_key(&[Some(&words)])));
     let mine: Vec<Value> = blocking(|| -> Result<Vec<Value>> {
         let c = app.db.get()?;
         let mut stmt = c.prepare(&format!(
             "SELECT pe.tmdb_id, MIN(pe.name), MAX(pe.id * (pe.image IS NOT NULL)), COUNT(DISTINCT cr.item_id)
                FROM people pe JOIN credits cr ON cr.person_id=pe.id JOIN items i ON i.id=cr.item_id
-              WHERE pe.tmdb_id IS NOT NULL AND {roles} AND kt_fold(pe.name) LIKE ?1 ESCAPE '\\'
-                AND i.kind='{}' AND i.hidden=0 AND {}
+              WHERE pe.tmdb_id IS NOT NULL AND ({theirs}) AND kt_fold(pe.name) LIKE ?1 ESCAPE '\\'
+                AND i.hidden=0 AND {}
               GROUP BY pe.tmdb_id ORDER BY COUNT(DISTINCT cr.item_id) DESC, MAX(pe.popularity) DESC LIMIT 8",
-            word_of(of),
             model::not_a_copy("i")
         ))?;
         let rows = stmt.query_map(params![like], |r| {
@@ -810,6 +941,7 @@ pub async fn film(
     // Whoever may pin a film may have a trailer pulled for a look, at a film or at a show.
     let may_pull = !app.cfg.offline && !who.is_guest();
     let may_pin = may_pull && of == Kind::Movie;
+    let may_pin_show = of == Kind::Tv && may_pin_shows(&app, &who)?;
     let out = tokio::task::spawn_blocking(move || -> Result<Value> {
         let lang = language(&app);
         let details = film_details(&app, of, tmdb, &lang)?;
@@ -835,6 +967,7 @@ pub async fn film(
         out["item"] = json!(mine.map(|(item, _)| item));
         out["pinned"] = json!(mine.is_some_and(|(_, pinned)| pinned));
         out["can_pin"] = json!(may_pin);
+        out["can_pin_shows"] = json!(may_pin_show);
         // Its trailer: the best TMDB lists, as a pin would get first. Pulled for whoever may pin a film the library lacks.
         let trailer = crate::pull::video_refs(&details["videos"], &lang).into_iter().find(|v| v.extra_type == "trailer");
         // A film rated for older than the adult PIN lets through plays nothing here: once pinned, its page asks for the PIN.
@@ -1079,6 +1212,19 @@ mod tests {
         assert_eq!((shows.of(), shows.key().as_str(), shows.dates_of().as_deref()), (Kind::Tv, "shows:all:US", Some("US")));
         assert!(read("kind=tv").of() == Kind::Tv && read("kind=shows&actor=7").key() == "shows:list:7:0:");
         assert_eq!((look_of(Kind::Movie, 603), look_of(Kind::Tv, 603)), (603, -603), "a film and a show of one number are two looks");
+        // Both together are asked a kind at a time: each kind's own filters, and so its own kept answers.
+        let both = read("kind=all&country=US&actor=7");
+        assert_eq!(both.kinds(), &[Kind::Movie, Kind::Tv]);
+        assert_eq!((word_of_all(both.kinds()), word_of_all(shows.kinds()), word_of_all(us.kinds())), ("all", "show", "movie"));
+        assert_eq!((both.only(Kind::Movie).key().as_str(), both.only(Kind::Tv).key().as_str()), ("list:7:0:", "shows:list:7:0:"));
+        assert_eq!(both.only(Kind::Tv).region().as_deref(), Some("US"), "what narrows the calendar stays with each kind");
+        assert!(
+            read("kind=both").kinds().len() == 2 && read("kind=tv").kinds() == [Kind::Tv] && read("kind=nonsense").kinds() == [Kind::Movie]
+        );
+        assert_eq!(
+            (together(Some(2), Some(3)), together(None, Some(3)), together(Some(2), None), together(None, None)),
+            (Some(5), Some(3), Some(2), None)
+        );
         let list = vec![
             json!({ "id": 1, "release_date": "1995-12-15" }),
             json!({ "id": 2, "release_date": "" }),

@@ -15,6 +15,8 @@ CHROME to its path; /usr/bin/google-chrome otherwise). Not part of the automatic
 On a server that can ask TMDB and has a provider's library (the stand-ins of scripts/fake-tmdb.py and
 scripts/fake-portal.py: scripts/calendar-walkthrough.py says how they are started), the search of the Online tab
 and the calendar's films and shows are walked through as well; on any other they are passed over, and it says so.
+Where that server can bring trailers down too (scripts/fake-ytdlp.py stands in for yt-dlp), so is the look at a
+title with its trailer.
 """
 import json, os, sys, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
@@ -205,70 +207,164 @@ def beyond_the_library(browser):
     print("The calendar's films and shows")
     kinds = "KT.map(document.querySelectorAll('.kinds .chip'), function (c) { return [c.textContent, c.classList.contains('now')]; })"
     heads = "KT.map(document.querySelectorAll('.browse .part h2'), function (x) { return x.firstChild.textContent; })"
+    marks = "KT.map(KT.filter(document.querySelectorAll('.browse .tile'), function (x) { return !!x.querySelector('.kind-mark'); }), function (x) { return x.querySelector('.name').textContent; })"
+    look = "(function () { var top = KT.nav.stack[KT.nav.stack.length - 1].el; return top.classList.contains('look') ? top : null; })()"
+    acts = "KT.map(KT.nav.stack[KT.nav.stack.length - 1].el.querySelectorAll('.actions .btn'), function (b) { return b.textContent; })"
+    # A pin an earlier, interrupted run left behind would be in this one's way.
+    for left in [i for i in api("GET", "/items?kind=show&limit=200").get("items", []) if i.get("wanted") and i.get("title") == "Harbour Lights"]:
+        api("DELETE", f"/calendar/wanted/{left['id']}")
+    # Whether this server can bring a trailer down (scripts/fake-ytdlp.py stands in for yt-dlp).
+    trailers = (api("GET", "/calendar/films/2027031").get("trailer") or {}).get("state") in ("queued", "running", "ready")
+    tv.js("(KT.store.set('calendarKind', null), 1)")
+    asked_for = []
+    tv.page.on("request", lambda r: asked_for.append((r.method, r.url.split("/api/v1", 1)[-1])) if "/api/v1/calendar/films/" in r.url else None)
     tab(tv, "calendar")
     tv.wait(900)
-    check("the calendar is of films when the pages open, Movies and Shows above its months", tv.js(kinds) == [["Movies", True], ["Shows", False]], tv.js(kinds))
-    check("next month's films are still to come out", tv.js(heads) == ["Coming out then"] and "The Long Way Round" in tv.js(tiles), [tv.js(heads), tv.js(tiles)])
+    check("the calendar is of films the first time, Movies and Shows above its months", tv.js(kinds) == [["Movies", True], ["Shows", False]], tv.js(kinds))
+    check("next month's films are still to come out, and none is marked", tv.js(heads) == ["Coming out then"] and "The Long Way Round" in tv.js(tiles) and tv.js(marks) == [],
+          [tv.js(heads), tv.js(tiles), tv.js(marks)])
     tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
     tv.press("ArrowDown")
-    check("down from the bar is Movies, the one chosen", tv.on() == "Movies", tv.on())
+    check("down from the bar is Movies, the one that is on", tv.on() == "Movies", tv.on())
     tv.press("ArrowRight")
     check("Shows is beside it", tv.on() == "Shows", tv.on())
     tv.press("Enter"); tv.wait(1500)
-    check("OK turns the calendar to shows", tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(heads) == ["Starting then"]
-          and "Harbour Lights" in tv.js(tiles) and "The Long Way Round" not in tv.js(tiles), [tv.js(kinds), tv.js(heads), tv.js(tiles)])
+    both = tv.js(tiles)
+    check("OK turns the shows on beside the films: both are listed, and the set keeps it",
+          tv.js(kinds) == [["Movies", True], ["Shows", True]] and tv.js(heads) == ["Coming out then"] and "Harbour Lights" in both and "The Long Way Round" in both
+          and tv.js("KT.store.get('calendarKind', null)") == "all" and tv.on() == "Shows", [tv.js(kinds), tv.js(heads), both])
+    check("each show carries a mark that says it is one, and no film does", sorted(tv.js(marks)) == ["Harbour Lights", "Тестовый сериал"]
+          and tv.js("document.querySelector('.browse .kind-mark').textContent") == "TV show", tv.js(marks))
+    seen = tv.js("""(function () { var m = document.querySelector('.browse .kind-mark'); var a = m.parentNode.getBoundingClientRect(), b = m.getBoundingClientRect();
+        var o = m.parentNode.querySelector('.online-mark'); var c = o ? o.getBoundingClientRect() : null;
+        return { inside: b.left >= a.left && b.right <= a.right && b.top >= a.top && b.width > 30, clear: !c || c.right <= b.left || c.bottom <= b.top }; })()""")
+    check("the mark stands on the poster, clear of the one that says Online", seen.get("inside") and seen.get("clear"), seen)
     tv.wait(2500)
-    marked = tv.js("KT.map(KT.filter(document.querySelectorAll('.browse .tile.ghost'), function (x) { return !!x.querySelector('.online-mark'); }), function (x) { return x._tmdb; })")
-    check("a show the provider's library has is marked Online", len(marked) == 1, marked)
-    tv.shot("11-calendar-shows")
+    marked = tv.js("KT.map(KT.filter(document.querySelectorAll('.browse .tile.ghost'), function (x) { return !!x.querySelector('.online-mark'); }), function (x) { return [x._kind, x.querySelector('.name').textContent]; })")
+    check("of both, what the provider's library has is marked Online as what it is there", marked == [["show", "Тестовый сериал"]], marked)
+    tv.shot("11-calendar-films-and-shows")
+    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(1500)
+    check("OK on Movies turns the films off: shows alone, unmarked among themselves", tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(heads) == ["Starting then"]
+          and "Harbour Lights" in tv.js(tiles) and "The Long Way Round" not in tv.js(tiles) and tv.js(marks) == [], [tv.js(kinds), tv.js(heads), tv.js(tiles)])
+    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(900)
+    check("the last one on stays on", tv.js(kinds) == [["Movies", False], ["Shows", True]] and "Harbour Lights" in tv.js(tiles), tv.js(kinds))
     tv.press("ArrowDown")
     check("down from Shows is the month chosen", tv.js("KT.focus.current.classList.contains('now') && !!KT.closest(KT.focus.current, '.months')"), tv.on())
     check("and below the months the first show", down_to_tiles(tv) and "Тестовый сериал" in (tv.on() or ""), tv.on())
-    tv.press("Enter"); tv.wait(500)
-    check("a show the provider has is offered Online", tv.js("document.querySelector('.sheet h2').textContent") == "Тестовый сериал" and tv.js(options) == ["Close", "Open Online"],
-          [tv.js("document.querySelector('.sheet h2').textContent"), tv.js(options)])
-    check("…with the day it starts", "Starts" in tv.js("document.querySelector('.sheet').textContent"), tv.js("document.querySelector('.sheet').textContent"))
-    to(tv, "Open Online", "ArrowRight", 3); tv.press("Enter"); tv.wait(1500)
+    tv.press("Enter"); tv.wait(700)
+    check("a show opens a look at it: its name, and the day it starts", tv.js("!!" + look) and tv.top("h1") == "Тестовый сериал" and "Starts" in (tv.top(".meta") or ""),
+          [tv.top("h1"), tv.top(".meta")])
+    check("one the provider has is offered Online first, and the remote is on that", tv.js(acts)[:1] == ["Open Online"] and tv.on() == "Open Online", [tv.js(acts), tv.on()])
+    tv.press("Enter"); tv.wait(1500)
     check("and opens there as the series it is, with its seasons", tv.top("h1") == "Тестовый сериал" and "Сезон 1" in (tv.js("KT.nav.stack[KT.nav.stack.length - 1].el.textContent") or ""),
           [tv.top("h1"), tv.js("KT.nav.stack[KT.nav.stack.length - 1].el.textContent")])
     tv.press("Backspace"); tv.wait(600)
+    check("Back from there is the calendar again", tv.js("KT.nav.stack.length") == 1 and "Тестовый сериал" in (tv.on() or ""), [tv.js("KT.nav.stack.length"), tv.on()])
     tv.press("ArrowRight")
-    tv.press("Enter"); tv.wait(500)
-    check("a show it has not is told of, and is not pinned", tv.js("document.querySelector('.sheet h2').textContent") == "Harbour Lights" and tv.js(options) == ["Close"],
-          [tv.js("document.querySelector('.sheet h2').textContent"), tv.js(options)])
-    tv.press("Enter"); tv.wait(300)
+    tv.press("Enter"); tv.wait(1500)
+    check("a show it has not is looked at too: what TMDB tells of it, and that it lists no trailer",
+          tv.top("h1") == "Harbour Lights" and "2 seasons" in (tv.top(".meta") or "") and "TV-14" in (tv.top(".meta") or "")
+          and "Vera Holm" in (tv.top(".people") or "") and (tv.top(".look-status span") or "") == "TMDB lists no trailer of this show yet.",
+          [tv.top("h1"), tv.top(".meta"), tv.top(".people"), tv.top(".look-status span")])
+    check("…and Pin, as a film has", tv.js(acts) == ["Pin"] and tv.on() == "Pin", [tv.js(acts), tv.on()])
+    tv.shot("11b-a-look-at-a-show")
+    tv.press("Enter"); tv.wait(2500)
+    note = tv.top(".wanted-note") or ""
+    check("pinned, its own page opens: only its trailers and extras are here, and the day the show starts",
+          tv.top("h1") == "Harbour Lights" and "Only its trailers and extras are here" in note and "The show itself starts" in note
+          and tv.js("KT.nav.stack[KT.nav.stack.length - 1].el.querySelectorAll('.chips .chip').length") == 0, [tv.top("h1"), note])
+    tv.shot("11c-a-pinned-show")
+    tv.press("Backspace"); tv.wait(700)
+    tile = tv.js("KT.focus.current && KT.focus.current.classList.contains('tile') ? [KT.focus.current.classList.contains('wanted'), KT.focus.current.textContent] : null")
+    check("Back is the calendar, where its tile is the pinned show's: greyed, trailers only, the day it starts",
+          tv.js("KT.nav.stack.length") == 1 and tile and tile[0] and "Harbour Lights" in tile[1] and "Trailers only" in tile[1] and "Starts" in tile[1], tile)
+    pinned = [i for i in api("GET", "/items?kind=show&limit=200").get("items", []) if i.get("wanted")]
+    check("it is among the shows, and the film of its number is not pinned with it", len(pinned) == 1 and pinned[0]["title"] == "Harbour Lights"
+          and not [i for i in api("GET", "/items?kind=movie&limit=500").get("items", []) if i.get("wanted")], [p.get("title") for p in pinned])
+    for left in pinned:
+        api("DELETE", f"/calendar/wanted/{left['id']}")
     tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
     tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(900)
     tv.js("KT.focus.set(document.querySelector('.bar .tab.calendar') || KT.find(document.querySelectorAll('.bar .tab'), function (x) { return x.textContent === 'Calendar'; }))")
     tv.press("Enter"); tv.wait(1500)
     check("it stays on shows while the pages stay open", tv.js(kinds) == [["Movies", False], ["Shows", True]] and tv.js(heads) == ["Starting then"], [tv.js(kinds), tv.js(heads)])
     tv.press("ArrowDown")
-    check("…and the remote lands on Shows", tv.on() == "Shows", tv.on())
-    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(1500)
-    check("Movies brings the films back", tv.js(kinds) == [["Movies", True], ["Shows", False]] and tv.js(heads) == ["Coming out then"], [tv.js(kinds), tv.js(heads)])
+    check("…and the remote lands on Shows, the one that is on", tv.on() == "Shows", tv.on())
+    tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(1200)
+    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(1500)
+    check("Movies on and Shows off brings the films back alone", tv.js(kinds) == [["Movies", True], ["Shows", False]] and tv.js(heads) == ["Coming out then"], [tv.js(kinds), tv.js(heads)])
     down_to_tiles(tv)
     for _ in range(3):
         if "The Long Way Round" in (tv.on() or ""):
             break
         tv.press("ArrowRight")
-    tv.press("Enter"); tv.wait(500)
-    check("a film is still pinned from here", tv.js("document.querySelector('.sheet h2').textContent") == "The Long Way Round" and tv.js(options) == ["Close", "Pin"],
-          [tv.on(), tv.js(options)])
-    tv.press("Enter"); tv.wait(300)
+    if trailers:
+        before = len(asked_for)
+        tv.wait(2200)
+        rested = asked_for[before:]
+        check("a trailer is asked for as soon as the remote rests on a title", len(rested) == 1 and rested[0][0] == "GET" and "/trailer" not in rested[0][1], rested)
+        tv.press("Enter")
+        tv.page.wait_for_function("() => { var v = document.querySelector('.look .stage video'); return v && !v.paused && v.currentTime > 0.3; }", timeout=25000)
+        playing = tv.video()
+        check("the look at a film plays its trailer right there, behind what TMDB tells of it",
+              tv.top("h1") == "The Long Way Round" and "/calendar/films/" in playing["src"] and "/trailer" in playing["src"] and not playing["paused"] and playing["error"] is None
+              and tv.js("getComputedStyle(document.querySelector('.look .view')).display") != "none", [tv.top("h1"), playing])
+        check("a film is still pinned from here, and Pin is where the remote stays while the trailer comes", tv.js(acts) == ["Pin", "Pause", "Full screen"] and tv.on() == "Pin",
+              [tv.js(acts), tv.on()])
+        check("…with its director and the first of its cast", "Ana Lumen" in (tv.top(".people") or "") and "Ada Lindqvist" in (tv.top(".people") or "")
+              and "1 h 44 min" in (tv.top(".meta") or "") and "PG-13" in (tv.top(".meta") or ""), [tv.top(".people"), tv.top(".meta")])
+        tv.wait(600)
+        tv.shot("11d-a-look-at-a-film")
+        tv.press("ArrowRight")
+        check("Pause is beside it", tv.on() == "Pause", tv.on())
+        tv.press("Enter"); tv.wait(400)
+        check("OK pauses the trailer, and the button says Trailer", tv.video()["paused"] and tv.js(acts)[1] == "Trailer" and tv.on() == "Trailer", [tv.video(), tv.js(acts), tv.on()])
+        tv.press("ArrowRight"); tv.press("Enter"); tv.wait(600)
+        full = tv.js("(function () { var p = document.querySelector('.look'); var v = p.querySelector('video').getBoundingClientRect(); return [p.classList.contains('full'), getComputedStyle(p.querySelector('.view')).display, Math.round(v.width), Math.round(v.height)]; })()")
+        check("Full screen leaves the trailer alone on the screen, playing", full == [True, "none", 1920, 1080] and not tv.video()["paused"], [full, tv.video()])
+        tv.shot("11e-the-trailer-full-screen")
+        tv.press("Enter"); tv.wait(300)
+        paused = tv.video()["paused"]
+        tv.press("Enter"); tv.wait(300)
+        at = tv.video()["t"]
+        tv.press("ArrowRight"); tv.wait(400)
+        check("there OK stops and starts it, and the arrows move through it", paused and not tv.video()["paused"] and tv.video()["t"] > at + 2, [paused, at, tv.video()])
+        tv.press("Backspace"); tv.wait(400)
+        check("Back brings the page back, the look still open", tv.js("!!" + look) and not tv.js("document.querySelector('.look').classList.contains('full')")
+              and tv.on() == "Full screen", [tv.js("KT.nav.stack.length"), tv.on()])
+        before = len(asked_for)
+        tv.press("Backspace"); tv.wait(700)
+        check("Back again is the calendar, the remote on the film; its trailer, down already, is not let go of",
+              tv.js("KT.nav.stack.length") == 1 and "The Long Way Round" in (tv.on() or "") and not tv.js("document.querySelector('video')")
+              and not [1 for m, u in asked_for[before:] if m == "DELETE"], [tv.on(), asked_for[before:]])
+    else:
+        print("  (this server has no yt-dlp: trailers are not tried)")
+        tv.press("Enter"); tv.wait(900)
+        check("a film is still pinned from here", tv.top("h1") == "The Long Way Round" and tv.js(acts) == ["Pin"], [tv.top("h1"), tv.js(acts)])
+        tv.press("Backspace"); tv.wait(500)
+    # An app may carry these pages to an older server. One from before films and shows were listed together answers
+    # with films when asked for both; one from before the calendar of shows answers with films, and says no kind.
     tv.js("KT.focus.set(document.querySelector('.kinds .chip.now'))")
-    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(1200)
-    check("(shows again, before the pages are opened anew)", tv.js(kinds) == [["Movies", False], ["Shows", True]], tv.js(kinds))
-    # An app may carry these pages to a server from before the calendar of shows: that one answers with films, and no kind.
+    films_only = lambda route: route.fulfill(content_type="application/json", body=json.dumps(
+        {"kind": "movie", "own": [], "films": [{"tmdb": 5, "title": "A film", "date": "2027-01-05"}], "can_pin": True}))
+    tv.page.route("**/api/v1/calendar/films?*", films_only)
+    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(900)
+    check("a server from before they were listed together is asked to be updated, and its films are listed as films",
+          tv.js(kinds) == [["Movies", True], ["Shows", True]] and tv.js("(document.querySelector('.browse .note.behind') || {}).textContent")
+          == "The server has to be updated before films and shows are listed together." and tv.js(tiles) == ["A film"] and tv.js(marks) == [],
+          [tv.js("(document.querySelector('.browse .note.behind') || {}).textContent"), tv.js(tiles)])
+    tv.page.unroute("**/api/v1/calendar/films?*", films_only)
     older = lambda route: route.fulfill(content_type="application/json", body=json.dumps({"own": [], "films": [{"tmdb": 5, "title": "A film", "date": "2027-01-05"}], "can_pin": True}))
     tv.page.route("**/api/v1/calendar/films?*", older)
     tv.press("ArrowLeft"); tv.press("Enter"); tv.wait(900)
-    tv.press("ArrowRight"); tv.press("Enter"); tv.wait(900)
     check("a server from before the calendar of shows is asked to be updated, and its films are not listed as shows",
-          tv.js("(document.querySelector('.browse .empty') || {}).textContent") == "The server has to be updated before shows are listed here." and tv.js(tiles) == [],
+          tv.js(kinds) == [["Movies", False], ["Shows", True]]
+          and tv.js("(document.querySelector('.browse .empty') || {}).textContent") == "The server has to be updated before shows are listed here." and tv.js(tiles) == [],
           [tv.js("(document.querySelector('.browse .empty') || {}).textContent"), tv.js(tiles)])
     tv.page.unroute("**/api/v1/calendar/films?*", older)
     tv.reload(); tv.wait(1200)
-    check("opened again, the pages are back on films", tv.js(kinds) == [["Movies", True], ["Shows", False]], tv.js(kinds))
+    check("opened again, the pages are as the set was left: on shows", tv.js(kinds) == [["Movies", False], ["Shows", True]] and "Harbour Lights" in tv.js(tiles), tv.js(kinds))
+    tv.js("(KT.store.set('calendarKind', null), 1)")
     check("no script errors", not tv.errors, tv.errors[:3])
     tv.close()
 
@@ -283,8 +379,13 @@ def beyond_the_library(browser):
     ru.wait(900)
     ru.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
     ru.press("ArrowDown"); ru.press("ArrowRight"); ru.press("Enter"); ru.wait(1500)
-    check("and the calendar's shows", ru.js(kinds) == [["Фильмы", False], ["Сериалы", True]] and ru.js(heads) == ["Выходят тогда"], [ru.js(kinds), ru.js(heads)])
-    ru.shot("13-calendar-shows-russian-720p")
+    check("and the calendar's films and shows together, the shows marked",
+          ru.js(kinds) == [["Фильмы", True], ["Сериалы", True]] and ru.js(heads) == ["Выходят тогда"] and ru.js("document.querySelector('.browse .kind-mark').textContent") == "Сериал",
+          [ru.js(kinds), ru.js(heads)])
+    ru.shot("13-calendar-both-russian-720p")
+    ru.press("ArrowLeft"); ru.press("Enter"); ru.wait(1500)
+    check("…and its shows alone", ru.js(kinds) == [["Фильмы", False], ["Сериалы", True]] and ru.js(heads) == ["Выходят тогда"], [ru.js(kinds), ru.js(heads)])
+    ru.js("(KT.store.set('calendarKind', null), 1)")
     # Every tab a server can have: television too (made up here: the bar is what is measured, not the channels).
     ru.page.route("**/api/v1/live", lambda route: route.fulfill(content_type="application/json",
                   body=json.dumps({"channels": 3, "watchable": True, "groups": [{"name": "News", "count": 2}, {"name": "Sport", "count": 1}]})))

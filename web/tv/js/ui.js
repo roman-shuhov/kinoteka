@@ -140,11 +140,12 @@
     return el;
   };
 
-  /** On a pinned film's poster: "Trailers only", and the day it comes out or came out. */
+  /** On a pinned film's poster: "Trailers only", and the day it comes out or came out; on a pinned show's, the day it
+   *  starts or started. */
   KT.wantedBadge = function (it) {
-    var day = KT.day(it.release_date), coming = KT.ahead(it.release_date);
+    var day = KT.day(it.release_date), coming = KT.ahead(it.release_date), show = it.kind === 'show';
     return h('div', { 'class': 'wanted-badge' + (coming ? ' coming' : '') }, h('b', {}, t('Trailers only')),
-      day ? h('span', {}, coming ? t('Comes out {0}', day) : t('Out {0}', day)) : null);
+      day ? h('span', {}, coming ? t(show ? 'Starts {0}' : 'Comes out {0}', day) : t(show ? 'Started {0}' : 'Out {0}', day)) : null);
   };
 
   /** A wide tile: an episode, an extra, something to go on with. */

@@ -14,13 +14,16 @@
   }
 
   /** On a pinned film's page, before anything else: that only its trailers and extras are here, and when the film
-   *  itself comes out. */
+   *  itself comes out. On a pinned show's, the same of the show and the day it starts. */
   function wantedNote(d) {
     if (!d.wanted) return null;
-    var day = KT.day(d.release_date);
-    return h('div', { 'class': 'wanted-note' }, h('b', {}, t('Only its trailers and extras are here')),
-      h('span', {}, day ? (KT.ahead(d.release_date) ? t('The film itself comes out {0}, and is not in your library.', day)
-        : t('The film itself came out {0}, and is not in your library.', day)) : t('The film itself is not in your library.')));
+    var day = KT.day(d.release_date), coming = KT.ahead(d.release_date);
+    var itself = d.kind === 'show'
+      ? (day ? (coming ? t('The show itself starts {0}, and is not in your library.', day) : t('The show itself started {0}, and is not in your library.', day))
+        : t('The show itself is not in your library.'))
+      : (day ? (coming ? t('The film itself comes out {0}, and is not in your library.', day) : t('The film itself came out {0}, and is not in your library.', day))
+        : t('The film itself is not in your library.'));
+    return h('div', { 'class': 'wanted-note' }, h('b', {}, t('Only its trailers and extras are here')), h('span', {}, itself));
   }
 
   function backdrop(p, src) {
