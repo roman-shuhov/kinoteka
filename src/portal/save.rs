@@ -355,7 +355,7 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
     // Written under a hidden name, which scans pass over, until it is whole.
     let part = folder.join(format!(".{name}.part"));
     // What it will weigh, where the portal's file says its bitrate and length.
-    let reckoned = (probe.bitrate > 0 && probe.duration > 0.0).then(|| (probe.bitrate as f64 / 8.0 * probe.duration) as u64);
+    let reckoned = (probe.bitrate > 0 && probe.duration > 0.0).then_some((probe.bitrate as f64 / 8.0 * probe.duration) as u64);
     let expected = reckoned.unwrap_or(GUESS);
     if let Some(free) = crate::util::free_space(&folder) {
         if free < expected + KEEP_FREE {
