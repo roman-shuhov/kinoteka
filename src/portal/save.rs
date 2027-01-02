@@ -414,6 +414,11 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
     let began = std::time::Instant::now();
     let mut pace = Pace::default();
     let (mut film_at, mut written, mut last_told) = (None::<f64>, None::<u64>, -1.0f64);
+    // Whether the save was called off is looked at twice a second by a clock of its own. It was looked at after
+    // half a second in which ffmpeg had said nothing, and ffmpeg says how it stands every half second: where its
+    // word came first each time, a save called off went on to its end.
+    let mut look = tokio::time::interval(std::time::Duration::from_millis(500));
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let status = loop {
         tokio::select! {
             line = lines.next_line() => match line {
@@ -444,7 +449,7 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
                 }
                 _ => break child.wait().await,
             },
-            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+            _ = look.tick() => {
                 if app.portal.saver.stop.lock().unwrap().remove(&id) {
                     crate::os::stop(&mut child);
                     let _ = child.wait().await;
