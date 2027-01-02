@@ -973,24 +973,56 @@ pub fn remember(app: &App, id: i64, position: f64, duration: f64) -> Result<()> 
     body_of(&c, id)?;
     c.execute(
         "INSERT INTO portal_progress(ref, position, duration, updated_at) VALUES(?1, ?2, ?3, ?4)
-         ON CONFLICT(ref) DO UPDATE SET position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at",
+         ON CONFLICT(ref) DO UPDATE SET position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at, aside=0",
         params![id, position, duration.max(0.0), now()],
     )?;
     Ok(())
 }
 
+/// `POST` and `DELETE /portal/item/{id}/aside`: a film, an episode or a whole series is taken out of "Continue
+/// watching", or put back. What was watched of it stays as it is; watching it again brings it back by itself. False
+/// when nothing of it was watched.
+pub fn set_aside(app: &App, id: i64, aside: bool) -> Result<bool> {
+    let c = app.db.get()?;
+    body_of(&c, id)?;
+    aside_in(&c, id, aside)
+}
+
+fn aside_in(c: &Connection, id: i64, aside: bool) -> Result<bool> {
+    let when = if aside { now() } else { 0 };
+    // A series is in the row by the episode watched last: all of its episodes go with it, whichever was named.
+    let changed = c.execute(
+        "UPDATE portal_progress SET aside=?2 WHERE ref=?1
+            OR ref IN (SELECT e.ref FROM portal_items e WHERE e.series=?1)
+            OR ref IN (SELECT e.ref FROM portal_items e JOIN portal_items named ON named.ref=?1 WHERE e.series=named.series)",
+        params![id, when],
+    )?;
+    Ok(changed > 0)
+}
+
 /// `GET /portal/continue`: what was left off before its end, newest first: films, and of a series its episode
-/// watched last.
+/// watched last. What was taken out of the row is left out until it is watched again.
 pub fn to_continue(app: &App) -> Result<Value> {
     let c = app.db.get()?;
+    let mut out = Vec::new();
+    for id in continuing(&c)? {
+        if let Some(told) = known(&c, id)? {
+            out.push(told);
+        }
+    }
+    Ok(json!({ "items": out }))
+}
+
+/// The row's titles by their numbers, newest first: at most twenty.
+fn continuing(c: &Connection) -> Result<Vec<i64>> {
     let mut stmt = c.prepare(
-        "SELECT p.ref, p.position, p.duration, i.series FROM portal_progress p JOIN portal_items i ON i.ref=p.ref ORDER BY p.updated_at DESC LIMIT 200",
+        "SELECT p.ref, p.position, p.duration, i.series, p.aside FROM portal_progress p JOIN portal_items i ON i.ref=p.ref ORDER BY p.updated_at DESC LIMIT 200",
     )?;
-    let rows: Vec<(i64, f64, f64, Option<i64>)> =
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(i64, f64, f64, Option<i64>, i64)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut seen_series = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for (id, position, duration, series) in rows {
+    for (id, position, duration, series, aside) in rows {
         if let Some(series) = series {
             // One episode a series: the last one watched, finished or not (the next one is then a press away).
             if !seen_series.insert(series) {
@@ -999,14 +1031,18 @@ pub fn to_continue(app: &App) -> Result<Value> {
         } else if position < 20.0 || finished(position, duration) {
             continue;
         }
-        if let Some(told) = known(&c, id)? {
-            out.push(told);
+        if aside != 0 {
+            continue;
+        }
+        // Only what is still known of: a title nobody has seen listed for half a year is forgotten.
+        if c.query_row("SELECT EXISTS(SELECT 1 FROM portal_items WHERE ref=?1)", [id], |r| r.get::<_, bool>(0))? {
+            out.push(id);
         }
         if out.len() >= 20 {
             break;
         }
     }
-    Ok(json!({ "items": out }))
+    Ok(out)
 }
 
 // ───────────────────────────── keeping tidy ─────────────────────────────
@@ -1318,6 +1354,71 @@ mod tests {
         ] {
             assert_eq!(parse_link(bad), None, "{bad}");
         }
+    }
+
+    /// A database with a film (1), and a series (10) of three episodes (11, 12, 13), as the portal listed them.
+    fn listed() -> (tempfile::TempDir, std::sync::Arc<crate::db::Db>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("k.db")).unwrap();
+        {
+            let c = db.get().unwrap();
+            for (id, kind, series) in
+                [(1, "film", None), (10, "series", None), (11, "film", Some(10)), (12, "film", Some(10)), (13, "film", Some(10))]
+            {
+                c.execute("INSERT INTO portal_refs(id, hash, body, seen_at) VALUES(?1, ?1, '{}', 0)", [id]).unwrap();
+                c.execute(
+                    "INSERT INTO portal_items(ref, kind, title, series, seen_at) VALUES(?1, ?2, ?3, ?4, 0)",
+                    params![id, kind, format!("Title {id}"), series],
+                )
+                .unwrap();
+            }
+        }
+        (dir, db)
+    }
+
+    /// Watched at `at`, to `position` of an hour.
+    fn watched(c: &Connection, id: i64, position: f64, at: i64) {
+        c.execute(
+            "INSERT INTO portal_progress(ref, position, duration, updated_at) VALUES(?1, ?2, 3600, ?3)
+             ON CONFLICT(ref) DO UPDATE SET position=excluded.position, updated_at=excluded.updated_at, aside=0",
+            params![id, position, at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_title_taken_out_of_continue_watching_stays_out_until_it_is_watched_again() {
+        let (_dir, db) = listed();
+        let c = db.get().unwrap();
+        watched(&c, 1, 600.0, 100);
+        watched(&c, 11, 3590.0, 200);
+        watched(&c, 12, 900.0, 300);
+        // A film left off, and of the series the episode watched last.
+        assert_eq!(continuing(&c).unwrap(), [12, 1]);
+
+        // The film goes, and its place stays.
+        assert!(aside_in(&c, 1, true).unwrap());
+        assert_eq!(continuing(&c).unwrap(), [12]);
+        assert_eq!(c.query_row("SELECT position FROM portal_progress WHERE ref=1", [], |r| r.get::<_, f64>(0)).unwrap(), 600.0);
+        // Put back, it is where it was.
+        assert!(aside_in(&c, 1, false).unwrap());
+        assert_eq!(continuing(&c).unwrap(), [12, 1]);
+
+        // A series goes whole, whether its episode is named or the series: the episode before does not take its place.
+        assert!(aside_in(&c, 12, true).unwrap());
+        assert_eq!(continuing(&c).unwrap(), [1]);
+        assert!(aside_in(&c, 10, false).unwrap());
+        assert_eq!(continuing(&c).unwrap(), [12, 1]);
+        assert!(aside_in(&c, 10, true).unwrap());
+        assert_eq!(continuing(&c).unwrap(), [1]);
+        // Watched again, at any of its episodes, it is back.
+        watched(&c, 13, 30.0, 400);
+        assert_eq!(continuing(&c).unwrap(), [13, 1]);
+
+        // Nothing was watched of what is not in the row: there is nothing to take out.
+        c.execute("INSERT INTO portal_refs(id, hash, body, seen_at) VALUES(2, 2, '{}', 0)", []).unwrap();
+        c.execute("INSERT INTO portal_items(ref, kind, title, seen_at) VALUES(2, 'film', 'Unwatched', 0)", []).unwrap();
+        assert!(!aside_in(&c, 2, true).unwrap());
     }
 
     #[test]

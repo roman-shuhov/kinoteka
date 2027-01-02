@@ -25,6 +25,12 @@ export const LAST = 'last';
 /** A tab's address: the start page is the client's own, a library's is `#/library/3`, the others their name. */
 export const tabAddress = (key) => (key === HOME ? '#/' : `#/${key}`);
 
+/**
+ * The tab a title lights while its page is open, by the library it is in: that library's own, or the start page
+ * where it is the one library the start page shows (`only`: its id, or nothing), which has no tab besides.
+ */
+export const tabOfLibrary = (library, only) => (only !== null && only !== undefined && String(library) === String(only) ? HOME : `library/${library}`);
+
 export const tabPrefs = {
   /** The tabs hidden in this browser, by their keys (`live`, `calendar`, `library/3`…): none at first. */
   get hidden() { return (store.get('tabs-hidden') || '').split(',').filter(Boolean); },

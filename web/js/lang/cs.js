@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Hledat nové a odstraněné soubory",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Skenování se podívá vždy: „Skenovat“ u knihovny a každé spuštění serveru.",
   "Cloud storage…": "Cloudové úložiště…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Odebrat z „Pokračovat ve sledování“",
+  "Remove “{0}” from Continue watching": "Odebrat „{0}“ z „Pokračovat ve sledování“",
+  "Removed from Continue watching": "Odebráno z „Pokračovat ve sledování“",
+  "Undo": "Zpět",
 };

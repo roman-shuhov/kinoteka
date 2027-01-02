@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Walks through the web client's settings for one device (Settings, This device) in Chrome, and checks that its
 player starts a film as they ask, and that its bar shows the tabs the device asks for and opens on the one it names.
+Then the lines of a page: the tabs beside the name and a page's buttons beside its title where they fit, the tab a
+title's page lights, and a title taken out of "Continue watching" and put back.
 
     scripts/make-test-library.sh /tmp/kinoteka-media
     python3 scripts/more-test-films.py /tmp/kinoteka-media
@@ -11,7 +13,7 @@ The home network has to be Open on that server, as installed. Needs Python's pla
 H.264 (set CHROME to its path; /usr/bin/google-chrome otherwise). Not part of the automatic checks: those have no
 browser. The rules themselves are checked without one by scripts/web-checks.mjs.
 """
-import json, os, sys, urllib.parse, urllib.request
+import json, os, sys, time, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8321"
@@ -247,6 +249,80 @@ def the_tabs(chrome):
     r.quit()
 
 
+def the_lines(chrome):
+    """The header and a page's title line on a wide window and a narrow one, the tab a title lights, and the corner
+    button of "Continue watching"."""
+    print("The lines of a page, and Continue watching")
+    films = api("GET", "/items?kind=movie&sort=title&limit=4")["items"][:4]
+    for n, it in enumerate(films):   # four begun, a second apart: more than the row shows, in a known order
+        api("DELETE", f"/items/{it['id']}/played")
+        api("POST", f"/items/{it['id']}/progress", {"position": 1500 + n * 60, "duration": 6000})
+        time.sleep(1.05)
+    row = lambda: [i["title"] for i in api("GET", "/home")["resume"] if i["kind"] == "movie" and i["state"]["position"] >= 1200][:3]
+    ctx = chrome.new_context(viewport={"width": 1440, "height": 900}, locale="en-US")
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    def go(address, wait="#main .page"):
+        page.goto(BASE + "/" + address)
+        page.wait_for_selector(wait, timeout=15000)
+        page.wait_for_timeout(700)
+
+    one_line = "() => document.querySelector('.top').classList.contains('one-line')"
+    head_line = "() => document.querySelector('.page-head').classList.contains('one-line')"
+    lit = "() => [...document.querySelectorAll('#tabs a[aria-current]')].map((a) => a.textContent.trim())"
+    # Whether the tabs begin above the name's foot, and the order's buttons above the title's.
+    beside = """() => { const r = (s) => document.querySelector(s).getBoundingClientRect();
+        return [r('#tabs').top < r('.wordmark').bottom, r('.filters').top < r('.page-head h1').bottom]; }"""
+    try:
+        go("#/")
+        check("on a wide window the tabs stand beside the name, and the order and the genres beside the page's title",
+              page.evaluate(one_line) and page.evaluate(head_line) and page.evaluate(beside) == [True, True], page.evaluate(beside))
+        check("nothing is wider than the window", page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
+        page.click(".pill.genres"); page.wait_for_timeout(300)
+        box = page.evaluate("""() => { const b = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; };
+            return { head: b('.page-head'), list: b('.genre-list'), grid: b('.grid') }; }""")
+        check("the genres open between the title's line and the films", box["head"][1] <= box["list"][0] and box["list"][1] <= box["grid"][0], box)
+        page.click(".pill.genres"); page.wait_for_timeout(200)
+
+        # The row: folded away until opened, then a small button in each card's corner under the pointer.
+        page.click(".resume-strip .fold"); page.wait_for_timeout(300)
+        cards = page.locator(".resume-strip .card-wrap")
+        titles = lambda: [t.inner_text() for t in page.locator(".resume-strip .card-wrap .title").all()]
+        before = row()
+        check("the row shows the three begun last, each with its button", titles() == before and page.locator(".resume-strip .card-x").count() == 3, [titles(), before])
+        opacity = "() => getComputedStyle(document.querySelector('.resume-strip .card-x')).opacity"
+        hidden = page.evaluate(opacity)
+        cards.first.hover(); page.wait_for_timeout(350)
+        check("the button is out of sight until the pointer is on its card", hidden == "0" and page.evaluate(opacity) == "1", [hidden, page.evaluate(opacity)])
+        cards.first.locator(".card-x").click()
+        page.wait_for_selector(".toast.act", timeout=5000); page.wait_for_timeout(500)
+        gone = find(before[0])
+        check("a press takes the title out: the next one begun comes up, and the server keeps its place",
+              titles() == row() and before[0] not in titles() and len(titles()) == 3 and gone["state"].get("aside") is True and gone["state"]["position"] >= 1200,
+              [titles(), gone["state"]])
+        check("the row stays open", page.evaluate("() => !document.querySelector('.resume-strip .scroller').hidden"))
+        page.click(".toast.act button"); page.wait_for_timeout(700)
+        check("Undo puts it back where it was", titles() == before and "aside" not in find(before[0])["state"], titles())
+
+        go(f"#/item/{films[0]['id']}", "#main .hero, #main .page")
+        check("a film's page lights the tab of its films", page.evaluate(lit) == ["Movies"], page.evaluate(lit))
+
+        # A phone's width: narrower than a name, its tabs and a search field take side by side, whatever the server
+        # has, and than a title with its buttons (which are pictures alone there).
+        page.set_viewport_size({"width": 390, "height": 800})
+        go("#/")
+        check("on a phone's width the tabs stand under the name and the buttons under the title, as before",
+              not page.evaluate(one_line) and not page.evaluate(head_line) and page.evaluate(beside) == [False, False], page.evaluate(beside))
+        check("no script errors", not errors, errors[:3])
+    finally:
+        ctx.close()
+        for it in films:
+            api("DELETE", f"/items/{it['id']}/aside")
+            api("DELETE", f"/items/{it['id']}/played")
+
+
 def main():
     matrix, bunny, twice = find("The Matrix"), find("Big Buck Bunny"), find("The Matrix Reloaded")
     show = api("GET", "/items?kind=show&q=Breaking")["items"][0]
@@ -372,6 +448,7 @@ def main():
         b.quit()
 
         the_tabs(chrome)
+        the_lines(chrome)
 
         print("On an app's own screen (Kinoteka for Meta Quest)")
         a = Browser(chrome, app=True, kept={"start-sound": "ru", "start-subtitles": "always", "start-subtitle-language": "ru", "start-quality": "480"})

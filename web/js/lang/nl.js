@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Zoeken naar nieuwe en verwijderde bestanden",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Een scan kijkt in elk geval: ‘Nu scannen’ bij een bibliotheek en elke start van de server.",
   "Cloud storage…": "Cloudopslag…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Verwijderen uit ‘Verder kijken’",
+  "Remove “{0}” from Continue watching": "‘{0}’ verwijderen uit ‘Verder kijken’",
+  "Removed from Continue watching": "Verwijderd uit ‘Verder kijken’",
+  "Undo": "Ongedaan maken",
 };

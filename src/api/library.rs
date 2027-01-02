@@ -333,7 +333,7 @@ pub async fn home(State(app): State<AppState>, Extension(who): Extension<Who>) -
         let mut resume = select_items(
             &c,
             &format!(
-                "WHERE p.played=0 AND p.position > 20 AND i.kind IN ('movie','episode','video') AND {} ORDER BY p.updated_at DESC LIMIT 20",
+                "WHERE p.played=0 AND p.position > 20 AND p.aside=0 AND i.kind IN ('movie','episode','video') AND {} ORDER BY p.updated_at DESC LIMIT 20",
                 crate::model::SHOWN
             ),
             &[],

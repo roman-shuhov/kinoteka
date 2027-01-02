@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Chercher les fichiers nouveaux et retirés",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Une analyse regarde dans tous les cas : « Analyser maintenant » sur une bibliothèque, et chaque démarrage du serveur.",
   "Cloud storage…": "Stockage en ligne…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Retirer de « Reprendre la lecture »",
+  "Remove “{0}” from Continue watching": "Retirer « {0} » de « Reprendre la lecture »",
+  "Removed from Continue watching": "Retiré de « Reprendre la lecture »",
+  "Undo": "Annuler",
 };

@@ -14,6 +14,7 @@ import { h, icon, posterCard, dialog, toast, run, fmt, wantedBadge, kindMark } f
 import { t, tn, tServer, language } from './i18n.js';
 import { online } from './portal.js';
 import { clipOnTelevision } from './castbar.js';
+import { shareLine } from './fit.js';
 
 /** The first decade the ring of every decade starts with: films go back to the 1890s. */
 const FIRST_DECADE = 1890;
@@ -463,8 +464,10 @@ export async function calendarView(ctx) {
   // What tells how wide a card is at the least, and the gap between two: see `measure`.
   const probe = h('div', { class: 'cal-probe', 'aria-hidden': 'true' });
   const calendar = h('div', { class: 'calendar' }, ringBox, panel, probe);
-  const page = h('div', { class: 'page calendar-page' },
-    h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar')), kinds), filters, note, calendar);
+  const head = h('div', { class: 'page-head' }, h('h1', {}, t('Release calendar')), kinds);
+  const page = h('div', { class: 'page calendar-page' }, head, filters, note, calendar);
+  // The filters stand on the title's line, before the films-or-shows switch, where it has room for them.
+  shareLine(head, filters, ctx, { before: kinds });
   let counts = [];
   let drawn = 0;
 

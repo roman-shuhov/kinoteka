@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Шукаць новыя і выдаленыя файлы",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Сканаванне правярае ў любым выпадку: «Сканаваць» у медыятэкі і кожны запуск сервера.",
   "Cloud storage…": "Воблачнае сховішча…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Прыбраць з «Працягнуць прагляд»",
+  "Remove “{0}” from Continue watching": "Прыбраць «{0}» з «Працягнуць прагляд»",
+  "Removed from Continue watching": "Прыбрана з «Працягнуць прагляд»",
+  "Undo": "Скасаваць",
 };

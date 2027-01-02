@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Cari file baru dan yang dihapus",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Pemindaian selalu memeriksa: “Pindai sekarang” pada pustaka, dan setiap kali server dimulai.",
   "Cloud storage…": "Penyimpanan cloud…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Hapus dari “Lanjutkan menonton”",
+  "Remove “{0}” from Continue watching": "Hapus “{0}” dari “Lanjutkan menonton”",
+  "Removed from Continue watching": "Dihapus dari “Lanjutkan menonton”",
+  "Undo": "Urungkan",
 };

@@ -22,7 +22,7 @@ import { online, loadOnline, onlineView, onlineItemView } from './portal.js';
 const main = document.getElementById('main');
 const tabs = document.getElementById('tabs');
 const searchInput = document.getElementById('search-input');
-const state = { libraries: [], cleanups: [], timers: [], token: 0, scroll: new Map(), trail: [], tab: null };
+const state = { libraries: [], cleanups: [], timers: [], shown: [], token: 0, scroll: new Map(), trail: [], tab: null };
 
 history.scrollRestoration = 'manual';
 // Larger type for a television: `?tv=1` or `?tv=0` in the address says which, and is remembered. Without either, a
@@ -54,7 +54,30 @@ function paintAccount() {
   accountBtn.hidden = !(who.user || (who.can_sign_in && !who.can_manage));
   accountBtn.setAttribute('aria-label', who.user ? t`Account: ${who.user.name}` : t('Sign in'));
   accountBtn.classList.toggle('on', !!who.user);
+  fitTabs();
 }
+
+/**
+ * The tabs stand on the wordmark's line, between it and the search box, where that line has room for them and
+ * still leaves a box worth typing into; where it has not, they stand under it, as they always did. What is
+ * measured is what is there: however many tabs, in whatever language and size of letters.
+ */
+const header = document.querySelector('.top');
+function fitTabs() {
+  const row = header.querySelector('.top-row');
+  const mark = row.querySelector('.wordmark');
+  const width = (el) => el.getBoundingClientRect().width;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const gap = parseFloat(getComputedStyle(row).columnGap) || rem;
+  // The line's own margins are the wordmark's distance from the edge, in either arrangement.
+  const pad = mark.getBoundingClientRect().left - header.getBoundingClientRect().left;
+  const tabsWide = [...tabs.children].reduce((sum, tab) => sum + width(tab), 0) + (parseFloat(getComputedStyle(tabs).columnGap) || 0) * Math.max(0, tabs.children.length - 1);
+  const buttons = [...row.querySelectorAll('.icon-btn')].filter((b) => !b.hidden);
+  const need = 2 * pad + width(mark) + tabsWide + 14 * rem + buttons.reduce((sum, b) => sum + width(b), 0) + gap * (2 + buttons.length);
+  header.classList.toggle('one-line', tabs.children.length > 0 && need <= width(header));
+}
+addEventListener('resize', fitTabs);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitTabs);
 
 /** Replaces the page with the sign-in form. `optional` keeps browsing possible (home network, watch mode). */
 function showSignIn(optional) {
@@ -118,13 +141,14 @@ function tabsThere() {
 function paintTabs(current) {
   if (current !== undefined) state.tab = current;
   const there = tabsThere();
-  // Where this device was left, for one that opens there: the tab lit last (Settings lights none, nor does a title
-  // of the one library the start page shows).
+  // Where this device was left, for one that opens there: the tab lit last (Settings light none; a title lights the
+  // tab of its library, which is the start page for the one library that page shows).
   if (there.some((one) => one.key === state.tab)) tabPrefs.last = state.tab;
   // Those this device shows (Settings → This device): all of them, until some are switched off there.
   const shown = shownTabs(there.map((one) => one.key), tabPrefs.hidden);
   tabs.replaceChildren(...there.filter((one) => shown.includes(one.key))
     .map((one) => h('a', { class: 'tab', href: one.href, 'aria-current': state.tab === one.key ? 'page' : null }, one.label)));
+  fitTabs();
   const active = tabs.querySelector('[aria-current]');
   if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -174,14 +198,20 @@ async function render({ keepScroll = false, restore = false } = {}) {
   const token = ++state.token;
   state.cleanups.splice(0).forEach((fn) => fn());
   state.timers.splice(0).forEach(clearTimeout);
+  state.shown.length = 0;
   const { parts, query } = parseHash();
   const ctx = {
     libraries: state.libraries,
     query,
     go: (hash) => { if (location.hash === hash) render(); else location.hash = hash; },
     refresh: () => { if (token === state.token && !overlayOpen()) render({ keepScroll: true }); },
+    // The same for something done a moment ago and taken back now (a toast's Undo): the page has been drawn again
+    // since, so whichever page is up is the one drawn.
+    redraw: () => { if (!overlayOpen()) render({ keepScroll: true }); },
     reload: async () => { await loadLibraries(); render({ keepScroll: true }); },
     cleanup: (fn) => state.cleanups.push(fn),
+    // What a page does once it is on the screen and can be measured, before the keyboard is put back where it was.
+    shown: (fn) => state.shown.push(fn),
     later: (fn, ms) => state.timers.push(setTimeout(fn, ms)),
     tab: (key) => { if (token === state.token) paintTabs(key); },
     // The bar's tabs, for the page that says which of them this device shows (Settings → This device).
@@ -236,6 +266,7 @@ async function render({ keepScroll = false, restore = false } = {}) {
   // Keep keyboard focus on the same control across a refresh.
   const focused = keepScroll && document.activeElement && main.contains(document.activeElement) ? focusPath(document.activeElement) : null;
   main.replaceChildren(el);
+  state.shown.splice(0).forEach((fn) => fn());
   scrollTo(0, y);
   if (focused) refocus(focused);
   const titles = { settings: t('Settings'), collections: t('Collections'), search: t('Search'), calendar: t('Release calendar'), online: parts[1] ? '' : t('Online') };

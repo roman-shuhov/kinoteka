@@ -118,6 +118,12 @@ h2 .note { margin-left: 1rem; font-weight: 400; }
 .row .track { display: -webkit-flex; display: flex; -webkit-transition: -webkit-transform .28s cubic-bezier(.2, .7, .2, 1);
   transition: transform .28s cubic-bezier(.2, .7, .2, 1); }
 .row .wide, .row .tile { margin-bottom: .6rem; }
+/* The last tile of a row of things to go on with: not a title, the way to take one out of the row. */
+.wide.tidy .art { background: none; border: .1rem dashed #2a4338; box-sizing: border-box; }
+.wide.tidy .blank { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center;
+  justify-content: center; padding: 0 1.4rem; text-align: center; color: #a9b8ab; background: none; }
+.wide.tidy.on .art { border-style: solid; border-color: #d9b76c; }
+.wide.tidy.on .blank { color: #f1e9d6; }
 .person { width: 9.4rem; margin: 0 .9rem .6rem; -webkit-flex: none; flex: none; text-align: center; }
 .face { width: 7.4rem; height: 7.4rem; margin: 0 auto; border-radius: 50%; overflow: hidden; background: #162922; color: #74877a;
   font-size: 2.8rem; line-height: 7.4rem; -webkit-transition: -webkit-transform .16s, box-shadow .16s; transition: transform .16s, box-shadow .16s; }

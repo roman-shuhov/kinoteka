@@ -200,7 +200,7 @@ pub fn answer(method: &Method, pattern: Option<&str>, path: &str) -> Answer {
     match p {
         "/files/{id}/playback" if *method == Method::POST => Answer::Pass,
         "/items/{id}/progress" | "/auth/logout" if *method == Method::POST => Answer::Quiet,
-        "/items/{id}/played" if matches!(*method, Method::POST | Method::DELETE) => Answer::Quiet,
+        "/items/{id}/played" | "/items/{id}/aside" if matches!(*method, Method::POST | Method::DELETE) => Answer::Quiet,
         "/hls/{sid}" if *method == Method::DELETE => Answer::Quiet,
         _ => Answer::Refuse,
     }
@@ -391,6 +391,8 @@ mod tests {
             (Method::POST, "/items/{id}/progress"),
             (Method::POST, "/items/{id}/played"),
             (Method::DELETE, "/items/{id}/played"),
+            (Method::POST, "/items/{id}/aside"),
+            (Method::DELETE, "/items/{id}/aside"),
             (Method::DELETE, "/hls/{sid}"),
             (Method::POST, "/auth/logout"),
         ] {

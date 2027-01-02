@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Tìm tệp mới và tệp đã gỡ",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Lần quét nào cũng kiểm tra: “Quét ngay” ở thư viện, và mỗi lần máy chủ khởi động.",
   "Cloud storage…": "Lưu trữ đám mây…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Bỏ khỏi “Xem tiếp”",
+  "Remove “{0}” from Continue watching": "Bỏ “{0}” khỏi “Xem tiếp”",
+  "Removed from Continue watching": "Đã bỏ khỏi “Xem tiếp”",
+  "Undo": "Hoàn tác",
 };

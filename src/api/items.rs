@@ -292,6 +292,28 @@ pub async fn mark_unplayed(State(app): State<AppState>, Path(id): Path<i64>) -> 
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `POST /items/{id}/aside`: the title is taken out of "Continue watching". Its place stays, and watching it again
+/// brings it back.
+pub async fn set_aside(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    aside(&app, id, true)
+}
+
+/// `DELETE /items/{id}/aside`: the title is put back into "Continue watching".
+pub async fn put_back(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    aside(&app, id, false)
+}
+
+fn aside(app: &AppState, id: i64, aside: bool) -> Result<Json<Value>> {
+    let changed = blocking(|| -> Result<bool> {
+        let c = app.db.get()?;
+        if !c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id=?1)", [id], |r| r.get::<_, bool>(0))? {
+            return Err(AppError::not_found("item not found"));
+        }
+        Ok(model::set_aside(&c, id, aside)?)
+    })?;
+    Ok(Json(json!({ "ok": true, "aside": aside && changed })))
+}
+
 const IMAGE_KINDS: &[&str] = &["poster", "backdrop", "logo", "banner", "thumb"];
 
 /// Stores image bytes as artwork of `item` and makes it the selected one.

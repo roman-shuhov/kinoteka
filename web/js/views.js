@@ -1,7 +1,7 @@
 // Pages: home, libraries, item pages, collections, people and search.
 
 import { api } from './api.js';
-import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge, sourceMark, storedPath } from './ui.js';
+import { h, icon, fmt, img, posterCard, wideCard, wideArt, cardFor, noPoster, languageBoxes, toast, run, infinite, dialog, confirmDialog, scoreBadge, sourceMark, storedPath, withRemove } from './ui.js';
 import { playItem, playError, autoVersion } from './player.js';
 import { who } from './auth.js';
 import { airingCards } from './live.js';
@@ -10,6 +10,8 @@ import { contactSheet, shot, groupByDay } from './photos.js';
 import { moreActions, editCollection, newCollection, deleteCollection, fetchDetails, mediaCost, deleteFromDisk } from './editor.js';
 import { t, tn, tServer } from './i18n.js';
 import { filterBar, lucky, prefs, resumeStrip, worthResuming, defaultOrder, SORT_KEYS, startPage } from './browse.js';
+import { shareLine } from './fit.js';
+import { tabOfLibrary } from './tabs.js';
 import { televisionButton } from './castbar.js';
 import { ABOUT_SOMEONE, subjectFacts, overviewText, aboutSection, photosSection, videosSection, fetchSubjectButton, downloadsLine,
   subjectCard, addCard, addHeadButton, lookAgainButton } from './subject.js';
@@ -212,6 +214,10 @@ export async function homeView(ctx) {
   const offer = fetchOffer(ctx, fetchInfo);
   if (offer) page.append(offer);
   const playCard = (it) => wideCard(it, { play: true, onclick: () => play(it, { onClose: ctx.refresh }) });
+  // In "Continue watching" a card can be taken out of the row. Not in the public demo, where nothing changes.
+  const resumeCard = (it) => (who.demo ? playCard(it) : withRemove(playCard(it), it.kind === 'episode' && it.root_title ? it.root_title : it.title, {
+    aside: () => api.post(`/items/${it.id}/aside`), back: () => api.del(`/items/${it.id}/aside`), after: ctx.redraw,
+  }));
   if (!kinds.length) {
     // Only photos and home videos: their libraries, as rows.
     for (const r of data.rows) page.append(row(r.library.name, r.items.map((it) => cardFor(it)), `#/library/${r.library.id}`, t`See all ${r.library.item_count}`));
@@ -240,11 +246,14 @@ export async function homeView(ctx) {
   const params = { kind: state.kind, q: text, genre: state.genre, unplayed: state.unwatched ? 'true' : '' };
 
   const resume = worthResuming(data.resume);
-  if (resume.length && !text) page.append(resumeStrip(resume, playCard));
+  if (resume.length && !text) page.append(resumeStrip(resume, resumeCard));
   const genres = (await api.get(`/genres${api.query({ kind: state.kind })}`)).genres;
   const count = h('span', { class: 'count' });
-  if (!text) page.append(h('div', { class: 'page-head' }, h('h1', {}, start.label, count)));
-  page.append(filterBar(state, change, { kinds: text ? kinds : [], genres, onLucky: (button) => lucky(params, ctx.refresh, button) }));
+  const title = text ? null : h('div', { class: 'page-head' }, h('h1', {}, start.label, count));
+  const filters = filterBar(state, change, { kinds: text ? kinds : [], genres, onLucky: (button) => lucky(params, ctx.refresh, button) });
+  page.append(title || '', filters);
+  // The order, the genres and the rest stand on the title's line where it has room for them.
+  if (title) shareLine(title, filters.bar, ctx);
 
   const head = h('span', {});
   const keep = who.can_manage ? h('button', { class: 'btn small quiet', type: 'button', onclick: async () => {
@@ -343,7 +352,9 @@ export async function libraryView(ctx, id) {
     const offer = fetchOffer(ctx, fetchInfo);
     if (offer) page.append(offer);
     const onFetch = fetchAtOneClick(ctx, fetchInfo);
-    page.append(head, filterBar(state, change, { genres, onLucky: (button) => lucky(params, ctx.refresh, button) }), grid);
+    const filters = filterBar(state, change, { genres, onLucky: (button) => lucky(params, ctx.refresh, button) });
+    page.append(head, filters, grid);
+    shareLine(head, filters.bar, ctx);
     let offset = 0;
     const load = async () => {
       // A series of films is one card here; a filter lists the films themselves.
@@ -614,7 +625,10 @@ export async function itemView(ctx, id) {
   } catch (e) {
     return notFound(e.message);
   }
-  ctx.tab(`library/${item.library_id}`);
+  // Its page lights the tab it was found under: a film's "Movies", which is the start page where that shows the one
+  // library of films there is.
+  const only = startPage(ctx.libraries).only;
+  ctx.tab(tabOfLibrary(item.library_id, only ? only.id : null));
   switch (item.kind) {
     case 'season': return showPage(ctx, await api.get(`/items/${item.root_id || item.parent_id}`), item.index);
     case 'show': return showPage(ctx, item, ctx.query.get('season'));

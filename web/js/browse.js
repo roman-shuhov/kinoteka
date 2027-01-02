@@ -84,7 +84,10 @@ export function filterBar(state, change, { kinds = [], genres = [], onLucky = nu
     list ? list.button : null,
     pill(t('Unwatched'), 'unseen', !!state.unwatched, () => change({ unwatched: !state.unwatched }), { aria: t('Only what is not watched yet') }),
     onLucky ? pill(t('I’m lucky'), 'dice', false, (e) => onLucky(e.currentTarget), { cls: 'lucky', aria: t('I’m lucky: start something at random') }) : null));
-  return h('div', { class: 'filter-wrap' }, bar, list ? list.panel : null);
+  const wrap = h('div', { class: 'filter-wrap' }, bar, list ? list.panel : null);
+  // The row of buttons by itself: it goes up into the title's line where that has room (see fit.js).
+  wrap.bar = bar;
+  return wrap;
 }
 
 /**
@@ -160,7 +163,7 @@ export async function lucky(params, onClose, button) {
 
 /**
  * "Continue watching" as one line that opens: at most three titles, each watched for twenty minutes or more. Open
- * or folded is remembered.
+ * or folded is remembered. `card` may give each a button that takes it out of the row.
  */
 export function resumeStrip(items, card) {
   let open = prefs.get('resumeOpen', '0') === '1';

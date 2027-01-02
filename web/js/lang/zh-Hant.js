@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "尋找新增和已移除的檔案",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "掃描時一定會查看：媒體庫上的「立即掃描」，以及伺服器每次啟動。",
   "Cloud storage…": "雲端儲存空間…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "從「繼續觀看」中移除",
+  "Remove “{0}” from Continue watching": "將「{0}」從「繼續觀看」中移除",
+  "Removed from Continue watching": "已從「繼續觀看」中移除",
+  "Undo": "復原",
 };

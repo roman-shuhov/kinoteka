@@ -40,7 +40,7 @@ pub fn item_cols_in(scope: SeriesScope) -> String {
          i.height, i.duration, i.added_at, (i.meta_lang IS NOT NULL) AS fetched,
          pin_locked(i.content_rating, i.pin, r.content_rating, r.pin) AS locked, i.wanted, i.release_date,
          {}, {}, {}, {}, {}, {},
-         p.position, p.duration AS pdur, p.played, p.updated_at AS played_at,
+         p.position, p.duration AS pdur, p.played, p.updated_at AS played_at, p.aside,
          (SELECT COUNT(*) FROM items c WHERE c.parent_id=i.id) AS children,
          CASE i.kind
            WHEN 'show' THEN (SELECT COUNT(*) FROM items e LEFT JOIN playstate ep ON ep.item_id=e.id
@@ -220,6 +220,9 @@ pub struct PlayState {
     pub duration: f64,
     pub played: bool,
     pub updated_at: i64,
+    /// Taken out of "Continue watching" (see [`set_aside`]): said only where it is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +342,7 @@ pub fn summary_from_row(r: &Row) -> rusqlite::Result<ItemSummary> {
             duration: r.get::<_, Option<f64>>("pdur")?.unwrap_or(0.0),
             played: r.get::<_, Option<i64>>("played")?.unwrap_or(0) != 0,
             updated_at: r.get::<_, Option<i64>>("played_at")?.unwrap_or(0),
+            aside: r.get::<_, Option<i64>>("aside")?.unwrap_or(0) != 0,
         }),
         None => None,
     };
@@ -815,7 +819,8 @@ pub fn save_progress(conn: &Connection, item: i64, position: f64, duration: f64,
 
 /// Records playback progress that happened at `at` (now, when none is given): a film watched with no way to the
 /// server is told of afterwards. Nothing when the title has been watched or marked since then: what is newer
-/// stands. Otherwise whether this call marked the item played.
+/// stands. Otherwise whether this call marked the item played. A title taken out of "Continue watching" is back in
+/// it by this, unless what is told of happened before it was taken out (the same second counts as after).
 pub fn save_progress_at(
     conn: &Connection,
     item: i64,
@@ -837,17 +842,27 @@ pub fn save_progress_at(
         conn.execute(
             "INSERT INTO playstate(item_id, position, duration, played, play_count, updated_at) VALUES(?1, 0, ?2, 1, 1, ?3)
              ON CONFLICT(item_id) DO UPDATE SET position=0, duration=excluded.duration, played=1,
-               play_count=play_count + (CASE WHEN played=1 THEN 0 ELSE 1 END), updated_at=excluded.updated_at",
+               play_count=play_count + (CASE WHEN played=1 THEN 0 ELSE 1 END), updated_at=excluded.updated_at,
+               aside=CASE WHEN excluded.updated_at >= aside THEN 0 ELSE aside END",
             params![item, duration, now],
         )?;
     } else {
         conn.execute(
             "INSERT INTO playstate(item_id, position, duration, played, play_count, updated_at) VALUES(?1, ?2, ?3, 0, 0, ?4)
-             ON CONFLICT(item_id) DO UPDATE SET position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at",
+             ON CONFLICT(item_id) DO UPDATE SET position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at,
+               aside=CASE WHEN excluded.updated_at >= aside THEN 0 ELSE aside END",
             params![item, position, duration, now],
         )?;
     }
     Ok(Some(done && !was_played))
+}
+
+/// Takes a title out of "Continue watching" (`aside`), or puts it back. Its place in the film stays as it is: the
+/// title's own page still offers to go on from there, and watching it again brings it back into the row by itself.
+/// False when nothing of it is being watched, which leaves nothing to take out.
+pub fn set_aside(conn: &Connection, item: i64, aside: bool) -> rusqlite::Result<bool> {
+    let when = if aside { crate::util::now() } else { 0 };
+    Ok(conn.execute("UPDATE playstate SET aside=?2 WHERE item_id=?1", params![item, when])? > 0)
 }
 
 /// Marks an item (and everything below it) as played or not.
@@ -887,6 +902,51 @@ mod tests {
     fn titles(c: &Connection, text: &str) -> Vec<String> {
         let q = ItemQuery { kind: Some("movie".into()), q: Some(text.into()), ..Default::default() };
         query_items(c, &q).unwrap().items.into_iter().map(|i| i.title).collect()
+    }
+
+    #[test]
+    fn a_title_taken_out_of_continue_watching_keeps_its_place_and_is_back_once_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let c = db.get().unwrap();
+        c.execute("INSERT INTO libraries(id, name, kind, created_at) VALUES(1, 'Movies', 'movies', 0)", []).unwrap();
+        let id = film(&c, "Heat", 1995, "");
+        let state = |c: &Connection| -> (f64, bool) {
+            c.query_row("SELECT position, aside != 0 FROM playstate WHERE item_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        // Nothing of it is being watched: there is nothing to take out.
+        assert!(!set_aside(&c, id, true).unwrap());
+        let now = crate::util::now();
+        // Begun two hours ago.
+        assert_eq!(save_progress_at(&c, id, 1500.0, 6000.0, false, Some(now - 7200)).unwrap(), Some(false));
+        assert_eq!(state(&c), (1500.0, false));
+        // Taken out: the place stays, and the title says so.
+        assert!(set_aside(&c, id, true).unwrap());
+        assert_eq!(state(&c), (1500.0, true));
+        let q = ItemQuery { kind: Some("movie".into()), ..Default::default() };
+        let told = serde_json::to_value(&query_items(&c, &q).unwrap().items[0]).unwrap();
+        assert_eq!(told["state"]["aside"], true);
+        assert_eq!(told["state"]["position"], 1500.0);
+        // What a phone tells afterwards of an hour ago, before it was taken out, moves the place and leaves it out.
+        assert_eq!(save_progress_at(&c, id, 1800.0, 6000.0, false, Some(now - 3600)).unwrap(), Some(false));
+        assert_eq!(state(&c), (1800.0, true));
+        // Watched again at once, in the very second it was taken out: that is not before, and it is back.
+        assert!(!save_progress(&c, id, 1900.0, 6000.0, false).unwrap());
+        assert_eq!(state(&c), (1900.0, false));
+        assert!(set_aside(&c, id, true).unwrap());
+        // Put back by hand.
+        assert!(set_aside(&c, id, false).unwrap());
+        assert_eq!(state(&c), (1900.0, false));
+        let told = serde_json::to_value(&query_items(&c, &q).unwrap().items[0]).unwrap();
+        assert!(told["state"].get("aside").is_none(), "said only where it is so");
+        // Taken out a while ago, and watched since: back by itself.
+        c.execute("UPDATE playstate SET aside=?2 WHERE item_id=?1", params![id, now - 600]).unwrap();
+        assert!(!save_progress(&c, id, 2100.0, 6000.0, false).unwrap());
+        assert_eq!(state(&c), (2100.0, false));
+        // Marked not watched, nothing of it is left.
+        assert!(set_aside(&c, id, true).unwrap());
+        set_played(&c, id, false).unwrap();
+        assert!(!set_aside(&c, id, true).unwrap());
     }
 
     #[test]

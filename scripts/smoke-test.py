@@ -912,6 +912,33 @@ def main():
         seen = open(events_file).read().splitlines() if os.path.exists(events_file) else []
         check("plugins receive events in order", seen == ["playback.started Big Buck Bunny", "playback.stopped Big Buck Bunny"], str(seen))
 
+        # A film nobody means to finish is taken out of the row: its place stays, and watching it again brings it back.
+        bunny_id = movies["Big Buck Bunny"]["id"]
+        in_row = lambda: [i["title"] for i in get("/home")["resume"]]
+        taken = call("POST", f"/items/{bunny_id}/aside")
+        bunny_state = get(f"/items/{bunny_id}")["state"]
+        check("a film taken out of continue watching is out of the row, its place kept",
+              taken == {"ok": True, "aside": True} and in_row() == [] and bunny_state.get("aside") is True and bunny_state["position"] == 30 and bunny_state["played"] is False,
+              str(taken) + str(bunny_state))
+        put_back = call("DELETE", f"/items/{bunny_id}/aside")
+        check("put back, it is in the row as it was, and says nothing of having been out",
+              put_back == {"ok": True, "aside": False} and in_row() == ["Big Buck Bunny"] and "aside" not in get(f"/items/{bunny_id}")["state"], str(put_back))
+        last_seen = get(f"/items/{bunny_id}")["state"]["updated_at"]
+        time.sleep(1.1)  # taken out after it was last watched: a second apart
+        call("POST", f"/items/{bunny_id}/aside")
+        call("POST", f"/items/{bunny_id}/progress", {"position": 28, "duration": 60, "at": last_seen})
+        late_row, late_place = in_row(), get(f"/items/{bunny_id}")["state"]
+        call("POST", f"/items/{bunny_id}/progress", {"position": 35, "duration": 60})
+        bunny_state = get(f"/items/{bunny_id}")["state"]
+        check("a late word of watching before it was taken out moves its place and leaves it out; watched again, it is back by itself",
+              late_row == [] and late_place["position"] == 28 and late_place.get("aside") is True
+              and in_row() == ["Big Buck Bunny"] and "aside" not in bunny_state and bunny_state["position"] == 35, str(late_row) + str(late_place) + str(bunny_state))
+        never_begun = call("POST", f"/items/{sol}/aside")
+        check("a film never begun has no place in the row to lose, and a film that is not there is not found",
+              never_begun == {"ok": True, "aside": False} and call("POST", "/items/999999/aside", raw=True)[0] == 404
+              and call("DELETE", "/items/999999/aside", raw=True)[0] == 404, str(never_begun))
+        call("POST", f"/items/{bunny_id}/progress", {"position": 30, "duration": 60})
+
         print("Guards")
         st, _, _ = call("GET", "/ping", headers={"Host": "attacker.example.com"}, raw=True)
         check("foreign Host headers are refused", st == 403)
@@ -2691,10 +2718,11 @@ def main():
             check("a photo, another collection's video, an address that is none of the server's videos, or two things at once are refused",
                   (photo.get("http_error"), through.get("http_error"), elsewhere.get("http_error"), not_one.get("http_error"), two.get("http_error")) == (400, 404, 400, 400, 400)
                   and page_tv.now().get("clip") == one.get("url"), f"{photo} {through} {elsewhere} {not_one} {two}"[:500])
-            answer, now, lower = page_tv.play({"clip": one.get("url", ""), "quality": "360", "start": 2})
+            # From its middle: the video is two seconds long, and from its very end it would be over before anyone looked.
+            answer, now, lower = page_tv.play({"clip": one.get("url", ""), "quality": "360", "start": 1})
             # (The stand-in's video is smaller than any quality there is to ask for: it goes as it is all the same.)
             check("it is handed over again in a quality asked for, from the place given",
-                  now.get("clip") == one.get("url") and now.get("quality") == "360" and now.get("state") == "playing" and now.get("position", 0) >= 1.5
+                  now.get("clip") == one.get("url") and now.get("quality") == "360" and now.get("state") == "playing" and now.get("position", 0) >= 0.9
                   and lower.get("file", {}).get("status") == 206, f"{answer} {now} {lower}"[:500])
             page_tv.control("stop")
             time.sleep(1.2)
@@ -4181,6 +4209,35 @@ def main():
                   [(i["title"], i.get("series_title"), i.get("position")) for i in on.get("items", [])]
                   == [("Москва слезам не верит", None, 1800.0), ("Серия 2", "Тестовый сериал", 600.0)]
                   and (series_again.get("last") or {}).get("id") == episode.get("id"), str(on)[:300])
+            # Taken out of the row: a film by itself, a series whole, whichever of its episodes was named.
+            moscow_id, online_row = by["Москва слезам не верит"]["id"], lambda: [i["title"] for i in portal("GET", "/continue").get("items", [])]
+            film_taken = portal("POST", f"/item/{moscow_id}/aside")
+            film_out = online_row()
+            film_put = portal("DELETE", f"/item/{moscow_id}/aside")
+            film_back = online_row()
+            portal("POST", f"/item/{episode.get('id')}/aside")
+            series_out = online_row()
+            series_kept = portal("GET", f"/item/{series.get('id')}")
+            portal("DELETE", f"/item/{series.get('id')}/aside")
+            series_back = online_row()
+            portal("POST", f"/item/{series.get('id')}/aside")
+            series_named = online_row()
+            time.sleep(1.1)  # watched after it was taken out: a second apart
+            portal("POST", "/progress", {"id": episode.get("id"), "position": 660, "duration": 2400})
+            watched_again = online_row()
+            check("a film taken out of Online's row is out of it and comes back when put back",
+                  film_taken == {"ok": True, "aside": True} and film_out == ["Серия 2"] and film_put == {"ok": True, "aside": False}
+                  and film_back == ["Москва слезам не верит", "Серия 2"], str([film_taken, film_out, film_put, film_back]))
+            check("a series goes out whole by one of its episodes, keeps where the household got to, and comes back by its own name",
+                  series_out == ["Москва слезам не верит"] and (series_kept.get("last") or {}).get("id") == episode.get("id")
+                  and series_back == ["Москва слезам не верит", "Серия 2"], str([series_out, series_kept.get("last"), series_back]))
+            check("taken out by its own name too, and back by itself once an episode is watched again",
+                  series_named == ["Москва слезам не верит"] and watched_again == ["Серия 2", "Москва слезам не верит"], str([series_named, watched_again]))
+            check("a title of the provider's nobody has begun has no place in the row to lose",
+                  portal("POST", f"/item/{by['Ирония судьбы']['id']}/aside") == {"ok": True, "aside": False} and online_row() == watched_again)
+            portal("POST", "/progress", {"id": episode.get("id"), "position": 600, "duration": 2400})
+            time.sleep(1.1)
+            portal("POST", "/progress", {"id": moscow_id, "position": 1800, "duration": 5800})
             found = portal("GET", "/search?q=" + urllib.parse.quote("судьб"))
             genre = portal("GET", f"/list?id={root['filters'][0]['choices'][0]['id']}")
             check("the library is searched by name, and a filter's choice lists what it holds",
@@ -4979,10 +5036,11 @@ def main():
                     refused.append(f"{method} {path}: {status}")
             check("a demo refuses all that would change it, and what only its owner sees", not refused, "; ".join(refused))
             told = [demo_call("POST", f"/items/{films['Film Two']['id']}/progress", {"position": 10, "duration": 20, "event": "pause"})[0],
-                    demo_call("DELETE", f"/items/{films['Film Two']['id']}/played")[0], demo_call("POST", f"/items/{one['id']}/played", {})[0]]
+                    demo_call("DELETE", f"/items/{films['Film Two']['id']}/played")[0], demo_call("POST", f"/items/{one['id']}/played", {})[0],
+                    demo_call("POST", f"/items/{one['id']}/aside", {})[0], demo_call("DELETE", f"/items/{one['id']}/aside")[0]]
             after = demo_get("/home")
             check("what a visitor's player tells is taken and dropped",
-                  told == [204, 204, 204] and [i["title"] for i in after["resume"]] == ["Film One"]
+                  told == [204, 204, 204, 204, 204] and [i["title"] for i in after["resume"]] == ["Film One"]
                   and demo_get(f"/items/{films['Film Two']['id']}")["state"]["played"] is True, str(told))
             check("a token or a proxy's word makes nobody anybody in a demo",
                   demo_call("GET", "/settings", headers={"Authorization": "Bearer " + "0" * 64})[0] == 403

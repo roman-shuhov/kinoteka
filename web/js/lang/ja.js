@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "新しいファイルと削除されたファイルを確認",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "スキャンのときは必ず確認します: ライブラリの「今すぐスキャン」と、サーバーの起動時です。",
   "Cloud storage…": "クラウドストレージ…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "「視聴を続ける」から外す",
+  "Remove “{0}” from Continue watching": "「{0}」を「視聴を続ける」から外す",
+  "Removed from Continue watching": "「視聴を続ける」から外しました",
+  "Undo": "元に戻す",
 };

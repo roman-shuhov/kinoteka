@@ -275,6 +275,18 @@ pub async fn progress(State(app): State<AppState>, Json(body): Json<ProgressBody
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `POST /portal/item/{id}/aside`: the film, or the series, is taken out of "Continue watching".
+pub async fn set_aside(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let changed = blocking(|| portal::set_aside(&app, id, true))?;
+    Ok(Json(json!({ "ok": true, "aside": changed })))
+}
+
+/// `DELETE /portal/item/{id}/aside`: it is put back.
+pub async fn put_back(State(app): State<AppState>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    blocking(|| portal::set_aside(&app, id, false))?;
+    Ok(Json(json!({ "ok": true, "aside": false })))
+}
+
 /// `GET /portal/relay/{id}/{n}`: a part of a film being relayed: its playlists, its pieces, or the file.
 pub async fn relay_part(State(app): State<AppState>, Path((id, n)): Path<(String, usize)>, headers: HeaderMap) -> Result<Response> {
     let relay = app.portal.relays.get(&id).ok_or_else(|| AppError::not_found("this film is no longer being played: start it again"))?;

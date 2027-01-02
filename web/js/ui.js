@@ -337,10 +337,31 @@ export function cardFor(it, opts) {
   return ['movie', 'show', 'season'].includes(it.kind) ? posterCard(it, opts) : wideCard(it, opts);
 }
 
-export function toast(message, kind) {
-  const el = h('div', { class: `toast ${kind || ''}`, role: kind === 'error' ? 'alert' : 'status' }, message);
+/** Says something for a moment. With `undo` it stays longer and has a button that takes back what was done. */
+export function toast(message, kind, { undo = null } = {}) {
+  const el = h('div', { class: `toast ${kind || ''}${undo ? ' act' : ''}`, role: kind === 'error' ? 'alert' : 'status' }, h('span', {}, message),
+    undo ? h('button', { type: 'button', onclick: () => { el.remove(); undo(); } }, t('Undo')) : null);
   document.getElementById('toasts').append(el);
-  setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
+  setTimeout(() => el.remove(), kind === 'error' ? 7000 : undo ? 8000 : 3500);
+}
+
+/**
+ * A card of "Continue watching" with a small button in its corner that takes the title out of the row: `aside` does
+ * it and `back` undoes it, each answering once the server has, and `after` draws the page that is up again (after
+ * either: Undo is pressed on a page drawn since). The title's place stays with the server, and watching it again
+ * brings it back. The button shows under the pointer, under the keyboard, and always where there is no pointer; a
+ * remote's arrows pass it by.
+ */
+export function withRemove(card, title, { aside, back, after }) {
+  const button = h('button', {
+    class: 'card-x', type: 'button', title: t('Remove from Continue watching'), 'aria-label': t('Remove “{0}” from Continue watching', title), 'data-nav': 'skip',
+    onclick: (e) => run(e.currentTarget, async () => {
+      await aside();
+      toast(t('Removed from Continue watching'), '', { undo: () => run(null, async () => { await back(); after(); }) });
+      after();
+    }),
+  }, icon('close'));
+  return h('div', { class: 'card-wrap wide' }, card, button);
 }
 
 /** Runs an async action from a button: disables it meanwhile, reports failures. */

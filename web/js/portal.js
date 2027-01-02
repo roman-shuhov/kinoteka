@@ -3,7 +3,8 @@
 // own, and everything of it comes through the server: the provider's addresses never reach this page.
 
 import { api } from './api.js';
-import { h, icon, fmt, toast, run, infinite } from './ui.js';
+import { h, icon, fmt, toast, run, infinite, withRemove } from './ui.js';
+import { shareLine } from './fit.js';
 import { t, tServer } from './i18n.js';
 import { playItem, playError } from './player.js';
 import { stopMusic } from './music.js';
@@ -69,15 +70,21 @@ export function playOnline(it, { list = [], series, version, start, onClose, tv 
   return playItem({ id: it.id }, { start, onClose, tv, portal: { ...it, list, version, series_title: it.series_title || series || '' } }).catch(playError);
 }
 
-/** What was left off: films, and of a series its episode watched last. A press plays it on from there. */
+/**
+ * What was left off: films, and of a series its episode watched last. A press plays it on from there; the button in
+ * a card's corner takes it out of the row (a series whole), until it is watched again.
+ */
 function continueRow(items, ctx) {
   if (!items.length) return null;
-  const tile = (it) => h('a', {
+  const card = (it) => h('a', {
     class: 'card wide', href: `#/online/item/${it.series || it.id}`, title: it.title,
     onclick: (e) => { e.preventDefault(); playOnline(it, { onClose: ctx.refresh }); },
   },
   h('div', { class: 'art' }, picture(it.picture, it.title), h('span', { class: 'play-hint' }, icon('play')), bar(it), mark(it)),
   h('div', { class: 'title' }, it.series_title || it.title), h('div', { class: 'sub' }, it.series_title ? it.title : it.position ? t`from ${fmt.clock(it.position)}` : ''));
+  const tile = (it) => withRemove(card(it), it.series_title || it.title, {
+    aside: () => api.post(`/portal/item/${it.id}/aside`), back: () => api.del(`/portal/item/${it.id}/aside`), after: ctx.redraw,
+  });
   return h('section', { class: 'row' }, h('div', { class: 'row-head' }, h('h2', {}, t('Continue watching'))), h('div', { class: 'scroller' }, items.map(tile)));
 }
 
@@ -103,7 +110,8 @@ export async function onlineView(ctx) {
   const [root, resume] = await Promise.all([api.get('/portal/root'), words || listId ? null : api.get('/portal/continue').catch(() => ({ items: [] }))]);
   const find = h('input', { type: 'search', class: 'ch-find', placeholder: t('Find a film or a series'), 'aria-label': t('Find a film or a series'), value: words, autocomplete: 'off' });
   const form = h('form', { role: 'search', onsubmit: (e) => { e.preventDefault(); ctx.go(`#/online${api.query({ q: find.value.trim() })}`); } }, find);
-  page.append(h('div', { class: 'page-head' }, h('h1', {}, root.title || t('Online')), root.search ? form : null));
+  const titleLine = h('div', { class: 'page-head' }, h('h1', {}, root.title || t('Online')), root.search ? form : null);
+  page.append(titleLine);
   if (resume) page.append(continueRow(resume.items || [], ctx) || '');
 
   // The sections, and the filters with their choices: a press lists what they hold.
@@ -117,7 +125,10 @@ export async function onlineView(ctx) {
       h('option', { value: '' }, f.title), f.choices.map((c) => h('option', { value: String(c.id), selected: chosen === c }, c.title)));
     return h('label', { class: `filter${chosen ? ' on' : ''}` }, select);
   })) : null;
-  page.append(h('div', { class: 'online-bar' }, chips, filters));
+  const bar = h('div', { class: 'online-bar' }, chips, filters);
+  page.append(bar);
+  // The sections and the filters stand on the title's line, before the search box, where it has room for them.
+  shareLine(titleLine, bar, ctx, { before: root.search ? form : null });
 
   const head = h('h2', { class: 'list-head', hidden: true });
   const grid = h('div', { class: 'grid' });

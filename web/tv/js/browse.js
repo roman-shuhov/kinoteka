@@ -294,12 +294,21 @@
         F.slide(p.inner, 0, 0);
         KT.clear(p.inner);
         if (going.length) {
-          p.inner.appendChild(KT.row(t('Continue'), KT.map(going, function (it) {
+          var tiles = KT.map(going, function (it) {
             return KT.wide({ title: it.series_title || it.title, image: it.picture || it.poster, sub: it.series_title ? it.title : (it.year || ''),
               state: it.position && it.duration ? { position: it.position, duration: it.duration * 60 } : null }, function () {
               KT.watchPortal(it, it.watched ? 0 : (it.position || 0), null, function () { if (mode === 'online') showOnline(true); });
             });
-          })));
+          });
+          // The row's last tile tidies it: a title nobody means to finish is taken out (a remote has no corner to hover).
+          var tidy = h('div', { 'class': 'wide tidy f', role: 'button' }, h('div', { 'class': 'art' }, h('div', { 'class': 'blank' }, t('Remove from this row…'))));
+          tidy._act = function () {
+            takeOut(KT.map(going, function (it) {
+              return { label: it.series_title || it.title, note: it.series_title ? it.title : '', value: 'portal/item/' + it.id + '/aside' };
+            }), function () { if (mode === 'online') showOnline(false); });
+          };
+          tiles.push(tidy);
+          p.inner.appendChild(KT.row(t('Continue'), tiles));
         }
         var sections = KT.map(root.sections || [], function (sec) {
           return KT.portalTile({ id: sec.id, kind: 'section', title: sec.title }, function () { KT.nav.open(KT.portalListPage(sec.id, sec.title)); });
@@ -391,12 +400,33 @@
       }, function () { /* the tiles say what is wrong */ });
     }
 
+    function resumeName(it) { return it.kind === 'episode' && it.root_title ? it.root_title + ' · ' + it.title : it.title; }
+
     function pickResume() {
+      var tidy = {};
       KT.pick(t('Continue'), KT.map(resume, function (it) {
-        var name = it.kind === 'episode' && it.root_title ? it.root_title + ' · ' + it.title : it.title;
-        return { label: name, note: KT.clock(it.state.position) + ' / ' + KT.clock(it.state.duration || it.duration), value: it };
-      })).then(function (it) {
-        if (it) KT.play(it.id, { resume: true });
+        return { label: resumeName(it), note: KT.clock(it.state.position) + ' / ' + KT.clock(it.state.duration || it.duration), value: it };
+      }).concat([{ label: t('Remove from this list…'), value: tidy }])).then(function (it) {
+        if (it === tidy) {
+          takeOut(KT.map(resume, function (r) { return { label: resumeName(r), value: 'items/' + r.id + '/aside' }; }), loadResume);
+        } else if (it) KT.play(it.id, { resume: true });
+      });
+    }
+
+    /** A title nobody means to finish is taken out of "Continue": which one is asked, the server is told, and `then`
+     *  draws what is left. Its place in the film stays, and watching it again brings it back. */
+    function takeOut(options, then) {
+      KT.pick(t('Remove which one?'), options).then(function (path) {
+        if (!path) return;
+        KT.busy(true);
+        KT.api('POST', path).then(function () {
+          KT.busy(false);
+          KT.say(t('Removed. Watching it again brings it back.'));
+          then();
+        }, function (err) {
+          KT.busy(false);
+          KT.say(err.message);
+        });
       });
     }
 

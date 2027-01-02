@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Yeni ve kaldırılmış dosyaları ara",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Bir tarama her durumda bakar: kütüphanedeki “Şimdi tara” ve sunucunun her başlatılışı.",
   "Cloud storage…": "Bulut depolama…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "“İzlemeye devam et” listesinden kaldır",
+  "Remove “{0}” from Continue watching": "“{0}” öğesini “İzlemeye devam et” listesinden kaldır",
+  "Removed from Continue watching": "“İzlemeye devam et” listesinden kaldırıldı",
+  "Undo": "Geri al",
 };

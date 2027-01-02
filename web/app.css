@@ -87,6 +87,16 @@ main:focus-visible { outline: none; }
 .tab:hover { color: var(--ink); }
 .tab[aria-current="page"] { background: var(--bg); border-color: var(--line); color: var(--ink); }
 .tab:focus-visible { outline-offset: -3px; }
+/* The tabs on the wordmark's line, between it and the search box: app.js says so where that line has room for them
+   (`one-line`), and they stand under it where it has not. The line under the bar then runs under all of it. */
+.top.one-line { display: grid; grid-template-columns: auto auto minmax(14rem, 1fr); grid-auto-flow: column; grid-auto-columns: auto; align-items: center; column-gap: 1rem;
+  padding: env(safe-area-inset-top) var(--pad) 0; border-bottom: 1px solid var(--line); }
+.top.one-line .top-row { display: contents; }
+.top.one-line .wordmark { grid-area: 1 / 1; position: relative; top: 1px; }
+.top.one-line .tabs { grid-area: 1 / 2; padding: 0; border-bottom: 0; overflow: visible; margin-left: .5rem; }
+/* The wordmark stands on the line the tabs' names are written on, and the tabs on the bar's lower edge. */
+.top.one-line .wordmark, .top.one-line .tabs { align-self: end; align-self: last baseline; }
+.top.one-line .search { grid-area: 1 / 3; justify-self: end; width: 100%; margin: .65rem 0 .6rem; }
 
 /* Focused items scroll clear of the sticky header. */
 main a, main button, main input, main select { scroll-margin: 9.5rem 1rem 3rem; }
@@ -96,6 +106,23 @@ main { min-height: 70vh; padding-bottom: calc(4rem + env(safe-area-inset-bottom)
 .page-head { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1.5rem; margin-bottom: 1.25rem; }
 .page-head h1 { font-size: 2.25rem; font-weight: 500; line-height: 1.1; letter-spacing: -.01em; margin-right: auto; }
 .page-head .count { color: var(--ink-3); font-size: 1rem; font-weight: 400; margin-left: .6rem; }
+/* A page's controls on its title's line: fit.js moves them up there (`in-head`) where the line has room for the title,
+   for them and for what stands at the line's far end, and back down where it has not. */
+.page-head.one-line { flex-wrap: nowrap; align-items: center; }
+.page-head.one-line h1 { margin-right: 0; flex: none; }
+.page-head.one-line > * { flex-shrink: 0; }
+.page-head.one-line > .in-head { flex: none; margin: 0; }
+.page-head.one-line > .in-head + * { margin-left: auto; }
+/* Online: the sections fill the line up to the filters, which stand beside the search box. */
+.page-head.one-line > .online-bar.in-head { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
+.page-head.one-line > .online-bar.in-head + * { margin-left: 0; }
+/* The calendar's filters and Live TV's groups of channels: a line of their own no longer. */
+.page-head.one-line > .in-head .cal-filters { margin: 0; flex-wrap: nowrap; }
+.page-head.one-line > .genre-row.in-head { margin-top: 0; padding-bottom: 0; mask-image: none; }
+.page-head.one-line > .genre-row.in-head .chip-btn:last-child { margin-right: 0; }
+/* How wide something is with all of it side by side: fit.js asks, for a moment. */
+.measuring { flex-wrap: nowrap !important; width: max-content !important; max-width: none !important; flex: none !important; }
+.measuring > .cal-filters { flex-wrap: nowrap !important; }
 .lede { color: var(--ink-2); max-width: 68ch; margin-top: .5rem; }
 
 /* ── Buttons and fields ───────────────────────────────────────────────── */
@@ -204,7 +231,18 @@ select { appearance: none; padding-right: 2.2rem; background-image: linear-gradi
 /* A series of films: the first one's card, the others showing behind it. */
 .card.series .art { box-shadow: 0 -.4rem 0 -.2rem #3b5d50, 0 -.78rem 0 -.42rem #2c4a3e; }
 .card-wrap { position: relative; width: var(--card); }
+.card-wrap.wide { width: var(--wide); }
 .grid .card-wrap, .card-wrap > .card { width: auto; }
+/* Takes a card out of its row ("Continue watching"): on its corner under the pointer or the keyboard, and always
+   where there is no pointer to bring it out. */
+.card-x { position: absolute; top: .4rem; right: .4rem; display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border-radius: 50%;
+  background: rgb(8 20 16 / .85); border: 1px solid var(--line); color: var(--ink-2); opacity: 0; transition: opacity .15s; cursor: pointer; }
+.card-x svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.card-wrap:hover .card-x, .card-x:focus-visible { opacity: 1; }
+.card-x:hover, .card-x:focus-visible { color: var(--ink); border-color: var(--ink-2); }
+.card-x[disabled] { opacity: .5; }
+@media (hover: none) { .card-x { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .card-x { transition: none; } }
 .fetch-one { position: absolute; top: .4rem; left: .4rem; height: 2rem; padding: 0 .7rem 0 .5rem; border-radius: 999px; display: inline-flex; align-items: center; gap: .3rem;
   background: var(--brass); color: var(--brass-ink); border: 1px solid rgb(0 0 0 / .25); box-shadow: 0 2px 8px rgb(0 0 0 / .4); cursor: pointer;
   font: inherit; font-size: .75rem; font-weight: 700; letter-spacing: .02em; }
@@ -491,6 +529,9 @@ dialog footer .left { margin-right: auto; }
 #toasts { position: fixed; left: 50%; bottom: calc(1.2rem + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 90; display: grid; gap: .5rem; width: min(30rem, calc(100vw - 2rem)); pointer-events: none; }
 .toast { background: var(--ink); color: #14201b; border-radius: 10px; padding: .65rem 1rem; font-weight: 500; box-shadow: 0 10px 30px rgb(0 0 0 / .45); }
 .toast.error { background: var(--alarm); color: #2a0b05; }
+/* One that can be taken back: the button is pressed, so the toast takes the pointer. */
+.toast.act { display: flex; align-items: center; justify-content: space-between; gap: 1rem; pointer-events: auto; }
+.toast.act button { flex: none; border: 0; background: none; padding: .15rem .3rem; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: .18em; cursor: pointer; }
 
 /* ── Settings ─────────────────────────────────────────────────────────── */
 .settings { display: grid; gap: 2.6rem; max-width: 56rem; padding-top: .5rem; }
@@ -621,6 +662,9 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 /* ── Browsing: the bar over the tiles ────────────────────────────────── */
 .home { padding-top: 1.2rem; }
 .filter-wrap { margin-bottom: 1.3rem; }
+/* Its row of buttons has gone up into the title's line: what is left is the list of genres, when that is open. */
+.filter-wrap.bar-away { margin-bottom: 0; }
+.filter-wrap.bar-away .genre-list { margin: -.5rem 0 1.3rem; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
 .pills { display: flex; flex-wrap: wrap; gap: .4rem; }
 .pill { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.5rem; padding: .35rem .9rem .35rem .75rem; border-radius: 999px;
@@ -907,7 +951,7 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 
 /* ── Live television ──────────────────────────────────────────────────── */
 /* The channels: a card each, with its logo on a light plate, what it shows now and how far along that is. */
-.page-head .ch-find { width: min(18rem, 100%); border-radius: 999px; padding-left: 1rem; }
+.page-head .ch-find { width: 18rem; max-width: 100%; border-radius: 999px; padding-left: 1rem; }
 .live > .note { margin-bottom: 1rem; }
 /* The search box, and the moment the channels are told at: now, or another day and time. */
 .live-tools { display: flex; gap: .5rem; align-items: center; }
@@ -936,7 +980,7 @@ body.signed-out .top .search, body.signed-out .top .tabs, body.signed-out .top .
 .prog.quiet { background: none; }
 .prog.quiet .prog-meta { margin-top: 0; }
 .prog.here { border-color: var(--brass); background: rgb(217 183 108 / .08); }
-.live-tools .ch-find { width: min(21rem, 100%); }
+.live-tools .ch-find { width: 21rem; max-width: 100%; }
 /* Rows of several channels keep their times in one column, a row with nothing listed too. */
 @media (min-width: 701px) { .prog.with-ch { grid-template-columns: 6.4rem minmax(0, 1fr) auto; } }
 .live .genre-row { margin: 0 0 1.1rem; }

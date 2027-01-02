@@ -388,6 +388,8 @@ pub fn need(method: &Method, pattern: Option<&str>, path: &str) -> Need {
         "/cast/away" if *method == Method::POST => Need::Viewer,
         "/cast/away/{key}" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/items/{id}/played" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
+        // What is in "Continue watching" is whoever watches' to tidy, as marking a title watched is.
+        "/items/{id}/aside" | "/portal/item/{id}/aside" if matches!(*method, Method::POST | Method::DELETE) => Need::Viewer,
         "/hls/{sid}" | "/auth/sessions/{id}" if *method == Method::DELETE => Need::Viewer,
         _ => Need::Admin,
     }
@@ -747,9 +749,11 @@ fn media_only_allows(app: &App, pattern: &str, path: &str) -> bool {
         |f: fn(&rusqlite::Connection, i64) -> bool| id().is_some_and(|id| blocking(|| app.db.get().map(|c| f(&c, id)).unwrap_or(false)));
     match pattern {
         "/api/v1/items/{id}/photo" => false,
-        "/api/v1/items/{id}" | "/api/v1/items/{id}/thumb" | "/api/v1/items/{id}/progress" | "/api/v1/items/{id}/played" => {
-            check(crate::devices::item_is_media)
-        }
+        "/api/v1/items/{id}"
+        | "/api/v1/items/{id}/thumb"
+        | "/api/v1/items/{id}/progress"
+        | "/api/v1/items/{id}/played"
+        | "/api/v1/items/{id}/aside" => check(crate::devices::item_is_media),
         "/api/v1/files/{id}/stream"
         | "/api/v1/files/{id}/frame"
         | "/api/v1/files/{id}/playback"
@@ -813,6 +817,7 @@ pub fn router(state: AppState) -> Router {
         .route("/items/{id}", get(items::detail).put(items::update))
         .route("/items/{id}/progress", post(items::progress))
         .route("/items/{id}/played", post(items::mark_played).delete(items::mark_unplayed))
+        .route("/items/{id}/aside", post(items::set_aside).delete(items::put_back))
         .route("/items/{id}/images/{kind}", post(items::upload_image).layer(DefaultBodyLimit::max(40 * MB)))
         .route("/items/{id}/thumb", get(play::item_thumb))
         .route("/items/{id}/photo", get(play::item_photo))
@@ -907,6 +912,7 @@ pub fn router(state: AppState) -> Router {
         .route("/portal/search", get(portal::search))
         .route("/portal/item/{id}", get(portal::item))
         .route("/portal/continue", get(portal::to_continue))
+        .route("/portal/item/{id}/aside", post(portal::set_aside).delete(portal::put_back))
         .route("/portal/picture/{id}", get(portal::picture))
         .route("/portal/play", post(portal::play))
         .route("/portal/progress", post(portal::progress))
@@ -1092,6 +1098,16 @@ mod tests {
     }
 
     #[test]
+    fn whoever_watches_may_tidy_continue_watching() {
+        for pattern in ["/api/v1/items/{id}/aside", "/api/v1/portal/item/{id}/aside"] {
+            for method in [Method::POST, Method::DELETE] {
+                assert_eq!(need(&method, Some(pattern), "/api/v1/items/3/aside"), Need::Viewer, "{method} {pattern}");
+            }
+            assert_eq!(need(&Method::PUT, Some(pattern), "/api/v1/items/3/aside"), Need::Admin);
+        }
+    }
+
+    #[test]
     fn the_settings_pin_is_entered_by_whoever_watches_and_set_only_by_an_admin() {
         let need_of = |method: Method, pattern: &str| need(&method, Some(&format!("/api/v1{pattern}")), "/api/v1/settings-pin");
         assert_eq!(need_of(Method::POST, "/settings-pin/enter"), Need::Viewer);
@@ -1113,6 +1129,8 @@ mod tests {
             (Method::GET, "/portal/picture/{id}"),
             (Method::POST, "/portal/play"),
             (Method::POST, "/portal/progress"),
+            (Method::POST, "/portal/item/{id}/aside"),
+            (Method::DELETE, "/portal/item/{id}/aside"),
             (Method::POST, "/portal/match"),
             (Method::GET, "/portal/relay/{id}/{n}"),
             (Method::DELETE, "/portal/relay/{id}"),

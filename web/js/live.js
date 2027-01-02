@@ -6,6 +6,7 @@ import { h, icon, fmt, toast, run, infinite, confirmDialog, wideCard, locale } f
 import { t, tn, tServer, tAs } from './i18n.js';
 import { watchChannel } from './live-player.js';
 import { televisionButton } from './castbar.js';
+import { shareLine } from './fit.js';
 import { playItem, playError } from './player.js';
 import { stopMusic } from './music.js';
 
@@ -153,7 +154,9 @@ export async function liveView(ctx) {
   const whenLabel = h('span', {});
   const whenBtn = h('button', { class: 'btn when-btn', type: 'button', 'aria-expanded': String(!!state.at), onclick: () => { whenPanel.hidden = !whenPanel.hidden; whenBtn.setAttribute('aria-expanded', String(!whenPanel.hidden)); } },
     icon('clock'), whenLabel);
-  page.append(h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), h('div', { class: 'live-tools' }, find, whenBtn)));
+  const tools = h('div', { class: 'live-tools' }, find, whenBtn);
+  const head = h('div', { class: 'page-head' }, h('h1', {}, t('Live TV'), count), tools);
+  page.append(head);
   const why = unwatchable();
   if (why) page.append(h('p', { class: 'note' }, why));
   if (recorded) page.append(recorded);
@@ -200,6 +203,8 @@ export async function liveView(ctx) {
   const foundHead = h('h2', { class: 'list-head', hidden: true });
   const found = h('ol', { class: 'progs found', hidden: true });
   page.append(whenPanel, chips, sliceHead, grid, slice, nothing, foundHead, found);
+  // The groups of channels stand on the title's line, before the search box, where it has room for them.
+  shareLine(head, chips, ctx, { before: tools });
   const onRecorded = (first) => { if (first) ctx.reload(); };
 
   const cards = new Map();

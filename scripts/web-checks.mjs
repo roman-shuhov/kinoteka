@@ -15,7 +15,7 @@ globalThis.localStorage = {
 
 const { startPrefs, wanted, short, startAudio, startSubtitle, startQuality, fitVersion, sameSubtitle, OFFERED, SAME } =
   await import(new URL('../web/js/starts.js', import.meta.url));
-const { tabPrefs, shownTabs, hidingTab, openingTab, tabAddress, namesNoPage, HOME, LAST } =
+const { tabPrefs, shownTabs, hidingTab, openingTab, tabAddress, tabOfLibrary, namesNoPage, HOME, LAST } =
   await import(new URL('../web/js/tabs.js', import.meta.url));
 
 let checks = 0;
@@ -138,6 +138,10 @@ check('on the first where it was left on a tab hidden since, or on none yet', [o
 check('the first shown, where the start page itself is hidden', openingTab(shownTabs(there, [HOME]), '', ''), 'library/2');
 check('no tabs known: the start page', openingTab([], 'collections', 'live'), HOME);
 check('a tab’s address', [tabAddress(HOME), tabAddress('library/2'), tabAddress('live'), tabAddress('calendar')], ['#/', '#/library/2', '#/live', '#/calendar']);
+// A title's page lights the tab of its library: the start page, where that shows the one library of its kind.
+check('a title of a library with a tab of its own lights that tab', [tabOfLibrary(2, 1), tabOfLibrary(2, null), tabOfLibrary('2', undefined)], ['library/2', 'library/2', 'library/2']);
+check('a title of the one library the start page shows lights the start page', [tabOfLibrary(1, 1), tabOfLibrary('1', 1), tabOfLibrary(1, '1')], [HOME, HOME, HOME]);
+check('and its tab is one the bar has', there.includes(tabOfLibrary(1, 1)) && there.includes(tabOfLibrary(2, 1)), true);
 check('an address that names no page, and ones that do', ['', '#', '#/', '#/?q=alien', '#/collections', '#/item/5'].map(namesNoPage), [true, true, true, false, false, false]);
 tabPrefs.hidden = ['live', 'library/2'];
 tabPrefs.first = 'collections';

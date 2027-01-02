@@ -165,6 +165,29 @@ def beyond_the_library(browser):
     tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
     tv.press("ArrowDown")
     check("down from the bar is what there is to go on with", "Брат" in (tv.on() or "") and tv.js("!!KT.closest(KT.focus.current, '.track')"), tv.on())
+    # The row's last tile takes a title out of it: a remote has no corner of a tile to hover.
+    row = "KT.map(document.querySelectorAll('.browse .track .wide'), function (x) { return (x.querySelector('.name') || x).textContent; })"
+    going = tv.js(row)
+    check("the row ends with the way to take a title out of it", going[-1] == "Remove from this row…" and "Брат" in going[:-1], going)
+    check("the remote reaches it along the row", to(tv, "Remove from this row…", most=len(going) + 2) and tv.in_view(), tv.on())
+    tv.shot("09b-online-row-tidy")
+    tv.press("Enter"); tv.wait(400)
+    asked = tv.js("KT.map(document.querySelectorAll('.sheet .opt .label'), function (o) { return o.textContent; })")
+    check("which one is asked, of the row's titles", tv.js("document.querySelector('.sheet h2').textContent") == "Remove which one?" and asked == going[:-1], asked)
+    for _ in range(len(asked)):
+        if (tv.on() or "").startswith("Брат"):
+            break
+        tv.press("ArrowDown")
+    tv.press("Enter"); tv.wait(1500)
+    check("chosen, it is out of the row on the server and on the screen",
+          film["id"] not in [i["id"] for i in api("GET", "/portal/continue")["items"]] and "Брат" not in tv.js(row), tv.js(row))
+    check("and the television says how it comes back", tv.js("document.querySelector('.toast.show').textContent") == "Removed. Watching it again brings it back.")
+    check("the remote is left on something", tv.js("!!KT.focus.current && document.body.contains(KT.focus.current)"), tv.on())
+    api("DELETE", "/portal/item/%d/aside" % film["id"])
+    check("put back, it is in the server's row again", film["id"] in [i["id"] for i in api("GET", "/portal/continue")["items"]])
+    tab(tv, "online")
+    tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")
+    tv.press("ArrowDown")
     tv.press("ArrowDown")
     check("and below that row the provider's sections are reached", tv.js("KT.focus.current.classList.contains('tile') && !KT.closest(KT.focus.current, '.track')")
           and tv.js("KT.focus.current === KT.nav.stack[0].el.querySelector('.grid .tile')"), tv.on())
@@ -626,8 +649,35 @@ def main():
         tv.press("ArrowLeft")
         check("something to go on with is offered once twenty minutes were watched", (tv.on() or "").startswith("Continue"), tv.on())
         tv.press("Enter"); tv.wait(400)
-        check("and names the film and the place", any(o.startswith("Interstellar21:30") for o in tv.js("KT.map(document.querySelectorAll('.opt'), function (o) { return o.textContent; })")))
-        tv.press("Backspace")
+        opts = "KT.map(document.querySelectorAll('.sheet .opt'), function (o) { return o.textContent; })"
+        check("and names the film and the place", any(o.startswith("Interstellar21:30") for o in tv.js(opts)))
+        # A film nobody means to finish is taken out of the list with the remote: its last line asks which one.
+        begun = [i["title"] for i in api("GET", "/home")["resume"]]
+        check("the list's last line offers to take one out", tv.js(opts)[-1] == "Remove from this list…", tv.js(opts))
+        tv.press("ArrowDown", len(tv.js(opts)) - 1)
+        check("the remote gets down to it", tv.on() == "Remove from this list…", tv.on())
+        tv.press("Enter"); tv.wait(400)
+        check("which one is asked, of the same titles and nothing else",
+              tv.js("document.querySelector('.sheet h2').textContent") == "Remove which one?" and "Interstellar" in tv.js(opts)
+              and "Remove from this list…" not in tv.js(opts), tv.js(opts))
+        tv.shot("06b-remove-which")
+        for _ in range(4):
+            if tv.on() == "Interstellar":
+                break
+            tv.press("ArrowDown")
+        tv.press("Enter"); tv.wait(900)
+        stellar = find("Interstellar")
+        check("chosen, it is out of what the server offers to go on with, its place kept",
+              "Interstellar" not in [i["title"] for i in api("GET", "/home")["resume"]]
+              and stellar["state"].get("aside") is True and round(stellar["state"]["position"]) == 1290, str(stellar["state"]))
+        check("the television says so, and how it comes back", tv.js("document.querySelector('.toast.show').textContent") == "Removed. Watching it again brings it back.")
+        left = len([i for i in api("GET", "/home")["resume"] if i["state"]["position"] >= 1200][:3])
+        check("and the bar's list is one shorter, or gone with its last title",
+              tv.js("(function () { var b = KT.filter(document.querySelectorAll('.bar .tool'), function (x) { return x.textContent.indexOf('Continue') === 0; })[0];"
+                    " return b.classList.contains('off') ? 0 : parseInt(b.textContent.split('·')[1], 10); })()") == left, left)
+        api("DELETE", "/items/%d/aside" % stellar["id"])
+        check("put back, the server offers it as before", [i["title"] for i in api("GET", "/home")["resume"]] == begun, begun)
+        tv.reload()
 
         print("Collections")
         tv.js("KT.focus.set(document.querySelector('.bar .tab.now'))")

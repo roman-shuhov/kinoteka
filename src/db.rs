@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 const SCHEMA: &str = r#"
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -316,6 +316,13 @@ CREATE TABLE portal_matches(
 /// while or until it is taken back; a device the owner lets share may hand passes out.
 /// Version 20: a series recorded every week from the television guide. Each rule names a channel and a programme;
 /// the server finds each airing of it in the guide, around the day and time it is usually on, and records it.
+/// Version 22: a title taken out of "Continue watching". `aside` is when it was (0: it was not): the place in the
+/// film stays, and the title is back in the row once it is watched again, which is any watching later than that.
+const SCHEMA_V22: &str = r#"
+ALTER TABLE playstate ADD COLUMN aside INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE portal_progress ADD COLUMN aside INTEGER NOT NULL DEFAULT 0;
+"#;
+
 /// Version 21: accounts at storage services (Dropbox) whose folders a library scans. `cloud_files` says what each
 /// file found there is read by; it is written anew with every listing of its folder.
 const SCHEMA_V21: &str = r#"
@@ -734,6 +741,9 @@ impl Db {
                 }
                 if version < 21 {
                     tx.execute_batch(SCHEMA_V21)?;
+                }
+                if version < 22 {
+                    tx.execute_batch(SCHEMA_V22)?;
                 }
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
                 tx.commit()?;

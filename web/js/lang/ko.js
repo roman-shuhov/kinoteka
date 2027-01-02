@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "새 파일과 삭제된 파일 확인",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "스캔할 때는 항상 확인합니다: 라이브러리의 ‘지금 스캔’과 서버를 시작할 때마다.",
   "Cloud storage…": "클라우드 저장소…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "‘이어서 시청하기’에서 빼기",
+  "Remove “{0}” from Continue watching": "‘{0}’을(를) ‘이어서 시청하기’에서 빼기",
+  "Removed from Continue watching": "‘이어서 시청하기’에서 뺐습니다",
+  "Undo": "실행 취소",
 };

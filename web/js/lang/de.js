@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Nach neuen und entfernten Dateien sehen",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "Ein Scan sieht in jedem Fall nach: „Jetzt scannen“ bei einer Mediathek und jeder Start des Servers.",
   "Cloud storage…": "Cloud-Speicher …",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Aus „Weiterschauen“ entfernen",
+  "Remove “{0}” from Continue watching": "„{0}“ aus „Weiterschauen“ entfernen",
+  "Removed from Continue watching": "Aus „Weiterschauen“ entfernt",
+  "Undo": "Rückgängig",
 };

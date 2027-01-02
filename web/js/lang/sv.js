@@ -1658,4 +1658,9 @@ export default {
   "Look for new and removed files": "Leta efter nya och borttagna filer",
   "A scan looks in any case: “Scan now” on a library, and every start of the server.": "En skanning tittar i vilket fall: ”Skanna nu” på ett bibliotek och varje start av servern.",
   "Cloud storage…": "Molnlagring…",
+  // ── continue watching: a title taken out of the row ──
+  "Remove from Continue watching": "Ta bort från ”Fortsätt titta”",
+  "Remove “{0}” from Continue watching": "Ta bort ”{0}” från ”Fortsätt titta”",
+  "Removed from Continue watching": "Borttaget från ”Fortsätt titta”",
+  "Undo": "Ångra",
 };
