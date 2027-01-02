@@ -114,6 +114,8 @@ pub struct Media {
     pub start: f64,
     pub duration: f64,
     pub text: Option<TextTrack>,
+    /// A channel of live television: it has no beginning to start at and no end.
+    pub live: bool,
 }
 
 #[derive(Debug)]
@@ -512,7 +514,7 @@ impl Driver {
         let mut what = json!({
             "contentId": media.url,
             "contentType": media.content_type,
-            "streamType": "BUFFERED",
+            "streamType": if media.live { "LIVE" } else { "BUFFERED" },
             "metadata": meta,
         });
         if media.content_type == HLS {
@@ -520,11 +522,17 @@ impl Driver {
             what["hlsSegmentFormat"] = json!("ts");
             what["hlsVideoSegmentFormat"] = json!("mpeg2_ts");
         }
-        if media.duration > 0.0 {
+        if media.live {
+            // As Google's player asks of a live stream: how long it is, is the player's own to reckon.
+            what["duration"] = json!(-1);
+        } else if media.duration > 0.0 {
             what["duration"] = json!(media.duration);
         }
-        let mut load =
-            json!({ "type": "LOAD", "requestId": self.next(), "sessionId": session, "autoplay": true, "currentTime": media.start });
+        let mut load = json!({ "type": "LOAD", "requestId": self.next(), "sessionId": session, "autoplay": true });
+        if !media.live {
+            // (A channel is joined where it is now.)
+            load["currentTime"] = json!(media.start);
+        }
         if let Some(text) = &media.text {
             what["tracks"] = json!([{
                 "trackId": 1, "type": "TEXT", "subtype": "SUBTITLES", "trackContentId": text.url, "trackContentType": "text/vtt",

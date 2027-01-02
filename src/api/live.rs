@@ -289,15 +289,9 @@ pub struct PlayBody {
     force_transcode: bool,
 }
 
-/// `POST /live/channels/{id}/play`: tunes in. Answers with the address of a live HLS stream that is this viewer's
-/// own, though the channel behind it is fetched once for everyone who watches it. The first time a channel is
-/// watched the answer takes a few seconds: what it is made of is only known once some of it has arrived.
-pub async fn play(
-    State(app): State<AppState>,
-    Extension(who): Extension<Who>,
-    Path(id): Path<i64>,
-    Json(body): Json<PlayBody>,
-) -> Result<Json<Value>> {
+/// Tunes in to a channel, for a device or for a television the server plays on: the channel checked as fetching it
+/// is allowed here, then a viewer of the stream that fits whoever watches, begun if nobody watches it yet.
+pub(crate) async fn tune(app: &AppState, id: i64, want: &Want) -> Result<(live::Channel, std::sync::Arc<live::stream::Viewer>)> {
     live::check_online(&app.cfg)?;
     let ch = blocking(|| live::channel(&*app.db.get()?, id))?;
     let (source, target) = (ch.source_url.clone(), ch.url.clone());
@@ -311,9 +305,22 @@ pub async fn play(
         return Err(AppError::unavailable("ffmpeg is not available on the server, so no channel can be fetched"));
     }
     let hw_allowed = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let want = Want { caps: body.caps, quality: asked_height(body.quality.as_deref()), force: body.force_transcode };
     let viewer =
-        app.live.streams.watch(&ch, &want, &tools, hw_allowed, |probe| blocking(|| live::remember_probe(&app.db, ch.id, probe))).await?;
+        app.live.streams.watch(&ch, want, &tools, hw_allowed, |probe| blocking(|| live::remember_probe(&app.db, ch.id, probe))).await?;
+    Ok((ch, viewer))
+}
+
+/// `POST /live/channels/{id}/play`: tunes in. Answers with the address of a live HLS stream that is this viewer's
+/// own, though the channel behind it is fetched once for everyone who watches it. The first time a channel is
+/// watched the answer takes a few seconds: what it is made of is only known once some of it has arrived.
+pub async fn play(
+    State(app): State<AppState>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    Json(body): Json<PlayBody>,
+) -> Result<Json<Value>> {
+    let want = Want { caps: body.caps, quality: asked_height(body.quality.as_deref()), force: body.force_transcode, tv: false };
+    let (ch, viewer) = tune(&app, id, &want).await?;
     let mut out = app.live.streams.told(&viewer);
     out["play"] = json!(viewer.id);
     out["method"] = json!("hls");

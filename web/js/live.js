@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { h, icon, fmt, toast, run, infinite, confirmDialog, wideCard, locale } from './ui.js';
 import { t, tn, tServer, tAs } from './i18n.js';
 import { watchChannel } from './live-player.js';
+import { televisionButton } from './castbar.js';
 import { playItem, playError } from './player.js';
 import { stopMusic } from './music.js';
 
@@ -439,11 +440,12 @@ export async function channelView(ctx, id) {
   const ch = res.channel;
   const at = serverNow();
   const page = h('div', { class: 'page live schedule' });
-  const watch = () => {
+  // Here, or on a television the server plays on: the player is then its remote.
+  const watch = (tv) => {
     const no = unwatchable();
     if (no) { toast(no, 'error'); return; }
     stopMusic();
-    watchChannel(ch, { onClose: ctx.refresh });
+    watchChannel(ch, { tv, onClose: ctx.refresh });
   };
   const hide = live.can_manage ? h('button', { class: 'btn quiet', type: 'button', onclick: async (e) => {
     if (!await confirmDialog(t`Hide ${ch.name}?`, t('It leaves every list of channels, and no guide is kept for it. It can be shown again in Settings.'), t('Hide'))) return;
@@ -453,7 +455,8 @@ export async function channelView(ctx, id) {
     channelLogo(ch),
     h('h1', {}, ch.name, ch.group ? h('span', { class: 'count' }, ch.group) : null),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'btn primary', type: 'button', onclick: watch }, icon('play'), t('Watch')),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => watch() }, icon('play'), t('Watch')),
+      televisionButton((tv) => watch(tv)),
       favouriteButton(ch), hide)));
 
   // The days the guide has, each a press away.

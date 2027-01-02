@@ -13,6 +13,7 @@ import { api } from './api.js';
 import { h, icon, posterCard, dialog, toast, run, fmt, wantedBadge, kindMark } from './ui.js';
 import { t, tn, tServer, language } from './i18n.js';
 import { online } from './portal.js';
+import { clipOnTelevision } from './castbar.js';
 
 /** The first decade the ring of every decade starts with: films go back to the 1890s. */
 const FIRST_DECADE = 1890;
@@ -934,6 +935,8 @@ function lookAt(f, onPinned) {
   const left = h('span', { class: 'left look-pinned', hidden: true });
   const pin = h('button', { class: 'btn primary', type: 'button', hidden: true }, icon('pushpin'), t('Pin'));
   const page = h('button', { class: 'btn primary', type: 'button', hidden: true }, t('Open its page'));
+  // The trailer on a television, once it is down.
+  const onTv = h('span', { class: 'look-tv' });
   const coming = () => Boolean(info && info.trailer && ['queued', 'running'].includes(info.trailer.state));
 
   const draw = () => {
@@ -943,7 +946,9 @@ function lookAt(f, onPinned) {
     const back = info ? info.backdrop || info.poster : null;
     if (tr.state === 'ready' && tr.url) {
       if (!stage.querySelector('video')) {
-        stage.replaceChildren(h('video', { src: tr.url, controls: true, playsinline: true, preload: 'metadata', poster: info.backdrop || false, 'aria-label': tr.name || t('Trailer') }));
+        const video = h('video', { src: tr.url, controls: true, playsinline: true, preload: 'metadata', poster: info.backdrop || false, 'aria-label': tr.name || t('Trailer') });
+        stage.replaceChildren(video);
+        onTv.replaceChildren(clipOnTelevision(tr.url, () => video.pause()));
       }
       stage.classList.remove('waiting');
       stage.hidden = false;
@@ -1027,7 +1032,7 @@ function lookAt(f, onPinned) {
     ask();
     return {
       body: h('div', { class: 'look' }, stage, note, about),
-      footer: [left, h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Close')), pin, page],
+      footer: [left, onTv, h('button', { class: 'btn', type: 'button', onclick: () => close() }, t('Close')), pin, page],
       onClose: () => {
         closed = true;
         clearTimeout(timer);

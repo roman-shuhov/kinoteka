@@ -1222,7 +1222,13 @@ pub async fn film_trailer(
     Query(one): Query<OneQuery>,
     req: Request,
 ) -> Result<Response> {
-    let of = kind_of(one.kind.as_deref());
+    let path = look_trailer(&app, kind_of(one.kind.as_deref()), tmdb).await?;
+    Ok(super::play::serve_path(&path, Some("video/mp4"), req, "private, max-age=600").await)
+}
+
+/// The trailer pulled for a look at a title, by the rule it is played by: there once the title was looked at, and
+/// never of a title rated past what the adult PIN lets through.
+async fn look_trailer(app: &AppState, of: Kind, tmdb: i64) -> Result<std::path::PathBuf> {
     let path = app
         .pull
         .look_file(look_of(of, tmdb))
@@ -1237,7 +1243,21 @@ pub async fn film_trailer(
             return Err(AppError::Forbidden(asks_for_pin_text(of).into()));
         }
     }
-    Ok(super::play::serve_path(&path, Some("video/mp4"), req, "private, max-age=600").await)
+    Ok(path)
+}
+
+/// That trailer for a television: its file, what TMDB calls it, and the title it is of where that is known without
+/// asking anyone.
+pub(super) async fn trailer_on_tv(app: &AppState, tmdb: i64, show: bool) -> Result<(std::path::PathBuf, String, Option<String>)> {
+    let of = if show { Kind::Tv } else { Kind::Movie };
+    let path = look_trailer(app, of, tmdb).await?;
+    let (name, title) = app.pull.look_words(look_of(of, tmdb));
+    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Trailer".to_string());
+    Ok(match title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        // The title first, as a television shows it, and what the video is under it.
+        Some(title) => (path, title, Some(name)),
+        None => (path, name, None),
+    })
 }
 
 /// `DELETE /calendar/films/{tmdb}/trailer`: nobody looks at the film any more. Its trailer is not pulled where it

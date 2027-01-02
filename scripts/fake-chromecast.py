@@ -4,8 +4,10 @@
 It speaks the Cast V2 protocol over TLS the way a Chromecast does, as far as
 Kinoteka uses it: it opens the Default Media Receiver when asked, fetches what
 it is handed (the playlist, a segment at the start position, the subtitles,
-the poster) and reports that it plays, with a clock that runs. It writes what
-it hears and fetches to a log, one JSON object a line.
+the poster) and reports that it plays, with a clock that runs. A live stream
+(streamType LIVE: one playlist that grows, with no list of pictures before it)
+is joined at its newest piece and never ends. It writes what it hears and
+fetches to a log, one JSON object a line.
 
     scripts/fake-chromecast.py --port 18009 --name "Living room" --log /tmp/tv.jsonl [--announce]
 
@@ -96,7 +98,7 @@ class Tv:
             if not m:
                 return {"type": "MEDIA_STATUS", "requestId": request_id, "status": []}
             s = {"mediaSessionId": m["id"], "playbackRate": 1, "playerState": idle and "IDLE" or m["state"], "currentTime": round(self.now(), 3),
-                 "supportedMediaCommands": 15, "media": {"contentId": m["url"], "streamType": "BUFFERED", "duration": m["duration"]}}
+                 "supportedMediaCommands": 15, "media": {"contentId": m["url"], "streamType": "LIVE" if m.get("live") else "BUFFERED", "duration": m["duration"]}}
             if idle:
                 s["idleReason"] = idle
             return {"type": "MEDIA_STATUS", "requestId": request_id, "status": [s]}
@@ -133,33 +135,41 @@ class Tv:
     def load(self, conn, msg):
         media, start = msg.get("media", {}), float(msg.get("currentTime") or 0)
         url, ok = media.get("contentId", ""), True
+        # A live stream has no length: it goes on for as long as it is watched.
+        live = media.get("streamType") == "LIVE"
+        length = None if live else float(media.get("duration") or self.args.duration)
         if self.args.unreachable:
             # A television that cannot reach the server: its player waits on the loading screen for good.
             self.log(event="cannot-fetch", url=url)
             with self.lock:
-                self.media = {"id": self.next_media, "url": url, "state": "BUFFERING", "time": start, "at": time.monotonic(),
-                              "duration": float(media.get("duration") or self.args.duration), "title": (media.get("metadata") or {}).get("title")}
+                self.media = {"id": self.next_media, "url": url, "state": "BUFFERING", "time": start, "at": time.monotonic(), "live": live,
+                              "duration": length, "title": (media.get("metadata") or {}).get("title")}
                 self.next_media += 1
                 status = self.media_status(msg.get("requestId", 0))
             self.broadcast(NS_MEDIA, status, self.app["transportId"])
             return
         if media.get("contentType") == "application/x-mpegURL":
-            master = self.fetch(url, "master")
-            ok = master is not None
-            if ok:
-                variant = urllib.parse.urljoin(url, [l for l in master.decode().splitlines() if l and not l.startswith("#")][0])
+            first = self.fetch(url, "index" if live else "master")
+            ok = first is not None
+            variant, index = url, first
+            if ok and b"#EXTINF" not in first:
+                # A list of pictures first: the one it plays is the first named.
+                variant = urllib.parse.urljoin(url, [l for l in first.decode().splitlines() if l and not l.startswith("#")][0])
                 index = self.fetch(variant, "index")
                 ok = index is not None
-                if ok:
-                    lines, at, seg = index.decode().splitlines(), 0.0, None
-                    for i, line in enumerate(lines):
-                        if line.startswith("#EXTINF:"):
-                            d = float(line[8:].split(",")[0])
-                            if at + d > start + 0.01:
-                                seg = lines[i + 1]
-                                break
-                            at += d
-                    ok = seg is not None and bool(self.fetch(urllib.parse.urljoin(variant, seg), "segment"))
+            if ok:
+                lines, at, seg = index.decode().splitlines(), 0.0, None
+                for i, line in enumerate(lines):
+                    if line.startswith("#EXTINF:"):
+                        d = float(line[8:].split(",")[0])
+                        if live:
+                            # Joined at its newest piece.
+                            seg = lines[i + 1]
+                        elif at + d > start + 0.01:
+                            seg = lines[i + 1]
+                            break
+                        at += d
+                ok = seg is not None and bool(self.fetch(urllib.parse.urljoin(variant, seg), "segment"))
         else:
             ok = self.fetch(url, "file", {"Range": "bytes=0-65535"}) is not None
         for track in media.get("tracks") or []:
@@ -170,8 +180,8 @@ class Tv:
             if not ok:
                 conn.send(self.app["transportId"], conn.peer, NS_MEDIA, {"type": "LOAD_FAILED", "requestId": msg.get("requestId", 0), "detailedErrorCode": 321})
                 return
-            self.media = {"id": self.next_media, "url": url, "state": "BUFFERING", "time": start, "at": time.monotonic(),
-                          "duration": float(media.get("duration") or self.args.duration), "title": (media.get("metadata") or {}).get("title")}
+            self.media = {"id": self.next_media, "url": url, "state": "BUFFERING", "time": start, "at": time.monotonic(), "live": live,
+                          "duration": length, "title": (media.get("metadata") or {}).get("title")}
             self.next_media += 1
             status = self.media_status(msg.get("requestId", 0))
         self.broadcast(NS_MEDIA, status, self.app["transportId"])

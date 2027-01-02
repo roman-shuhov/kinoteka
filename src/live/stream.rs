@@ -81,7 +81,14 @@ pub struct Want {
     pub quality: Option<u32>,
     /// The picture as it comes did not play on this device: convert it.
     pub force: bool,
+    /// A television's own player (a Chromecast) is who watches: it is sent no interlaced picture, which not every one
+    /// of them shows, and none above the level the oldest of them decode.
+    pub tv: bool,
 }
+
+/// The highest H.264 level a channel's picture is passed on at: to a device that plays films, and to a television.
+const LEVEL: i64 = 52;
+const TV_LEVEL: i64 = 41;
 
 /// How a channel goes out to a device, given what its stream was found to be made of. A channel nobody has looked
 /// at yet is started as it comes.
@@ -95,7 +102,8 @@ pub fn plan(learned: Option<&Probe>, want: &Want, tools: &Tools, hw_allowed: boo
     let plays = video.codec == "h264"
         && video.bit_depth <= 8
         && matches!(video.pix_fmt.as_deref(), Some("yuv420p" | "yuvj420p"))
-        && video.level.is_none_or(|l| l <= 52)
+        && video.level.is_none_or(|l| l <= if want.tv { TV_LEVEL } else { LEVEL })
+        && !(want.tv && video.interlaced)
         && caps.video.iter().any(|c| c.eq_ignore_ascii_case("h264"));
     let most = caps.max_height.unwrap_or(2160);
     let asked = want.quality.filter(|h| *h <= video.height).map(|h| h.min(most));
@@ -781,6 +789,22 @@ mod tests {
         assert_eq!(plan(None, &browser(), &tools(), true), Plan { picture: Picture::Untouched, sound_untouched: false });
         // Even when a quality is asked for: what it is has to be known first.
         assert_eq!(plan(None, &Want { quality: Some(480), ..browser() }, &tools(), true).picture, Picture::Untouched);
+    }
+
+    #[test]
+    fn a_television_is_sent_no_interlaced_picture_and_none_above_its_level() {
+        let tv = Want { tv: true, ..browser() };
+        // As most channels are sent, interlaced: a browser plays that, a television's own player may not.
+        assert_eq!(plan(Some(&channel()), &browser(), &tools(), true).picture, Picture::Untouched);
+        assert!(matches!(plan(Some(&channel()), &tv, &tools(), true).picture, Picture::Converted { height: 1080, deinterlace: true, .. }));
+        // Whole pictures pass to a television as they come…
+        let mut whole = channel();
+        whole.video.as_mut().unwrap().interlaced = false;
+        assert_eq!(plan(Some(&whole), &tv, &tools(), true).picture, Picture::Untouched);
+        // …up to the level the oldest of them decode, which is below what plays films.
+        whole.video.as_mut().unwrap().level = Some(42);
+        assert!(matches!(plan(Some(&whole), &tv, &tools(), true).picture, Picture::Converted { .. }));
+        assert_eq!(plan(Some(&whole), &browser(), &tools(), true).picture, Picture::Untouched);
     }
 
     #[test]

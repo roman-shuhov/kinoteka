@@ -13,6 +13,11 @@
 //! provider's own stream relayed where the television plays it as it is, converted where it does not. The
 //! television fetches it with its key like any film, so the provider's addresses stay on the server.
 //!
+//! A channel of live television goes there too: the server tunes in for the television as it does for a browser,
+//! passes the picture on where a television plays it as it comes and converts it where it does not, and the
+//! television asks for the stream by its key. So do the server's own short videos: a trailer the release calendar
+//! pulled, a video of a collection's page. Whatever this server plays, it plays on a television.
+//!
 //! Away from home the server cannot reach the television in front of the
 //! phone, so the phone drives that one itself: it is handed a key here as a
 //! television at home would be, fetches the film with it over its own pinned
@@ -30,7 +35,9 @@ pub mod wire;
 use crate::api::{blocking, AppState};
 use crate::error::{AppError, Result};
 use crate::flow::Flow;
-use crate::media::decide::{asked_height, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, ORIGINAL};
+use crate::media::decide::{
+    asked_height, decide, quality_options, quality_rates, refuses, source_told, Caps, Method, PlayRequest, ORIGINAL,
+};
 use crate::media::hls::HlsManager;
 use crate::media::tools::Converts;
 use crate::model;
@@ -41,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -110,6 +117,28 @@ pub struct Handed {
     pub lists: Option<(String, String)>,
     /// A film of the provider's library, and not a file of this one.
     pub online: Option<Online>,
+    /// A channel of live television, and not a film.
+    pub live: Option<Tuned>,
+    /// One of the server's own short videos, by its file: a trailer the calendar pulled, a video of a collection's page.
+    pub clip: Option<PathBuf>,
+}
+
+/// A channel of live television on a television.
+#[derive(Clone, Debug)]
+pub struct Tuned {
+    pub channel: i64,
+    /// The television's place among those who watch the channel: its stream is asked for by this.
+    pub viewer: String,
+}
+
+/// One of the server's own short videos, found by the address a client plays it from.
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub address: String,
+    pub path: PathBuf,
+    pub title: String,
+    /// What goes under the title: whose page it is of, or the title a trailer is of.
+    pub line: Option<String>,
 }
 
 /// A film of the provider's library on a television.
@@ -163,6 +192,10 @@ struct Now {
     flow: Arc<Flow>,
     /// A film of the provider's library: it has no item and no file here.
     online: Option<Online>,
+    /// A channel of live television: it has no place to keep and no end.
+    live: Option<Tuned>,
+    /// One of the server's own short videos, by the address a client plays it from.
+    clip: Option<String>,
 }
 
 impl Now {
@@ -467,6 +500,9 @@ impl Cast {
             "pause" => Cmd::Pause,
             "stop" => Cmd::Stop,
             "seek" => {
+                if p.now.lock().unwrap().live.is_some() {
+                    return Err(AppError::bad("a channel plays as it comes: there is no place in it to go to"));
+                }
                 let to = position.filter(|p| p.is_finite()).ok_or_else(|| AppError::bad("a seek needs a position"))?;
                 Cmd::Seek(to.max(0.0))
             }
@@ -500,10 +536,13 @@ impl Playing {
                 "by": self.by,
                 "since": self.since,
             }),
-            match &now.online {
+            match (&now.online, &now.live, &now.clip) {
                 // A film of the provider's library is known by its own number there.
-                Some(online) => with(told, json!({ "portal": online.id, "versions": online.versions, "version": online.version })),
-                None => told,
+                (Some(online), _, _) => with(told, json!({ "portal": online.id, "versions": online.versions, "version": online.version })),
+                // A channel by its id; one of the server's short videos by the address it is played from.
+                (_, Some(live), _) => with(told, json!({ "channel": live.channel, "live": true })),
+                (_, _, Some(clip)) => with(told, json!({ "clip": clip })),
+                _ => told,
             },
         )
     }
@@ -522,6 +561,17 @@ pub struct PlayOn {
     pub portal: Option<i64>,
     #[serde(default)]
     pub version: Option<String>,
+    /// …or a channel of live television, by its id…
+    #[serde(default)]
+    pub channel: Option<i64>,
+    /// …or one of the server's own short videos, by the address a client plays it from: a video of a collection's
+    /// page (`/api/v1/collections/{id}/media/{n}`) or the trailer the calendar pulled for a title
+    /// (`/api/v1/calendar/films/{tmdb}/trailer`).
+    #[serde(default)]
+    pub clip: Option<String>,
+    /// That video, once whoever answers the request has found it by its address.
+    #[serde(skip)]
+    pub found: Option<Clip>,
     #[serde(default)]
     pub start: Option<f64>,
     #[serde(default)]
@@ -599,6 +649,9 @@ impl Prepared {
             url: if relayed {
                 // The first of a relay's addresses: the provider's playlist, or its file.
                 format!("{path}/0")
+            } else if self.now.live.is_some() {
+                // A channel's stream is one playlist that grows.
+                format!("{path}/index.m3u8")
             } else if self.mime == HLS {
                 format!("{path}/master.m3u8")
             } else {
@@ -615,6 +668,7 @@ impl Prepared {
                 name: name.clone(),
                 language: language.clone(),
             }),
+            live: self.now.live.is_some(),
         }
     }
 }
@@ -711,6 +765,8 @@ async fn prepare(
             flow: flow.clone(),
             lists,
             online: None,
+            live: None,
+            clip: None,
         },
     );
     let now = Now {
@@ -735,6 +791,8 @@ async fn prepare(
         bytes: file.size,
         flow,
         online: None,
+        live: None,
+        clip: None,
     };
     let text =
         subtitle.map(|s| (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string()));
@@ -818,6 +876,8 @@ async fn prepare_online(app: &AppState, id: i64, version: Option<&str>, start: O
             flow: flow.clone(),
             lists: None,
             online: Some(online.clone()),
+            live: None,
+            clip: None,
         },
     );
     let now = Now {
@@ -842,6 +902,169 @@ async fn prepare_online(app: &AppState, id: i64, version: Option<&str>, start: O
         bytes: 0,
         flow,
         online: Some(online),
+        live: None,
+        clip: None,
+    };
+    Ok(Prepared { now, mime, start, duration, about, text: None })
+}
+
+/// A channel of live television made ready for a television: the server tunes in for it as for any device, by a
+/// television's own limits, and the television is handed the stream under its key. The picture is passed on where
+/// a television plays it as it comes, and converted where it does not, or to the quality asked for.
+async fn prepare_channel(app: &AppState, id: i64, quality: Option<&str>) -> Result<Prepared> {
+    let quality = asked_height(quality).map(|h| h.min(TV_HEIGHT));
+    let want = crate::live::stream::Want { caps: Some(tv_caps()), quality, force: false, tv: true };
+    let (channel, viewer) = crate::api::live::tune(app, id, &want).await?;
+    let told = app.live.streams.told(&viewer);
+    // A quality is a way to ask for less than the channel has: more than that is the channel as it comes.
+    let quality = quality.filter(|h| told["source"]["height"].as_u64().is_none_or(|has| u64::from(*h) <= has));
+    let heights = |v: &Value| -> Vec<u32> {
+        v.as_array().map(|l| l.iter().filter_map(Value::as_u64).map(|h| h as u32).filter(|h| *h <= TV_HEIGHT).collect()).unwrap_or_default()
+    };
+    // What it shows now goes under its name, where its guide says.
+    let line = blocking(|| -> Result<Option<String>> {
+        Ok(crate::live::programme_at(&*app.db.get()?, &channel, crate::util::now())?.map(|p| p.title))
+    })
+    .unwrap_or(None);
+    let logo = crate::live::logo(app, id).await.ok().flatten().is_some();
+    let about = About { title: channel.name.clone(), line, poster: logo.then(String::new) };
+    let live = Tuned { channel: id, viewer: viewer.id.clone() };
+    let key = crate::util::random_hex(16);
+    let fetched = Arc::new(AtomicBool::new(false));
+    app.cast.handed.lock().unwrap().insert(
+        key.clone(),
+        Handed {
+            fetched: fetched.clone(),
+            file: 0,
+            session: None,
+            subtitle: None,
+            poster: None,
+            mime: HLS,
+            device: None,
+            // What the television fetches of the channel is counted as any viewer's is.
+            flow: viewer.flow.clone(),
+            lists: None,
+            online: None,
+            live: Some(live.clone()),
+            clip: None,
+        },
+    );
+    let now = Now {
+        item: 0,
+        file: 0,
+        // No place is kept in a channel.
+        extra: true,
+        title: channel.name.clone(),
+        key,
+        session: None,
+        audio: None,
+        subtitle: None,
+        started: false,
+        saved: Instant::now(),
+        handed: Instant::now(),
+        fetched,
+        quality,
+        qualities: heights(&told["qualities"]),
+        transcode: Some(told["transcode"].clone()),
+        variant: ORIGINAL.to_string(),
+        kept: false,
+        source: Some(told["source"].clone()).filter(|s| !s.is_null()),
+        bytes: 0,
+        flow: viewer.flow.clone(),
+        online: None,
+        live: Some(live),
+        clip: None,
+    };
+    Ok(Prepared { now, mime: HLS, start: 0.0, duration: 0.0, about, text: None })
+}
+
+/// One of the server's own short videos made ready for a television: handed over as it is where a television plays
+/// the file, converted like a film where it does not.
+async fn prepare_clip(app: &AppState, clip: Clip, start: Option<f64>, quality: Option<&str>) -> Result<Prepared> {
+    let start = start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+    let (ffprobe, path) = (app.cfg.ffprobe.clone(), clip.path.clone());
+    let probe = tokio::task::spawn_blocking(move || crate::scan::probe::probe_file(&ffprobe, &path))
+        .await?
+        .map_err(|e| AppError::unavailable(format!("this video could not be read ({e:#})")))?;
+    let Some(video) = &probe.video else {
+        return Err(AppError::bad("only video can be played on a television"));
+    };
+    let qualities: Vec<u32> = quality_options(video.height).into_iter().filter(|h| *h <= TV_HEIGHT).collect();
+    // As for a film: a quality is a way to ask for less than the video has.
+    let quality = asked_height(quality).map(|h| h.min(TV_HEIGHT)).filter(|h| *h < video.height || qualities.contains(h));
+    let tools = app.probed_tools().await;
+    let hw = blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
+    let ask = PlayRequest {
+        caps: Some(tv_caps()),
+        audio: None,
+        quality: quality.map(|h| h.to_string()),
+        force_transcode: false,
+        start: Some(start),
+    };
+    let decision = decide(&probe, &clip.path, &ask, &tools, hw);
+    let (session, mime, duration, transcode) = match decision.method {
+        Method::Direct => (None, mime_of(&crate::util::path_str(&clip.path)), probe.duration, None),
+        Method::Transcode(spec) => {
+            if let Some(why) = refuses(&tools, &spec, &decision.reasons) {
+                return Err(AppError::unavailable(why));
+            }
+            if tools.ffmpeg.is_none() || (spec.copy.is_none() && !(tools.libx264 || tools.vaapi_device.is_some())) {
+                return Err(AppError::unavailable(
+                    "this video needs converting for a television, but ffmpeg with H.264 encoding is not available on the server",
+                ));
+            }
+            let (duration, told) = (spec.duration, spec.describe());
+            let s = app.hls.create(0, 0, *spec, start).await;
+            (Some(s.id.clone()), HLS, duration, Some(told))
+        }
+    };
+    let size = std::fs::metadata(&clip.path).map(|m| m.len() as i64).unwrap_or(0);
+    let about = About { title: clip.title.clone(), line: clip.line.clone(), poster: None };
+    let key = crate::util::random_hex(16);
+    let fetched = Arc::new(AtomicBool::new(false));
+    let flow = Flow::new();
+    app.cast.handed.lock().unwrap().insert(
+        key.clone(),
+        Handed {
+            fetched: fetched.clone(),
+            file: 0,
+            session: session.clone(),
+            subtitle: None,
+            poster: None,
+            mime,
+            device: None,
+            flow: flow.clone(),
+            lists: None,
+            online: None,
+            live: None,
+            clip: Some(clip.path.clone()),
+        },
+    );
+    let now = Now {
+        item: 0,
+        file: 0,
+        // No place is kept in a trailer.
+        extra: true,
+        title: clip.title.clone(),
+        key,
+        session,
+        audio: decision.audio_ord,
+        subtitle: None,
+        started: false,
+        saved: Instant::now(),
+        handed: Instant::now(),
+        fetched,
+        quality,
+        qualities,
+        transcode,
+        variant: ORIGINAL.to_string(),
+        kept: false,
+        source: source_told(&probe, size),
+        bytes: size,
+        flow,
+        online: None,
+        live: None,
+        clip: Some(clip.address),
     };
     Ok(Prepared { now, mime, start, duration, about, text: None })
 }
@@ -855,9 +1078,11 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         .into_iter()
         .find(|t| t.id == req.tv)
         .ok_or_else(|| AppError::not_found("that television is not on the network now"))?;
-    let prepared = match req.portal {
-        Some(id) => prepare_online(app, id, req.version.as_deref(), req.start, req.quality.as_deref()).await?,
-        None => prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), None, None).await?,
+    let prepared = match (req.portal, req.channel, req.found) {
+        (Some(id), _, _) => prepare_online(app, id, req.version.as_deref(), req.start, req.quality.as_deref()).await?,
+        (_, Some(id), _) => prepare_channel(app, id, req.quality.as_deref()).await?,
+        (_, _, Some(clip)) => prepare_clip(app, clip, req.start, req.quality.as_deref()).await?,
+        _ => prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), None, None).await?,
     };
     let (start, duration) = (prepared.start, prepared.duration);
     let now = prepared.now.clone();
@@ -1064,6 +1289,11 @@ fn forget(app: &AppState, now: &Now) {
     if let Some(relay) = now.online.as_ref().and_then(|o| o.relay.as_ref()) {
         app.portal.relays.close(relay);
     }
+    if let Some(live) = &now.live {
+        // The television leaves the channel: with nobody else on it, it stops being fetched there and then.
+        let (streams, viewer) = (app.live.streams.clone(), live.viewer.clone());
+        tokio::spawn(async move { streams.leave(&viewer).await });
+    }
     if let Some(sid) = now.session.clone() {
         let hls = app.hls.clone();
         tokio::spawn(async move { hls.close(&sid).await });
@@ -1071,6 +1301,16 @@ fn forget(app: &AppState, now: &Now) {
 }
 
 fn event(app: &AppState, name: &str, now: &Now, position: f64, duration: f64, tv: &str) {
+    if let Some(live) = &now.live {
+        // A channel on a television is told of as a channel is: tuned in to, and left.
+        let name = match name {
+            "playback.started" => "live.started",
+            "playback.stopped" => "live.stopped",
+            _ => return,
+        };
+        app.events.emit(name, json!({ "channel": { "id": live.channel, "name": now.title }, "television": tv }));
+        return;
+    }
     // A film of the provider's library is no title of this one: its start is told where it is asked for.
     if now.extra || now.online.is_some() {
         return;
@@ -1148,6 +1388,18 @@ async fn watch(app: AppState, p: Arc<Playing>) {
                 "the television never fetched the film from {base}: a firewall between them has to let the television reach this server on TCP port {}",
                 app.cfg.bind.port()
             )));
+        }
+        // A channel goes on being fetched for as long as someone asks for it. A television that is paused asks for
+        // nothing and is watching still: the server answers for it. One whose channel stopped coming is told so.
+        let tuned = p.now.lock().unwrap().live.clone();
+        if let (Some(live), false) = (tuned, status.state.over()) {
+            if let Some(viewer) = app.live.streams.viewer(&live.viewer) {
+                let told = app.live.streams.told(&viewer);
+                if told["state"] == "failed" && !gave_up {
+                    gave_up = true;
+                    p.link.send(Cmd::GiveUp(told["error"].as_str().unwrap_or("the channel stopped coming").to_string()));
+                }
+            }
         }
         let (begin, save_now) = {
             let mut now = p.now.lock().unwrap();

@@ -18,6 +18,7 @@ account, scanning a folder of it into the libraries, and playing from it.
 Needs ffmpeg/ffprobe on PATH. Uses only the Python standard library.
 """
 import argparse
+import hashlib
 import http.server
 import json
 import os
@@ -1504,6 +1505,60 @@ def main():
                 time.sleep(0.25)
             return tv_now(headers, name)
 
+        class StandInTv:
+            """A stand-in television of its own, which a server is told of by its address: what it was handed, what it
+            fetched, and how it plays. `forwarded`: it fetches as through a proxy in front of the server. `manage`: who
+            adds and removes it, where whoever watches may not. `at`: its address; a second one beside another needs
+            one of its own, as a server keeps one television an address."""
+
+            def __init__(self, name, headers, forwarded=None, manage=None, at="127.0.0.1"):
+                self.name, self.headers, self.manage = name, headers, manage or headers
+                self.log = os.path.join(tmp, "television-" + name.lower().replace(" ", "-") + ".jsonl")
+                with socket.socket() as sock:
+                    sock.bind((at, 0))
+                    self.port = sock.getsockname()[1]
+                args = [sys.executable, os.path.join(ROOT, "scripts", "fake-chromecast.py"), "--bind", at, "--port", str(self.port),
+                        "--log", self.log, "--name", name, "--id", hashlib.sha256(name.encode()).hexdigest()[:32]]
+                self.process = subprocess.Popen(args + (["--forwarded", forwarded] if forwarded else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.process.stdout.readline()
+                self.id = call("POST", "/cast/tvs", {"address": f"{at}:{self.port}", "name": name}, headers=self.manage).get("tv", {}).get("id")
+
+            def heard(self, event="fetched", after=0):
+                try:
+                    lines = [json.loads(line) for line in open(self.log)]
+                except FileNotFoundError:
+                    lines = []
+                return [e for e in lines if e["event"] == event][after:]
+
+            def now(self):
+                return tv_now(self.headers, self.name)
+
+            def play(self, body, want="playing", seconds=30):
+                """Plays on it, and waits for it to say so: the answer to the request, what plays, and what it fetched for it."""
+                seen = len(self.heard())
+                answer = call("POST", "/cast/play", {"tv": self.id, **body}, headers=self.headers)
+                now, end = {}, time.time() + seconds
+                while time.time() < end and "http_error" not in answer:
+                    now = self.now()
+                    if now.get("state") == want:
+                        break
+                    time.sleep(0.2)
+                return answer, now, {e["kind"]: e for e in self.heard(after=seen)}
+
+            def control(self, action, **more):
+                return call("POST", "/cast/control", {"tv": self.id, "action": action, **more}, headers=self.headers)
+
+            def said(self):
+                """Everything it heard and fetched, as written down."""
+                try:
+                    return open(self.log).read()
+                except FileNotFoundError:
+                    return ""
+
+            def close(self):
+                call("DELETE", f"/cast/tvs/{self.id}", headers=self.manage)
+                self.process.terminate()
+
         try:
             added = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{tv_port}", "name": "Smoke TV"}, headers=owner)
             refused = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{port}"}, headers=owner)
@@ -2618,6 +2673,35 @@ def main():
         studio_view = call("GET", extras[0]["url"].replace("/api/v1", "").replace(f"/collections/{director_id}/", f"/collections/{studio_id}/"),
                            headers=home, raw=True) if extras else (0, {}, b"")
         check("a page's videos are not to be had through another collection", studio_view[0] == 404, str(studio_view[:2]))
+        # On a television: the server hands it the video by the address a client plays it from.
+        page_tv = StandInTv("Page TV", home, forwarded="192.168.50.78")
+        try:
+            one = trailer[0] if trailer else {}
+            answer, now, got = page_tv.play({"clip": one.get("url", "")})
+            check("a video of a collection's page plays on a television, as the file it is, with no place kept in it",
+                  answer.get("tv") == page_tv.id and now.get("clip") == one.get("url") and now.get("title") == "Elio Shorts (2020)" and now.get("item") == 0
+                  and now.get("file") == 0 and now.get("converted") is False and now.get("state") == "playing" and now.get("duration", 0) > 1
+                  and got.get("file", {}).get("status") == 206 and got["file"].get("type") == "video/mp4" and got["file"].get("cors") == "*"
+                  and got["file"]["url"].endswith("/film"), f"{answer} {now} {got}"[:600])
+            photo, _, _ = page_tv.play({"clip": (page.get("photos") or [{}])[0].get("url", "")}, want="never", seconds=0)
+            through, _, _ = page_tv.play({"clip": one.get("url", "").replace(f"/collections/{director_id}/", f"/collections/{studio_id}/")}, want="never", seconds=0)
+            elsewhere, _, _ = page_tv.play({"clip": "http://films.example/api/v2/video.mp4"}, want="never", seconds=0)
+            not_one, _, _ = page_tv.play({"clip": f"/api/v1/items/{movies['The Matrix']['id']}/thumb"}, want="never", seconds=0)
+            two, _, _ = page_tv.play({"clip": one.get("url", ""), "file": mfile["id"]}, want="never", seconds=0)
+            check("a photo, another collection's video, an address that is none of the server's videos, or two things at once are refused",
+                  (photo.get("http_error"), through.get("http_error"), elsewhere.get("http_error"), not_one.get("http_error"), two.get("http_error")) == (400, 404, 400, 400, 400)
+                  and page_tv.now().get("clip") == one.get("url"), f"{photo} {through} {elsewhere} {not_one} {two}"[:500])
+            answer, now, lower = page_tv.play({"clip": one.get("url", ""), "quality": "360", "start": 2})
+            # (The stand-in's video is smaller than any quality there is to ask for: it goes as it is all the same.)
+            check("it is handed over again in a quality asked for, from the place given",
+                  now.get("clip") == one.get("url") and now.get("quality") == "360" and now.get("state") == "playing" and now.get("position", 0) >= 1.5
+                  and lower.get("file", {}).get("status") == 206, f"{answer} {now} {lower}"[:500])
+            page_tv.control("stop")
+            time.sleep(1.2)
+            gone_now = call("GET", urllib.parse.urlparse(got.get("file", {}).get("url", "/api/v1/x")).path[len("/api/v1"):], headers={**home, "Range": "bytes=0-9"}, raw=True)
+            check("once stopped, the address the television was handed opens nothing", gone_now[0] == 404, str(gone_now[0]))
+        finally:
+            page_tv.close()
         # Someone at the server removes an interview that is not about him: it goes, and is not taken again.
         interview = next((e for e in extras if e["what"] == "interview"), {})
         outside = call("DELETE", f"/collections/{director_id}/media/{interview.get('id')}", raw=True)
@@ -3014,6 +3098,26 @@ def main():
               and (film_still.get("trailer") or {}).get("name") == "Teaser Trailer" and (film_still.get("trailer") or {}).get("url") == glance_trailer.get("url")
               and show_away == {"ok": True, "stopped": 0},
               str(show_look)[:500] + str(show_clip[0]) + str(film_still.get("trailer")))
+        # The trailers on a television: each by its own address, under the title it is of.
+        look_tv = StandInTv("Look TV", home, forwarded="192.168.50.79")
+        try:
+            answer, now, got = look_tv.play({"clip": glance_trailer.get("url", "")})
+            check("the trailer pulled for a film of the calendar plays on a television, under the film's name",
+                  now.get("clip") == glance_trailer.get("url") and now.get("title") == glance.get("title") and now.get("state") == "playing"
+                  and now.get("converted") is False and got.get("file", {}).get("status") == 206 and got["file"].get("type") == "video/mp4",
+                  f"{answer} {now} {got}"[:500])
+            loaded = [e["message"] for e in look_tv.heard("heard") if e.get("type") == "LOAD"]
+            answer, now, got = look_tv.play({"clip": show_trailer.get("url", "")})
+            check("a show's trailer is the show's, and the television is told what each is",
+                  now.get("clip") == show_trailer.get("url") and now.get("title") == show_look.get("title") and now.get("state") == "playing"
+                  and got.get("file", {}).get("status") == 206
+                  and loaded and loaded[-1]["media"]["metadata"].get("title") == glance.get("title") and loaded[-1]["media"]["metadata"].get("subtitle") == "Teaser Trailer"
+                  and loaded[-1]["media"].get("streamType") == "BUFFERED", f"{now} {loaded[-1:]}"[:500])
+            never, _, _ = look_tv.play({"clip": "/api/v1/calendar/films/987654321/trailer"}, want="never", seconds=0)
+            check("a trailer nobody looked at is not there to play", never.get("http_error") == 404 and look_tv.now().get("clip") == show_trailer.get("url"), str(never)[:200])
+            look_tv.control("stop")
+        finally:
+            look_tv.close()
         # An adult PIN set while the film is looked at: rated for thirteen and up, it asks for a PIN that lets twelve through.
         glance_url = glance_trailer.get("url", "/api/v1/nowhere")[len("/api/v1"):]
         glance_pin = call("PUT", "/pin", {"pin": "2468", "age": 12}, headers=home)
@@ -3636,6 +3740,68 @@ def main():
             check("a channel the provider keeps hanging up on is fetched again and plays on",
                   st == 200 and codecs[:1] == ["h264"] and state.get("state") == "playing" and tv_stats()["channels"]["106"]["opened"] >= 2, str(state)[:200] + str(tv_stats()["channels"].get("106")))
             live("DELETE", f"/play/{shaky.get('play')}")
+
+            # On a television: the server tunes in for it, and the television asks for the stream by its own key.
+            # (Whoever watches plays on them; adding one is the admin's.)
+            den_tv, room_tv = StandInTv("Den TV", home, "192.168.50.80", admin), StandInTv("Room TV", home, "192.168.50.81", admin, at="127.0.0.2")
+            try:
+                open_before = tv_stats()["channels"]["101"]["opened"]
+                on_first = ((live("GET", f"/channels?ids={first}").get("channels") or [{}])[0].get("now") or {}).get("title")
+                answer, now, got = den_tv.play({"channel": first})
+                told.extend([json.dumps(answer, ensure_ascii=False), json.dumps(now, ensure_ascii=False)])
+                loaded = [e["message"] for e in den_tv.heard("heard") if e.get("type") == "LOAD"]
+                den_at = time.time()
+                check("a channel plays on a television: its stream under the television's own key, joined where it is now",
+                      answer.get("tv") == den_tv.id and now.get("channel") == first and now.get("live") is True and now.get("title") == "First HD"
+                      and now.get("item") == 0 and now.get("file") == 0 and now.get("state") == "playing" and (now.get("transcode") or {}).get("copy") is True
+                      and got.get("index", {}).get("status") == 200 and got["index"].get("type") == "application/vnd.apple.mpegurl" and got["index"].get("cors") == "*"
+                      and got["index"]["url"].endswith("/index.m3u8") and "/api/v1/cast/media/" in got["index"]["url"]
+                      and got.get("segment", {}).get("status") == 200 and got["segment"].get("type") == "video/mp2t" and got["segment"].get("cors") == "*"
+                      and loaded and loaded[-1]["media"].get("streamType") == "LIVE" and "currentTime" not in loaded[-1]
+                      and loaded[-1]["media"]["metadata"].get("title") == "First HD" and on_first and loaded[-1]["media"]["metadata"].get("subtitle") == on_first,
+                      f"{answer} {now} {got} {loaded[-1:]}"[:800])
+                streams = {x["name"]: x for x in live("GET", "/sources", headers=admin).get("streams", [])}
+                check("the television is one more viewer of the channel, which is fetched once",
+                      streams.get("First HD", {}).get("viewers") == 1 and tv_stats()["channels"]["101"]["open"] == 1
+                      and tv_stats()["channels"]["101"]["opened"] == open_before + 1, str(streams)[:200] + str(tv_stats()["channels"].get("101")))
+                seek = den_tv.control("seek", position=30)
+                den_tv.control("pause")
+                check("a channel has no place to go to; it can be paused", seek.get("http_error") == 400 and tv_until(home, "paused", 10, "Den TV").get("state") == "paused", str(seek)[:200])
+                # The other television meanwhile: what a television does not play is converted for it, sound alone
+                # goes as sound, and a channel that is gone is said to be gone.
+                answer, now, got = room_tv.play({"channel": old})
+                told.extend([json.dumps(answer, ensure_ascii=False), json.dumps(now, ensure_ascii=False)])
+                check("a channel whose picture no television plays is converted for it",
+                      now.get("channel") == old and now.get("state") == "playing" and (now.get("transcode") or {}).get("copy") is False
+                      and (now.get("transcode") or {}).get("height") and got.get("segment", {}).get("status") == 200
+                      and got.get("poster", {}).get("type") in ("image/png", None), f"{answer} {now} {got}"[:500])
+                answer, now, got = room_tv.play({"channel": radio})
+                check("a radio station plays on a television as sound",
+                      now.get("channel") == radio and now.get("state") == "playing" and now.get("source") is None and got.get("segment", {}).get("status") == 200, f"{answer} {now}"[:300])
+                dark, _, _ = room_tv.play({"channel": gone}, want="never", seconds=0)
+                nothing, _, _ = room_tv.play({"channel": 987654321}, want="never", seconds=0)
+                check("a channel that is gone, or that there never was, is refused in words, and what played plays on",
+                      dark.get("http_error") == 503 and "no such channel" in dark.get("body", "") and nothing.get("http_error") == 404
+                      and room_tv.now().get("channel") == radio, f"{dark} {nothing}"[:300])
+                room_tv.control("stop")
+                # The paused television has asked for nothing for longer than a silent viewer is kept: it is watching still.
+                time.sleep(max(0, 23 - (time.time() - den_at)))
+                den_index = urllib.parse.urlparse((den_tv.heard() or [{"url": "/api/v1/x"}])[0]["url"]).path[len("/api/v1"):]
+                still = call("GET", den_index, headers=home, raw=True)
+                streams = {x["name"]: x for x in live("GET", "/sources", headers=admin).get("streams", [])}
+                den_tv.control("play")
+                check("a television that is paused, and asks for nothing, is still watching: its channel goes on being fetched",
+                      still[0] == 200 and b"seg-" in still[2] and streams.get("First HD", {}).get("viewers") == 1 and streams["First HD"].get("state") == "playing"
+                      and tv_until(home, "playing", 10, "Den TV").get("state") == "playing", str(still[0]) + str(streams)[:200])
+                den_tv.control("stop")
+                wait_for(lambda: open_at(101) == 0, 10)
+                after = call("GET", den_index, headers=home, raw=True)
+                check("stopped, the television leaves the channel: it is fetched no more, and its address opens nothing",
+                      open_at(101) == 0 and after[0] == 404 and not live("GET", "/sources", headers=admin).get("streams"), str(after[0]) + str(tv_stats()["channels"].get("101")))
+                told.extend([den_tv.said(), room_tv.said()])
+            finally:
+                den_tv.close()
+                room_tv.close()
 
             # Recording, which is the admin's.
             bad = call("PUT", "/settings", {"live.record_late_seconds": 99999}, headers=admin)

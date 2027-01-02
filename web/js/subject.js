@@ -7,6 +7,7 @@ import { openOverlay } from './overlay.js';
 import { who } from './auth.js';
 import { stopMusic } from './music.js';
 import { t, tn, tServer } from './i18n.js';
+import { clipOnTelevision } from './castbar.js';
 
 /** The kinds of collection that are about someone, with a page of their own. */
 export const ABOUT_SOMEONE = ['studio', 'director', 'actor'];
@@ -160,7 +161,9 @@ export function playClip(v, name) {
   const video = h('video', { src: v.url, controls: true, autoplay: true, playsinline: true, preload: 'auto' });
   const root = h('div', { class: 'viewer clip' }, h('div', { class: 'stage' }, video),
     h('div', { class: 'bar' }, h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('Close'), onclick: () => close() }, icon('close')),
-      h('div', { class: 'where' }, h('b', {}, v.what === 'trailer' && v.film ? v.film.title : v.label), h('span', {}, name))));
+      h('div', { class: 'where' }, h('b', {}, v.what === 'trailer' && v.film ? v.film.title : v.label), h('span', {}, name)),
+      // On a television instead: it plays there, and this closes.
+      clipOnTelevision(v.url, () => close())));
   const onKey = (e) => {
     if (!['Escape', 'Backspace', 'BrowserBack', 'GoBack'].includes(e.key)) return;
     e.preventDefault();

@@ -1266,6 +1266,8 @@ label.check input { margin-top: .2rem; accent-color: var(--brass); }
 .look-cast { display: flex; flex-wrap: wrap; gap: .9rem .55rem; margin-top: 1.2rem; }
 .look-cast .person { width: 4.5rem; }
 .look-pinned { display: inline-flex; align-items: center; gap: .45rem; color: var(--brass); font-weight: 500; }
+/* The trailer's television button stands among the dialog's own: its holder takes no room of its own. */
+.look-tv { display: contents; }
 .look-pinned svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 /* A guest pass just made: its QR code over its link. */

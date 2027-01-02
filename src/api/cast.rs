@@ -29,8 +29,11 @@ pub async fn list(State(app): State<AppState>) -> Json<Value> {
     Json(json!({ "tvs": tvs, "search_failed": app.cast.searching() }))
 }
 
-pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<PlayOn>) -> Result<Json<Value>> {
+pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(mut req): Json<PlayOn>) -> Result<Json<Value>> {
     let by = who.user.as_ref().map(|u| u.name.clone()).or_else(|| who.device.as_ref().map(|d| d.name.clone()));
+    if [req.file != 0, req.portal.is_some(), req.channel.is_some(), req.clip.is_some()].iter().filter(|given| **given).count() > 1 {
+        return Err(AppError::bad("one thing at a time: a file, a film of the provider's library, a channel or a video by its address"));
+    }
     if let Some(id) = req.portal {
         // A film of the provider's library: open to whoever may watch it in a browser, by the same rule.
         super::portal::not_hidden(&app, id)?;
@@ -40,6 +43,15 @@ pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>
             json!({ "id": id, "title": answer["playing"]["title"], "how": "television", "television": answer["tv"], "address": who.seen.ip.to_string() }),
         );
         return Ok(Json(answer));
+    }
+    if req.channel.is_some() {
+        // A channel of live television: whoever may tune in may put it on a television.
+        return Ok(Json(cast::play(&app, req, by).await?));
+    }
+    if let Some(address) = req.clip.clone() {
+        // One of the server's own short videos, found by the rule its own address answers by.
+        req.found = Some(clip_of(&app, &address).await?);
+        return Ok(Json(cast::play(&app, req, by).await?));
     }
     let file = req.file;
     blocking(|| crate::pin::guard_file(&app, &who, file))?;
@@ -51,6 +63,53 @@ pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>
         note_television(&app, device.id, file, &who);
     }
     Ok(Json(answer))
+}
+
+/// One of the server's own short videos, by the address a client plays it from: a video of a collection's page
+/// (`/api/v1/collections/{id}/media/{n}`), or the trailer the calendar pulled for a title it was looked at
+/// (`/api/v1/calendar/films/{tmdb}/trailer`, with `kind=show` for a show's). Whatever stands before `/api/v1/` in
+/// the address, and whatever else follows its `?`, is not looked at. What plays is told of by the address as it was
+/// given, from `/api/v1/` on, so that whoever asked knows it again.
+async fn clip_of(app: &AppState, address: &str) -> Result<cast::Clip> {
+    let no = || AppError::bad("only a video this server plays by that address goes to a television");
+    let rest = address.find("/api/v1/").map(|at| &address[at + "/api/v1/".len()..]).ok_or_else(no)?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    let number = |text: &str| text.parse::<i64>().map_err(|_| no());
+    match parts.as_slice() {
+        ["collections", collection, "media", media] => {
+            let (collection, media) = (number(collection)?, number(media)?);
+            let (path, title, line) = blocking(|| -> Result<(std::path::PathBuf, String, Option<String>)> {
+                let c = app.db.get()?;
+                let (path, what, _) = crate::subjects::media_file(&c, collection, media)?;
+                if !matches!(what.as_str(), "trailer" | "interview" | "documentary") {
+                    return Err(AppError::bad("only video can be played on a television"));
+                }
+                let label: Option<String> =
+                    c.query_row("SELECT label FROM subject_media WHERE id=?1", [media], |r| r.get(0)).unwrap_or(None);
+                let whose = crate::subjects::of_collection(&c, collection)?.map(|s| s.name);
+                let title = label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).unwrap_or_else(|| {
+                    let mut word = what.clone();
+                    if let Some(first) = word.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    word
+                });
+                Ok((path, title, whose))
+            })?;
+            if !path.is_file() {
+                return Err(AppError::not_found("the file is missing in the data folder"));
+            }
+            Ok(cast::Clip { address: format!("/api/v1/{rest}"), path, title, line })
+        }
+        ["calendar", "films", tmdb, "trailer"] => {
+            let tmdb = number(tmdb)?;
+            let show = query.split('&').any(|pair| matches!(pair, "kind=show" | "kind=shows" | "kind=tv"));
+            let (path, title, line) = super::calendar::trailer_on_tv(app, tmdb, show).await?;
+            Ok(cast::Clip { address: format!("/api/v1/{rest}"), path, title, line })
+        }
+        _ => Err(no()),
+    }
 }
 
 /// Writes down that a device played a film on a television, for the owner's list. The same film handed over again
@@ -182,6 +241,25 @@ pub async fn media(
             return Ok(open_to_all(play::serve_path(&path, Some("image/jpeg"), req, "max-age=600").await));
         }
     }
+    if let Some(live) = &handed.live {
+        // A channel: its playlist as it grows, and the pieces it lists. Asking is watching, as for any viewer.
+        let viewer = app
+            .live
+            .streams
+            .viewer(&live.viewer)
+            .ok_or_else(|| AppError::not_found("this channel is no longer being watched here: play it again"))?;
+        if name == "index.m3u8" {
+            return Ok(open_to_all(play::text_response("application/vnd.apple.mpegurl", app.live.streams.playlist(&viewer).await?)));
+        }
+        if name == "poster.jpg" {
+            let logo = crate::live::logo(&app, live.channel).await?.ok_or_else(|| AppError::not_found("this channel has no picture"))?;
+            return Ok(open_to_all(play::serve_path(&logo, Some("image/png"), req, "max-age=600").await));
+        }
+        let piece = app.live.streams.piece(&viewer, &name)?;
+        let bytes = tokio::fs::read(&piece).await.map_err(|_| AppError::not_found("this moment of the channel has gone by"))?;
+        viewer.flow.asked(asked.elapsed());
+        return Ok(open_to_all(crate::flow::counted(play::text_response("video/mp2t", bytes), &viewer.flow)));
+    }
     let file = || -> Result<crate::model::FileRow> {
         blocking(|| crate::model::get_file(&*app.db.get()?, handed.file)?.ok_or_else(|| AppError::not_found("file not found")))
     };
@@ -191,6 +269,11 @@ pub async fn media(
         Some(_) => name.ends_with(".ts"),
     };
     let res = match (name.as_str(), &handed.session) {
+        // One of the server's own short videos, as it is.
+        ("film", None) if handed.clip.is_some() => {
+            let path = handed.clip.clone().unwrap_or_default();
+            play::serve_path(&path, Some(handed.mime), req, "no-cache").await
+        }
         ("film", None) => {
             let file = file()?;
             if crate::cloud::is_cloud_str(&file.path) {

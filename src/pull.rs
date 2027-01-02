@@ -425,6 +425,8 @@ pub struct Look {
 struct Looked {
     key: String,
     name: String,
+    /// The title it is a trailer of, as whoever looked was shown it.
+    title: String,
     path: PathBuf,
     at: Instant,
 }
@@ -980,9 +982,16 @@ impl PullManager {
             if std::fs::rename(&produced, &dest).is_err() {
                 std::fs::copy(&produced, &dest)?;
             }
-            if let Some(old) =
-                looks.insert(tmdb, Looked { key: job.key.clone(), name: job.name.clone(), path: dest.clone(), at: Instant::now() })
-            {
+            if let Some(old) = looks.insert(
+                tmdb,
+                Looked {
+                    key: job.key.clone(),
+                    name: job.name.clone(),
+                    title: job.item_title.clone(),
+                    path: dest.clone(),
+                    at: Instant::now(),
+                },
+            ) {
                 if old.path != dest {
                     let _ = std::fs::remove_file(old.path);
                 }
@@ -1057,6 +1066,14 @@ impl PullManager {
     /// The trailer pulled for a look at a film, once it is there.
     pub fn look_file(&self, tmdb: i64) -> Option<PathBuf> {
         self.looks.lock().unwrap().get(&tmdb).map(|l| l.path.clone()).filter(|p| p.is_file())
+    }
+
+    /// What TMDB calls the trailer pulled for a look, and the title it is of.
+    pub fn look_words(&self, tmdb: i64) -> (Option<String>, Option<String>) {
+        match self.looks.lock().unwrap().get(&tmdb) {
+            Some(l) => (Some(l.name.clone()), Some(l.title.clone())),
+            None => (None, None),
+        }
     }
 
     /// Nobody looks at the film any more: its trailer, where it still waits for its turn, is not pulled. One that is
@@ -1372,7 +1389,7 @@ mod tests {
             std::fs::write(&path, b"trailer").unwrap();
             // Each a little newer than the one before.
             let at = started + Duration::from_millis(film as u64);
-            looks.insert(film, Looked { key: format!("youtube:{film:011}"), name: "Trailer".into(), path, at });
+            looks.insert(film, Looked { key: format!("youtube:{film:011}"), name: "Trailer".into(), title: String::new(), path, at });
         }
         // One whose file is gone is no look any more.
         std::fs::remove_file(dir.path().join("5.mp4")).unwrap();

@@ -51,6 +51,25 @@ export function televisionButton(on) {
   return slot;
 }
 
+/**
+ * A button that sends one of the server's own short videos, by the address it is played from, to a television:
+ * a video of a collection's page, the trailer the calendar pulled for a title. The bar at the foot of the page is
+ * its remote from then on. `sent(tv)` runs once the television has it.
+ */
+export function clipOnTelevision(address, sent) {
+  return televisionButton(async (tv) => {
+    try {
+      await api.post('/cast/play', { tv: tv.id, clip: address });
+    } catch (e) {
+      toast(e.message, 'error');
+      return;
+    }
+    toast(t`Playing on ${tv.name}`);
+    if (sent) sent(tv);
+    setTimeout(refreshTelevisions, 300);
+  });
+}
+
 function chooseTv(tvs) {
   return dialog(t('Play on'), (close) => ({
     body: h('div', { class: 'tv-choice' }, tvs.map((tv) => h('button', { class: 'btn', type: 'button', onclick: () => close(tv) },
@@ -180,19 +199,24 @@ function paint(live) {
   bar.replaceChildren(...live.map((tv) => {
     const p = tv.playing;
     const going = p.state !== 'paused';
+    // Where what plays has its page: a film of the provider's library in the Online tab, a channel by its schedule,
+    // a video of a collection's page on that page, a trailer of the calendar in the calendar.
+    const own = /\/collections\/(\d+)\/media\//.exec(p.clip || '');
+    const page = p.portal ? `#/online/item/${p.portal}` : p.channel ? `#/live/channel/${p.channel}`
+      : own ? `#/collection/${own[1]}` : p.clip ? '#/calendar' : `#/item/${p.item}`;
     const where = { starting: t`Starting on ${tv.name}`, buffering: t`Loading on ${tv.name}`, paused: t`Paused on ${tv.name}` }[p.state] || t`On ${tv.name}`;
     // The picture that goes out, and how fast it goes now: the rest is on the remote, in the player.
     const travels = [picture(p), p.flow && p.flow.kbps ? fmt.rate(p.flow.kbps) : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'cast-row' },
       icon('tv'),
-      // A film of the provider's library has its page in the Online tab.
-      h('div', { class: 'what' }, h('a', { href: p.portal ? `#/online/item/${p.portal}` : `#/item/${p.item}` }, p.title),
+      h('div', { class: 'what' }, h('a', { href: page }, p.title),
         h('span', {}, where),
         travels ? h('span', { class: 'travels' }, travels) : null),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? t`Pause on ${tv.name}` : t`Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },
         icon(going ? 'pause' : 'play')),
       h('button', { class: 'btn quiet', type: 'button', onclick: () => order(tv, 'stop') }, t('Stop')),
-      seekRow(tv));
+      // A channel plays as it comes: there is no place in it to go to.
+      p.live ? null : seekRow(tv));
   }));
   bar.hidden = false;
   document.body.classList.add('has-castbar');
