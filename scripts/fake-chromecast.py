@@ -113,7 +113,11 @@ class Tv:
 
     # ── what it does ──
     def fetch(self, url, kind, headers=None):
-        req = urllib.request.Request(url, headers=headers or {})
+        headers = dict(headers or {})
+        if self.args.forwarded:
+            # As through a proxy in front of the server, which says where the television is.
+            headers["X-Forwarded-For"] = self.args.forwarded
+        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 body = r.read()
@@ -313,6 +317,7 @@ def main():
     ap.add_argument("--speed", type=float, default=1.0, help="how much faster than real time a film plays")
     ap.add_argument("--duration", type=float, default=600.0, help="length of a film the loader names none for")
     ap.add_argument("--unreachable", action="store_true", help="never fetch what it is handed, as behind a firewall")
+    ap.add_argument("--forwarded", default="", help="fetch as through a proxy in front of the server: the address it says the television has")
     ap.add_argument("--announce", action="store_true")
     ap.add_argument("--announce-ip")
     args = ap.parse_args()

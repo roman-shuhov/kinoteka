@@ -26,7 +26,7 @@ fn without_adult(app: &AppState, mut v: Value, key: &str) -> Value {
 }
 
 /// Refuses a film or a series that is for adults while those are not listed.
-fn not_hidden(app: &AppState, id: i64) -> Result<()> {
+pub(super) fn not_hidden(app: &AppState, id: i64) -> Result<()> {
     let hidden = blocking(|| -> Result<bool> {
         if portal::adult_shown(&app.db) {
             return Ok(false);

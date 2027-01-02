@@ -278,9 +278,8 @@ export async function playItem(item, opts = {}) {
   const optionsBtn = h('button', { class: 'text-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Audio, subtitles and quality'),
     title: t('Audio, subtitles and quality'), onclick: () => toggleMenu() }, icon('gear'));
   // Lists the televisions the server knows, and AirPlay where the browser has it.
+  // A film of the library, or one of the provider's: the server hands a television either.
   const tvBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-haspopup': 'true', 'aria-label': t('Play on a television'), title: t('Play on a television'), onclick: () => toggleTvMenu() }, icon('tv'));
-  // A television is handed a file of the library: a film of the provider's is not one.
-  if (portal) tvBtn.hidden = true;
   const onTvText = h('span', {});
   const onTv = h('span', { class: 'on-tv', hidden: true }, icon('tv'), onTvText);
   // A few numbers in a corner of the picture, for whoever asked for them. It takes no presses and sits clear of
@@ -367,7 +366,10 @@ export async function playItem(item, opts = {}) {
     if (first) mid.replaceChildren(h('div', { class: 'spinner', role: 'status', 'aria-label': t`Connecting to ${tv.name}` }));
     let status;
     try {
-      status = await api.post('/cast/play', { tv: tv.id, file: file.id, start: Math.max(0, at || 0), audio: st.audio, subtitle: st.sub, quality: st.tvQuality });
+      // A film of the provider's library is asked for by its own number, in the version chosen.
+      status = await api.post('/cast/play', portal
+        ? { tv: tv.id, portal: detail.id, version: st.version || undefined, start: Math.max(0, at || 0), quality: st.tvQuality }
+        : { tv: tv.id, file: file.id, start: Math.max(0, at || 0), audio: st.audio, subtitle: st.sub, quality: st.tvQuality });
     } catch (e) {
       if (first && mid.querySelector('.spinner')) mid.replaceChildren();
       toast(e.message, 'error');
@@ -384,6 +386,7 @@ export async function playItem(item, opts = {}) {
     st.tv = { id: tv.id, name: tv.name, state: now.state, position: now.position, duration: now.duration, at: performance.now(), ...travels(now) };
     if (now.duration) st.duration = now.duration;
     if (now.audio !== undefined && now.audio !== null) st.audio = now.audio;
+    if (portal) st.version = now.version || st.version;
     paintOnTv();
     paintStats();
     // Nothing is watched on this screen meanwhile, so how the film travels is said right here.
@@ -402,7 +405,7 @@ export async function playItem(item, opts = {}) {
   /** What a television's status says of how the film travels to it; nothing of it from a server that does not say. */
   function travels(now) {
     return { quality: now.quality || 'auto', qualities: now.qualities || [], rates: now.quality_kbps || [], transcode: now.transcode || null,
-      source: now.source || null, flow: now.flow || null, converted: !!now.converted };
+      source: now.source || null, flow: now.flow || null, converted: !!now.converted, versions: now.versions || [] };
   }
   function paintTvState() {
     const now = st.tv;
@@ -448,7 +451,7 @@ export async function playItem(item, opts = {}) {
     st.away.add(performance.now() - asked);
     const tv = list.tvs.find((one) => one.id === me.id);
     const p = tv && tv.playing;
-    if (!p || p.file !== file.id) { leaveTv(t`${me.name} is playing something else now.`); return; }
+    if (!p || (portal ? p.portal !== detail.id : p.file !== file.id || p.portal)) { leaveTv(t`${me.name} is playing something else now.`); return; }
     Object.assign(me, { state: p.state, position: p.position, duration: p.duration, at: performance.now(), ...travels(p) });
     if (p.duration) st.duration = p.duration;
     if (p.state === 'ended') { tvEnded(); return; }
@@ -778,12 +781,15 @@ export async function playItem(item, opts = {}) {
       h('h3', { title: note ? `${name}: ${note}` : name }, icon(glyph), h('span', { class: 'sr-only' }, name), note ? h('small', {}, note) : null),
       h('div', { class: 'picks' }, items));
     const columns = [];
-    // The versions the provider gives a film of its library in: another one is asked for from where the film is.
-    if (info.versions && info.versions.length > 1) {
+    // The versions the provider gives a film of its library in: another one is asked for from where the film is,
+    // here or on the television.
+    const versions = (st.tv && st.tv.versions && st.tv.versions.length ? st.tv.versions : info.versions) || [];
+    if (versions.length > 1) {
       columns.push(column('version', 'film', t('Version'), null,
-        info.versions.map((v) => item(v, v === st.version, () => { st.version = v; load(video.currentTime); }))));
+        versions.map((v) => item(v, v === st.version, () => { st.version = v; if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
     }
-    if (info.audio.length > 1) {
+    // (On a television a film of the provider's library goes with the sound the provider gives it first.)
+    if (info.audio.length > 1 && !(portal && st.tv)) {
       columns.push(column('audio', 'sound', t('Audio'), null,
         info.audio.map((a) => item(a.label, a.ord === st.audio, () => { st.audio = a.ord; st.chose.sound = short(a.language); if (st.tv) castTo(st.tv, tvPosition()); else load(video.currentTime); }))));
     }
@@ -969,7 +975,8 @@ export async function playItem(item, opts = {}) {
       st.audio = null;
       st.version = null;
       describe();
-      load(0);
+      if (tv) castTo(tv, 0);
+      else load(0);
       return;
     }
     detail = await api.get(`/items/${next.id}`);

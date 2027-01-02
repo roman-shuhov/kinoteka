@@ -593,12 +593,27 @@ pub fn best_of(portal: &str, url: &str) -> Option<Variant> {
     best_variant(&String::from_utf8_lossy(&text), &base).filter(|v| v.url != url)
 }
 
-/// `POST /portal/play`: plays a film or an episode on this device, the cheapest way it can. Answers as a film of
-/// the library does (`method`, `url`, `duration`, …), so that the same player plays it.
-pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
+/// A film of the provider's library looked at for one device: where it comes from, what it is made of, and the
+/// cheapest way it goes to what that device plays.
+pub struct Planned {
+    /// The portal's own address, which says what a film's addresses may name.
+    pub portal: String,
+    /// The film's address (of the one variant a conversion reads, where it is converted).
+    pub url: String,
+    pub probe: Probe,
+    pub choice: Choice,
+    /// The versions the portal gives the film in, and the one this is.
+    pub versions: Vec<String>,
+    pub version: Option<String>,
+    pub tools: Tools,
+}
+
+/// Asks the portal for a film's address, reads what the film is made of, and chooses how it goes to a device that
+/// plays what `req` says: a browser, an app, or a television the server plays on.
+pub async fn plan(app: &Arc<App>, id: i64, version: Option<&str>, req: &PlayRequest) -> Result<Planned> {
     check_online(&app.cfg)?;
     let Link { url: portal, .. } = link(&app.db).ok_or_else(|| AppError::not_found("no provider's library has been set up"))?;
-    let (app2, id, wanted) = (app.clone(), body.id, body.version.clone());
+    let (app2, wanted) = (app.clone(), version.map(str::to_string));
     let (mut url, versions, chosen) = tokio::task::spawn_blocking(move || stream_of(&app2, id, wanted.as_deref())).await??;
     let (app2, portal2, url2) = (app.clone(), portal.clone(), url.clone());
     let (mut probe, format) = tokio::task::spawn_blocking(move || probe_blocking(&app2, &portal2, &url2)).await??;
@@ -607,7 +622,7 @@ pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
         return Err(AppError::unavailable("ffmpeg is not available on the server, so no film can be fetched"));
     }
     let hw_allowed = crate::api::blocking(|| app.db.setting_or("transcode.hwaccel", "auto")) != "off";
-    let mut choice = choose(&probe, &format, &body.req, &tools, hw_allowed, &url);
+    let mut choice = choose(&probe, &format, req, &tools, hw_allowed, &url);
     if is_hls(&format) {
         // What ffprobe reads of a master playlist is its first variant: the best one is what the film is.
         let (portal2, url2) = (portal.clone(), url.clone());
@@ -616,7 +631,7 @@ pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
                 // A conversion reads that variant alone, and not all of them.
                 let (app2, portal2, variant) = (app.clone(), portal.clone(), best.url.clone());
                 if let Ok(Ok((variant_probe, _))) = tokio::task::spawn_blocking(move || probe_blocking(&app2, &portal2, &variant)).await {
-                    if let again @ Choice::Convert(..) = choose(&variant_probe, "hls", &body.req, &tools, hw_allowed, &best.url) {
+                    if let again @ Choice::Convert(..) = choose(&variant_probe, "hls", req, &tools, hw_allowed, &best.url) {
                         (choice, probe, url) = (again, variant_probe, best.url);
                     }
                 }
@@ -626,6 +641,30 @@ pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
             }
         }
     }
+    Ok(Planned { portal, url, probe, choice, versions, version: chosen, tools })
+}
+
+/// A conversion of a film read from its address: its keyframes are not known here, so the picture is made anew, and
+/// ffmpeg reads the web only. Refused in words where this server cannot make it.
+pub fn ready_to_convert(tools: &Tools, spec: &mut TranscodeSpec, reasons: &[String]) -> Result<()> {
+    if let Some(why) = refuses(tools, spec, reasons) {
+        return Err(AppError::unavailable(why));
+    }
+    if !(tools.libx264 || tools.vaapi_device.is_some()) {
+        return Err(AppError::unavailable("this film needs converting, but ffmpeg with H.264 encoding is not available on the server"));
+    }
+    spec.may_copy = false;
+    spec.copy = None;
+    spec.input = input_args(true);
+    Ok(())
+}
+
+/// `POST /portal/play`: plays a film or an episode on this device, the cheapest way it can. Answers as a film of
+/// the library does (`method`, `url`, `duration`, …), so that the same player plays it.
+pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
+    let id = body.id;
+    let Planned { portal, url, probe, choice, versions, version: chosen, tools } =
+        plan(app, id, body.version.as_deref(), &body.req).await?;
     let position = crate::api::blocking(|| -> Result<Option<f64>> {
         Ok(app.db.get()?.query_row("SELECT position FROM portal_progress WHERE ref=?1", [id], |r| r.get(0)).ok())
     })?;
@@ -664,18 +703,7 @@ pub async fn play(app: &Arc<App>, body: PlayBody) -> Result<Value> {
             o.insert("how".into(), json!(if hls { "relay-hls" } else { "relay-file" }));
         }
         Choice::Convert(mut spec, reasons) => {
-            if let Some(why) = refuses(&tools, &spec, &reasons) {
-                return Err(AppError::unavailable(why));
-            }
-            if !(tools.libx264 || tools.vaapi_device.is_some()) {
-                return Err(AppError::unavailable(
-                    "this film needs converting, but ffmpeg with H.264 encoding is not available on the server",
-                ));
-            }
-            // Its keyframes are not known here: the picture is made anew.
-            spec.may_copy = false;
-            spec.copy = None;
-            spec.input = input_args(true);
+            ready_to_convert(&tools, &mut spec, &reasons)?;
             let audio = spec.audio_ord;
             let info = spec.describe();
             let duration = spec.duration;

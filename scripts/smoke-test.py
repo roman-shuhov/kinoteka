@@ -4020,6 +4020,102 @@ def main():
             check("the library is searched by name, and a filter's choice lists what it holds",
                   [i["title"] for i in found.get("items", [])] == ["Ирония судьбы"] and len(genre.get("items", [])) == 65, str(found)[:200])
 
+            # On a television: the server plays on it, and the television fetches the film with its own key.
+            online_tv_log = os.path.join(tmp, "television-online.jsonl")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                online_tv_port = sock.getsockname()[1]
+            online_tv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "fake-chromecast.py"), "--bind", "127.0.0.1", "--port", str(online_tv_port),
+                                          "--log", online_tv_log, "--name", "Online TV", "--forwarded", "192.168.50.77"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                online_tv.stdout.readline()
+
+                def online_fetched(after=0):
+                    try:
+                        heard = [json.loads(line) for line in open(online_tv_log)]
+                    except FileNotFoundError:
+                        heard = []
+                    return [e for e in heard if e["event"] == "fetched"][after:]
+
+                def on_tv(body, want="playing", seconds=25):
+                    """Plays on the television, and waits for it to say so; the answer to the request, and what plays."""
+                    answer = call("POST", "/cast/play", {"tv": online_tv_id, **body}, headers=home)
+                    heard_by_clients.append(json.dumps(answer, ensure_ascii=False))
+                    now = {}
+                    end = time.time() + seconds
+                    while time.time() < end and "http_error" not in answer:
+                        now = tv_now(home, "Online TV")
+                        if now.get("state") == want:
+                            break
+                        time.sleep(0.2)
+                    heard_by_clients.append(json.dumps(now, ensure_ascii=False))
+                    return answer, now
+
+                online_tv_id = call("POST", "/cast/tvs", {"address": f"127.0.0.1:{online_tv_port}", "name": "Online TV"}, headers=home).get("tv", {}).get("id")
+                irony = by["Ирония судьбы"]
+                seen = len(online_fetched())
+                answer, now = on_tv({"portal": irony["id"], "start": 12})
+                got = {e["kind"]: e for e in online_fetched(seen)}
+                check("a film of the provider's library plays on a television: the file relayed to it, by the key it was handed",
+                      answer.get("tv") == online_tv_id and now.get("portal") == irony["id"] and now.get("title") == "Ирония судьбы" and now.get("item") == 0
+                      and now.get("converted") is False and now.get("state") == "playing" and now.get("position", 0) >= 12
+                      and got.get("file", {}).get("status") == 206 and got["file"].get("bytes") == 65536 and got["file"].get("cors") == "*"
+                      and got["file"].get("type") == "video/mp4" and "/api/v1/cast/media/" in got["file"].get("url", "") and got["file"]["url"].endswith("/0"),
+                      f"{answer} {now} {got}"[:600])
+                check("…with its poster from the server", got.get("poster", {}).get("status") == 200 and got["poster"].get("type") == "image/jpeg", str(got.get("poster")))
+                no_key = fetch(urllib.parse.urlparse(got.get("file", {}).get("url", "/x")).path.rsplit("/", 2)[0] + "/0123456789abcdef0123456789abcdef/0")
+                check("a key that was not handed out opens nothing of it", no_key[0] == 404, str(no_key[0]))
+                time.sleep(1.3)  # the server looks at a television once a second: it has seen this one play
+                call("POST", "/cast/control", {"tv": online_tv_id, "action": "seek", "position": 25}, headers=home)
+                time.sleep(0.6)
+                call("POST", "/cast/control", {"tv": online_tv_id, "action": "stop"}, headers=home)
+                left = {}
+                for _ in range(50):
+                    left = portal("GET", f"/item/{irony['id']}")
+                    if (left.get("position") or 0) >= 25:
+                        break
+                    time.sleep(0.2)
+                gone = fetch(urllib.parse.urlparse(got.get("file", {}).get("url", "/x")).path, headers={**home, "Range": "bytes=0-9"})
+                check("the place it got to on the television is kept, and once stopped its address opens nothing",
+                      25 <= (left.get("position") or 0) < 35 and gone[0] == 404, f"{left.get('position')} {gone[0]}")
+
+                # The provider's own HLS is relayed to a television that plays it; a named quality converts it.
+                gents = by["Джентльмены удачи"]
+                seen = len(online_fetched())
+                answer, now = on_tv({"portal": gents["id"]})
+                got = {e["kind"]: e for e in online_fetched(seen)}
+                check("the provider's HLS is relayed to the television: playlists and pieces by their numbers, under its key",
+                      now.get("portal") == gents["id"] and now.get("converted") is True and (now.get("transcode") or {}).get("relayed") is True
+                      and [got.get(k, {}).get("status") for k in ("master", "index", "segment")] == [200, 200, 200]
+                      and all("/api/v1/cast/media/" in got[k]["url"] and got[k]["url"].rsplit("/", 1)[1].isdigit() for k in ("master", "index", "segment"))
+                      and got["segment"].get("type") == "video/mp2t" and got["master"].get("cors") == "*", f"{now} {got}"[:600])
+                seen = len(online_fetched())
+                answer, now = on_tv({"portal": gents["id"], "quality": "240", "start": 4})
+                got = {e["kind"]: e for e in online_fetched(seen)}
+                check("a quality chosen on the remote converts it for the television",
+                      now.get("quality") == "240" and (now.get("transcode") or {}).get("height") == 240 and (now.get("transcode") or {}).get("copy") is False
+                      and [got.get(k, {}).get("status") for k in ("master", "index", "segment")] == [200, 200, 200]
+                      and got["master"]["url"].endswith("/master.m3u8"), f"{now} {got}"[:600])
+                # A film no television plays as it is (MPEG-2 in Matroska) is converted; a version is chosen by its name.
+                seen = len(online_fetched())
+                answer, now = on_tv({"portal": by["Служебный роман"]["id"]})
+                got = {e["kind"]: e for e in online_fetched(seen)}
+                check("a film the television cannot play is converted for it as it plays",
+                      now.get("converted") is True and (now.get("transcode") or {}).get("copy") is False and got.get("segment", {}).get("status") == 200, f"{now} {got}"[:500])
+                answer, now = on_tv({"portal": by["Брат"]["id"], "version": "SD"})
+                check("a version is played on the television when asked for", now.get("version") == "SD" and now.get("versions") == ["HD", "SD"]
+                      and (now.get("source") or {}).get("height") == 180, str(now)[:300])
+                series_play, _ = on_tv({"portal": series.get("id")}, want="never", seconds=0)
+                nothing, _ = on_tv({"portal": 987654321}, want="never", seconds=0)
+                check("a series, or what the library does not have, is refused in words",
+                      series_play.get("http_error") == 400 and "episodes" in series_play.get("body", "") and nothing.get("http_error") in (400, 404), f"{series_play} {nothing}"[:300])
+                call("POST", "/cast/control", {"tv": online_tv_id, "action": "stop"}, headers=home)
+                heard_by_clients.append(open(online_tv_log).read())
+                call("DELETE", f"/cast/tvs/{online_tv_id}", headers=home)
+            finally:
+                online_tv.terminate()
+
             # A film saved into a library of films at one press, and the calendar's films found in the portal.
             saved_dir = os.path.join(tmp, "saved-films")
             os.makedirs(saved_dir)

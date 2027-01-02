@@ -9,6 +9,10 @@
 //! the film is converted for it when it cannot play the file as it is. While
 //! it plays, the server keeps the place in the film, as a browser would.
 //!
+//! A film of the provider's library (the Online tab) goes to a television the way it goes to a browser: the
+//! provider's own stream relayed where the television plays it as it is, converted where it does not. The
+//! television fetches it with its key like any film, so the provider's addresses stay on the server.
+//!
 //! Away from home the server cannot reach the television in front of the
 //! phone, so the phone drives that one itself: it is handed a key here as a
 //! television at home would be, fetches the film with it over its own pinned
@@ -30,6 +34,7 @@ use crate::media::decide::{asked_height, quality_options, quality_rates, refuses
 use crate::media::hls::HlsManager;
 use crate::media::tools::Converts;
 use crate::model;
+use crate::portal::relay;
 use link::{Cmd, Link, Media, State, Status, TextTrack, HLS};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -103,6 +108,23 @@ pub struct Handed {
     /// The two playlists of a conversion that nothing converts here, as the phone that drives the television holds
     /// every piece of it: all that is still answered of it.
     pub lists: Option<(String, String)>,
+    /// A film of the provider's library, and not a file of this one.
+    pub online: Option<Online>,
+}
+
+/// A film of the provider's library on a television.
+#[derive(Clone, Debug)]
+pub struct Online {
+    /// Its number in the provider's library.
+    pub id: i64,
+    /// The relay it comes through where it goes as the provider gives it: the television asks for its parts by
+    /// their numbers. None for a conversion.
+    pub relay: Option<String>,
+    /// Its poster, as the provider's library keeps its pictures.
+    pub poster: Option<i64>,
+    /// The versions the provider gives it in, and the one that plays.
+    pub versions: Vec<String>,
+    pub version: Option<String>,
 }
 
 /// The film a television is playing, or was handed last.
@@ -139,6 +161,8 @@ struct Now {
     bytes: i64,
     /// What the television, or the phone that passes the film on to it, has fetched.
     flow: Arc<Flow>,
+    /// A film of the provider's library: it has no item and no file here.
+    online: Option<Online>,
 }
 
 impl Now {
@@ -476,7 +500,11 @@ impl Playing {
                 "by": self.by,
                 "since": self.since,
             }),
-            told,
+            match &now.online {
+                // A film of the provider's library is known by its own number there.
+                Some(online) => with(told, json!({ "portal": online.id, "versions": online.versions, "version": online.version })),
+                None => told,
+            },
         )
     }
 }
@@ -485,7 +513,15 @@ impl Playing {
 #[derive(Deserialize)]
 pub struct PlayOn {
     pub tv: String,
+    /// A file of the library…
+    #[serde(default)]
     pub file: i64,
+    /// …or a film or an episode of the provider's library, by its number there, in the version named (the first
+    /// when none is).
+    #[serde(default)]
+    pub portal: Option<i64>,
+    #[serde(default)]
+    pub version: Option<String>,
     #[serde(default)]
     pub start: Option<f64>,
     #[serde(default)]
@@ -558,8 +594,16 @@ impl Prepared {
     /// it, or nothing for the paths alone.
     fn media(&self, base: &str) -> Media {
         let path = format!("{base}/api/v1/cast/media/{}", self.now.key);
+        let relayed = self.now.online.as_ref().is_some_and(|o| o.relay.is_some());
         Media {
-            url: if self.mime == HLS { format!("{path}/master.m3u8") } else { format!("{path}/film") },
+            url: if relayed {
+                // The first of a relay's addresses: the provider's playlist, or its file.
+                format!("{path}/0")
+            } else if self.mime == HLS {
+                format!("{path}/master.m3u8")
+            } else {
+                format!("{path}/film")
+            },
             content_type: self.mime,
             title: self.about.title.clone(),
             subtitle: self.about.line.clone(),
@@ -666,6 +710,7 @@ async fn prepare(
             device,
             flow: flow.clone(),
             lists,
+            online: None,
         },
     );
     let now = Now {
@@ -689,10 +734,116 @@ async fn prepare(
         source: source_told(&probe, file.size),
         bytes: file.size,
         flow,
+        online: None,
     };
     let text =
         subtitle.map(|s| (s["label"].as_str().unwrap_or("Subtitles").to_string(), s["language"].as_str().unwrap_or("und").to_string()));
     Ok(Prepared { now, mime, start, duration, about, text })
+}
+
+/// The words a television shows with a film of the provider's library, and its poster there.
+fn about_online(app: &AppState, id: i64) -> Result<(About, Option<i64>)> {
+    let c = app.db.get()?;
+    let (title, year, poster, series, series_poster): (String, Option<i64>, Option<i64>, Option<String>, Option<i64>) = c
+        .query_row(
+            "SELECT i.title, i.year, i.poster, s.title, s.poster FROM portal_items i LEFT JOIN portal_items s ON s.ref=i.series WHERE i.ref=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("the provider's library has no such film here: open it again"))?;
+    // An episode under its series, a film under its year.
+    let line = series.or_else(|| year.map(|y| y.to_string()));
+    let poster = poster.or(series_poster);
+    Ok((About { title, line, poster: poster.map(|_| String::new()) }, poster))
+}
+
+/// A film or an episode of the provider's library made ready for a television: the provider's own stream relayed
+/// where the television plays it as it is (its HLS, or an MP4 file with the ranges asked for), else converted from
+/// its address, as for a browser. A quality asked for by name is a conversion.
+async fn prepare_online(app: &AppState, id: i64, version: Option<&str>, start: Option<f64>, quality: Option<&str>) -> Result<Prepared> {
+    let start = start.filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+    let quality = asked_height(quality).map(|h| h.min(TV_HEIGHT));
+    let ask = PlayRequest {
+        caps: Some(tv_caps()),
+        audio: None,
+        quality: quality.map(|h| h.to_string()),
+        force_transcode: false,
+        start: Some(start),
+    };
+    let planned = relay::plan(app, id, version, &ask).await?;
+    let Some(video) = &planned.probe.video else {
+        return Err(AppError::bad("only video can be played on a television"));
+    };
+    let height = video.height;
+    let qualities: Vec<u32> = quality_options(height).into_iter().filter(|h| *h <= TV_HEIGHT).collect();
+    let (about, poster) = blocking(|| about_online(app, id))?;
+    let flow = Flow::new();
+    let (session, relayed, mime, duration, transcode) = match planned.choice {
+        choice @ (relay::Choice::Hls | relay::Choice::File) => {
+            let hls = matches!(choice, relay::Choice::Hls);
+            let rid = crate::util::random_hex(12);
+            app.portal.relays.open(&rid, &planned.portal, &planned.url, hls, flow.clone());
+            let mime = if hls {
+                HLS
+            } else if planned.probe.container.contains("webm") {
+                "video/webm"
+            } else {
+                "video/mp4"
+            };
+            // The provider's own picture, passed on: said as a picture repackaged is.
+            let told = hls.then(|| json!({ "copy": true, "audio_copy": true, "relayed": true, "height": height }));
+            (None, Some(rid), mime, planned.probe.duration, told)
+        }
+        relay::Choice::Convert(mut spec, reasons) => {
+            relay::ready_to_convert(&planned.tools, &mut spec, &reasons)?;
+            let (duration, told) = (spec.duration, spec.describe());
+            let s = app.hls.create(0, -id, *spec, start).await;
+            (Some(s.id.clone()), None, HLS, duration, Some(told))
+        }
+    };
+    let online = Online { id, relay: relayed, poster, versions: planned.versions, version: planned.version };
+    let key = crate::util::random_hex(16);
+    let fetched = Arc::new(AtomicBool::new(false));
+    app.cast.handed.lock().unwrap().insert(
+        key.clone(),
+        Handed {
+            fetched: fetched.clone(),
+            file: 0,
+            session: session.clone(),
+            subtitle: None,
+            poster: None,
+            mime,
+            device: None,
+            flow: flow.clone(),
+            lists: None,
+            online: Some(online.clone()),
+        },
+    );
+    let now = Now {
+        item: 0,
+        file: 0,
+        extra: false,
+        title: about.title.clone(),
+        key,
+        session,
+        audio: None,
+        subtitle: None,
+        started: false,
+        saved: Instant::now(),
+        handed: Instant::now(),
+        fetched,
+        quality,
+        qualities,
+        transcode,
+        variant: ORIGINAL.to_string(),
+        kept: false,
+        source: source_told(&planned.probe, 0),
+        bytes: 0,
+        flow,
+        online: Some(online),
+    };
+    Ok(Prepared { now, mime, start, duration, about, text: None })
 }
 
 /// Starts a film on a television. A television that already plays something
@@ -704,7 +855,10 @@ pub async fn play(app: &AppState, req: PlayOn, by: Option<String>) -> Result<Val
         .into_iter()
         .find(|t| t.id == req.tv)
         .ok_or_else(|| AppError::not_found("that television is not on the network now"))?;
-    let prepared = prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), None, None).await?;
+    let prepared = match req.portal {
+        Some(id) => prepare_online(app, id, req.version.as_deref(), req.start, req.quality.as_deref()).await?,
+        None => prepare(app, req.file, req.start, req.audio, req.subtitle, req.quality.as_deref(), None, None).await?,
+    };
     let (start, duration) = (prepared.start, prepared.duration);
     let now = prepared.now.clone();
 
@@ -904,9 +1058,12 @@ pub async fn sweep_away_forever(app: AppState) {
     }
 }
 
-/// Takes back the address a television was handed, and ends the conversion made for it.
+/// Takes back the address a television was handed, and ends the conversion made for it, or the relay.
 fn forget(app: &AppState, now: &Now) {
     app.cast.handed.lock().unwrap().remove(&now.key);
+    if let Some(relay) = now.online.as_ref().and_then(|o| o.relay.as_ref()) {
+        app.portal.relays.close(relay);
+    }
     if let Some(sid) = now.session.clone() {
         let hls = app.hls.clone();
         tokio::spawn(async move { hls.close(&sid).await });
@@ -914,7 +1071,8 @@ fn forget(app: &AppState, now: &Now) {
 }
 
 fn event(app: &AppState, name: &str, now: &Now, position: f64, duration: f64, tv: &str) {
-    if now.extra {
+    // A film of the provider's library is no title of this one: its start is told where it is asked for.
+    if now.extra || now.online.is_some() {
         return;
     }
     let mut payload = blocking(|| app.db.get().map(|c| crate::api::items::item_event(&c, now.item)).unwrap_or(Value::Null));
@@ -929,6 +1087,14 @@ fn event(app: &AppState, name: &str, now: &Now, position: f64, duration: f64, tv
 /// Writes down where a film got to, the way a player in a browser does.
 fn save(app: &AppState, now: &Now, position: f64, duration: f64, ended: bool) {
     if now.extra || !now.started {
+        return;
+    }
+    if let Some(online) = &now.online {
+        // Kept by its own number, as a browser reports it: played to its end, it stands at its end.
+        let at = if ended && duration > 0.0 { duration } else { position };
+        if let Err(e) = blocking(|| crate::portal::remember(app, online.id, at, duration)) {
+            tracing::warn!("could not save the place in a film of the provider's library playing on a television: {}", e.message());
+        }
         return;
     }
     let played = blocking(|| -> Result<bool> { Ok(model::save_progress(&*app.db.get()?, now.item, position, duration, ended)?) });

@@ -3,7 +3,7 @@
 // the film plays on when the player is closed, or the phone that started it sleeps.
 
 import { api } from './api.js';
-import { h, icon, fmt, toast } from './ui.js';
+import { h, icon, fmt, toast, dialog } from './ui.js';
 import { t } from './i18n.js';
 import { picture } from './flow.js';
 
@@ -30,6 +30,32 @@ export async function findTelevisions() {
     list = await ask();
   }
   return list;
+}
+
+/**
+ * A button that plays on a television: `on(tv)` starts it there, from where it was left, and the player is then its
+ * remote. The button comes once the server knows a television: with one, a press plays there; with several, the
+ * press asks which.
+ */
+export function televisionButton(on) {
+  const slot = h('span', { hidden: true });
+  findTelevisions().then((list) => {
+    const tvs = (list && list.tvs) || [];
+    if (!tvs.length) return;
+    const one = tvs.length === 1 ? tvs[0] : null;
+    slot.replaceWith(h('button', {
+      class: 'btn', type: 'button', title: one ? t`Play on ${one.name}` : t('Play on a television'),
+      onclick: () => (one ? on(one) : chooseTv(tvs).then((tv) => tv && on(tv))),
+    }, icon('tv'), one ? one.name : t('On TV')));
+  });
+  return slot;
+}
+
+function chooseTv(tvs) {
+  return dialog(t('Play on'), (close) => ({
+    body: h('div', { class: 'tv-choice' }, tvs.map((tv) => h('button', { class: 'btn', type: 'button', onclick: () => close(tv) },
+      icon('tv'), h('span', { class: 'grow' }, tv.name), h('small', {}, tv.model || tv.address)))),
+  }));
 }
 
 export function watchTelevisions() {
@@ -159,7 +185,8 @@ function paint(live) {
     const travels = [picture(p), p.flow && p.flow.kbps ? fmt.rate(p.flow.kbps) : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'cast-row' },
       icon('tv'),
-      h('div', { class: 'what' }, h('a', { href: `#/item/${p.item}` }, p.title),
+      // A film of the provider's library has its page in the Online tab.
+      h('div', { class: 'what' }, h('a', { href: p.portal ? `#/online/item/${p.portal}` : `#/item/${p.item}` }, p.title),
         h('span', {}, where),
         travels ? h('span', { class: 'travels' }, travels) : null),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': going ? t`Pause on ${tv.name}` : t`Play on ${tv.name}`, onclick: () => order(tv, going ? 'pause' : 'play') },

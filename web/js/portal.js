@@ -7,6 +7,7 @@ import { h, icon, fmt, toast, run, infinite } from './ui.js';
 import { t, tServer } from './i18n.js';
 import { playItem, playError } from './player.js';
 import { stopMusic } from './music.js';
+import { televisionButton } from './castbar.js';
 
 /** How the provider's library stands on this server (`GET /portal`), as it was last asked: what decides its tab. */
 export const online = { set: false, watchable: false, at_home: false, offline: false, can_manage: false };
@@ -61,10 +62,11 @@ function card(it) {
 
 /**
  * Plays a film or an episode. `list` is the episodes it is among, in their order: the player goes on to the next.
+ * With `tv`, a television from /cast, it plays there, and the player opens as its remote.
  */
-export function playOnline(it, { list = [], series, version, start, onClose } = {}) {
+export function playOnline(it, { list = [], series, version, start, onClose, tv } = {}) {
   stopMusic();
-  return playItem({ id: it.id }, { start, onClose, portal: { ...it, list, version, series_title: it.series_title || series || '' } }).catch(playError);
+  return playItem({ id: it.id }, { start, onClose, tv, portal: { ...it, list, version, series_title: it.series_title || series || '' } }).catch(playError);
 }
 
 /** What was left off: films, and of a series its episode watched last. A press plays it on from there. */
@@ -161,11 +163,13 @@ function playButtons(it, opts, done) {
   const on = !it.watched && it.position > 20;
   // Read at the press: a version chosen meanwhile counts.
   const go = (more) => () => playOnline(it, { ...opts, ...more, onClose: done });
+  // On a television the server plays on, from where it was left: the button is there once the server knows one.
+  const onTv = televisionButton((tv) => go({ tv })());
   if (on) {
     return [h('button', { class: 'btn primary', type: 'button', onclick: go({}) }, icon('play'), t`Resume from ${fmt.clock(it.position)}`),
-      h('button', { class: 'btn', type: 'button', onclick: go({ start: 0 }) }, t('Start over'))];
+      h('button', { class: 'btn', type: 'button', onclick: go({ start: 0 }) }, t('Start over')), onTv];
   }
-  return [h('button', { class: 'btn primary', type: 'button', onclick: go({ start: 0 }) }, icon('play'), opts.label || t('Play'))];
+  return [h('button', { class: 'btn primary', type: 'button', onclick: go({ start: 0 }) }, icon('play'), opts.label || t('Play')), onTv];
 }
 
 function facts(pairs) {

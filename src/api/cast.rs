@@ -31,6 +31,16 @@ pub async fn list(State(app): State<AppState>) -> Json<Value> {
 
 pub async fn play_on(State(app): State<AppState>, Extension(who): Extension<Who>, Json(req): Json<PlayOn>) -> Result<Json<Value>> {
     let by = who.user.as_ref().map(|u| u.name.clone()).or_else(|| who.device.as_ref().map(|d| d.name.clone()));
+    if let Some(id) = req.portal {
+        // A film of the provider's library: open to whoever may watch it in a browser, by the same rule.
+        super::portal::not_hidden(&app, id)?;
+        let answer = cast::play(&app, req, by).await?;
+        app.events.emit(
+            "portal.started",
+            json!({ "id": id, "title": answer["playing"]["title"], "how": "television", "television": answer["tv"], "address": who.seen.ip.to_string() }),
+        );
+        return Ok(Json(answer));
+    }
     let file = req.file;
     blocking(|| crate::pin::guard_file(&app, &who, file))?;
     if who.device.is_some() && !blocking(|| app.db.get().map(|c| crate::devices::file_is_media(&c, file)).unwrap_or(false)) {
@@ -153,6 +163,25 @@ pub async fn media(
         return Ok(open_to_all(StatusCode::NO_CONTENT.into_response()));
     }
     let handed = handed.ok_or_else(|| AppError::not_found("this address is no longer in use"))?;
+    if let Some(online) = &handed.online {
+        // A film of the provider's library. Relayed, the television asks for its parts by their numbers, as a browser
+        // does of `/portal/relay`: the playlists name nothing else. (A conversion is answered below, like any.)
+        if let (Some(relay), Ok(n)) = (&online.relay, name.parse::<usize>()) {
+            let relay =
+                app.portal.relays.get(relay).ok_or_else(|| AppError::not_found("this film is no longer being played: start it again"))?;
+            let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+            // What goes out is counted by the relay itself.
+            return Ok(open_to_all(crate::portal::relay::part(relay, n, range).await?));
+        }
+        if name == "poster.jpg" {
+            let picture = match online.poster {
+                Some(id) => crate::portal::picture_file(&app, id).await?,
+                None => None,
+            };
+            let path = picture.ok_or_else(|| AppError::not_found("this film has no poster"))?;
+            return Ok(open_to_all(play::serve_path(&path, Some("image/jpeg"), req, "max-age=600").await));
+        }
+    }
     let file = || -> Result<crate::model::FileRow> {
         blocking(|| crate::model::get_file(&*app.db.get()?, handed.file)?.ok_or_else(|| AppError::not_found("file not found")))
     };
