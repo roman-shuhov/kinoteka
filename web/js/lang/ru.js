@@ -1027,6 +1027,10 @@ export default {
   // films of the provider's library saved into a library of films, and the calendar's films online
   'Waiting to be saved': 'Ждёт сохранения',
   'Saving: {0}%': 'Сохраняется: {0}%',
+  'Saving: finishing the file': 'Сохраняется: файл дописывается',
+  '{0} of about {1}': '{0} из примерно {1}',
+  '{0}/s': '{0}/с',
+  'about {0} left': 'осталось около {0}',
   'Saved: being added to the library': 'Сохранён, добавляется в медиатеку',
   'In your library, {0}': 'В вашей медиатеке, {0}',
   'Could not be saved: {0}': 'Не удалось сохранить: {0}',

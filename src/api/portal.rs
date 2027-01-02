@@ -163,7 +163,8 @@ pub async fn item(State(app): State<AppState>, Extension(who): Extension<Who>, P
     not_hidden(&app, id)?;
     if !who.is_guest() && out["kind"] == "film" {
         // Whether it was saved into a library of films, or is being.
-        out["save"] = blocking(|| -> Result<Value> { Ok(portal::save::of_film(&*app.db.get()?, id)?.unwrap_or(Value::Null)) })?;
+        out["save"] =
+            blocking(|| -> Result<Value> { Ok(portal::save::of_film(&*app.db.get()?, id, &app.portal.saver)?.unwrap_or(Value::Null)) })?;
     }
     Ok(Json(without_adult(&app, out, "children")))
 }
@@ -190,7 +191,7 @@ pub async fn save(State(app): State<AppState>, Extension(who): Extension<Who>, J
 /// `GET /portal/saves`: what is being saved, what waits, and what was saved lately.
 pub async fn saves(State(app): State<AppState>, Extension(who): Extension<Who>) -> Result<Json<Value>> {
     who.not_a_guest()?;
-    Ok(Json(blocking(|| portal::save::list(&*app.db.get()?))?))
+    Ok(Json(blocking(|| portal::save::list(&*app.db.get()?, &app.portal.saver))?))
 }
 
 /// `DELETE /portal/saves/{id}`: a save is called off, or forgotten once it is over.

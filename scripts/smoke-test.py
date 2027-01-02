@@ -4143,6 +4143,47 @@ def main():
             probed = [json.loads(ffprobe("-show_entries", "stream=codec_name", "-of", "json", os.path.join(saved_dir, f)) or "{}").get("streams", []) for f in files]
             check("…its picture and sound copied, nothing converted",
                   [[x["codec_name"] for x in p] for p in probed] == [["h264", "aac"], ["mpeg2video", "mp2"]], str(probed))
+            # A film on its way says how far it has got, how fast it comes and how long is left. The portal takes its
+            # time over this one (600 kB a second: a quarter of a minute for the film), and then it is called off.
+            def vp_pace(bytes_a_second):
+                with urllib.request.urlopen(f"{vp}/slow?bytes={bytes_a_second}", timeout=10) as r:
+                    return json.loads(r.read())
+
+            def save_now(save_id):
+                return next((sv for sv in portal("GET", "/saves").get("saves", []) if sv.get("id") == save_id), {})
+
+            vp_pace(600000)
+            slow_film = by["Кавказская пленница"]["id"]
+            slow = portal("POST", "/save", {"id": slow_film, "library": saved_lib})
+            paces, page_pace = [], {}
+            for _ in range(100):
+                on_its_way = save_now(slow.get("id"))
+                if on_its_way.get("state") not in ("waiting", "saving"):
+                    break
+                if on_its_way.get("speed") and on_its_way.get("eta") and on_its_way.get("total"):
+                    paces.append(on_its_way)
+                    page_pace = portal("GET", f"/item/{slow_film}").get("save") or {}
+                    if len(paces) >= 3:
+                        break
+                time.sleep(0.25)
+            part_there = any(f.endswith(".part") for f in os.listdir(saved_dir))
+            portal("DELETE", f"/saves/{slow.get('id')}")
+            called_off = {}
+            for _ in range(60):
+                called_off = save_now(slow.get("id"))
+                if called_off.get("state") == "cancelled":
+                    break
+                time.sleep(0.25)
+            # Only now at once again: let go of sooner, the rest of the film would be there before the save had stopped.
+            vp_pace(0)
+            pace = paces[-1] if paces else {}
+            check("a film on its way says how much of it is there, how fast it comes and how long is left; called off, it stops and what there was of it goes",
+                  len(paces) == 3 and 0 < pace.get("progress", 0) < 1 and 0 < pace.get("bytes", 0) < pace.get("total", 0)
+                  and 200_000 < pace.get("speed", 0) < 1_500_000 and 7_000_000 < pace.get("total", 0) < 13_000_000 and 1 <= pace.get("eta", 0) <= 60
+                  and bool(page_pace.get("speed")) and part_there and called_off.get("state") == "cancelled"
+                  and [called_off.get(k, 0) for k in ("total", "speed", "eta")] == [None, None, None]
+                  and not any(f.endswith(".part") for f in os.listdir(saved_dir)),
+                  str(paces[-1:])[:400] + str(called_off)[:300] + str(os.listdir(saved_dir)))
             asked_before = vp_stats()["posts"]
             films_asked = [{"tmdb": 1, "title": "Брат", "original_title": "Brat", "year": 2024}, {"tmdb": 2, "title": "Москва слезам не верит", "year": 2023},
                            {"tmdb": 3, "title": "Нет такого фильма", "year": 2000}] + [{"tmdb": 100 + n, "title": f"Фильм {n}", "year": 2023 + n % 2} for n in range(101, 106)]

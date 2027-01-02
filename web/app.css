@@ -1207,6 +1207,8 @@ label.check input { margin-top: .2rem; accent-color: var(--brass); }
 .save-box select { width: auto; min-height: 2.6rem; }
 .save-box .hint { flex-basis: 100%; margin: 0; color: var(--ink-3); font-size: .875rem; }
 .save-box .ch-bar { flex-basis: 100%; max-width: 24rem; height: 4px; }
+/* How a save is coming along: its figures change every other second, and stand still as they do. */
+.save-pace { font-variant-numeric: tabular-nums; }
 .save-state { color: var(--ink-2); display: inline-flex; align-items: center; gap: .45rem; }
 .save-state.failed { color: var(--alarm); }
 /* A film pinned from the release calendar: its poster greyed, with what is here and the day it comes out. */

@@ -25,6 +25,12 @@ asked of it (which ways of asking, which commands, which files and ranges).
 Kinoteka finds it; --dirty writes its JSON as some portals do (a byte-order mark,
 stray commas, words around it); --key sets the key it expects.
 
+Its films come at once, unless it is asked to take its time: GET /slow?bytes=600000
+serves every film at that many bytes a second from then on (the first quarter of a
+megabyte of an answer still at once, so that a film's head is read as quickly as ever),
+and /slow?bytes=0 at once again. That is for what shows only while a film is on its
+way: how far a save has got, how fast it goes, how long is left.
+
 Needs ffmpeg on PATH. Uses only the Python standard library.
 """
 
@@ -78,6 +84,13 @@ def make_media(root):
     for p, job in zip(procs, jobs):
         if p.wait() != 0:
             sys.exit(f"ffmpeg could not make {job[-1]}")
+
+
+class Pace:
+    """How fast the films are served: at once, unless /slow asked for so many bytes a second."""
+    bytes_a_second = 0
+    # The beginning of every answer comes at once, whatever the pace.
+    HEAD = 262144
 
 
 class Library:
@@ -295,6 +308,10 @@ def handler(library, args, media_root):
             if path == "/stats":
                 with Stats.lock:
                     return self.send(200, "application/json", json.dumps(Stats.data).encode())
+            if path == "/slow":
+                asked = urllib.parse.parse_qs(url.query).get("bytes", ["0"])[0]
+                Pace.bytes_a_second = int(asked) if asked.isdigit() else 0
+                return self.send(200, "application/json", json.dumps({"bytes": Pace.bytes_a_second}).encode())
             if path.startswith("/img/"):
                 Stats.add("pictures")
                 m = re.fullmatch(r"/img/(\d+)(w?)\.png", path)
@@ -348,13 +365,20 @@ def handler(library, args, media_root):
             with open(full, "rb") as f:
                 f.seek(start)
                 left = end - start + 1
+                sent = 0
                 try:
                     while left > 0:
-                        chunk = f.read(min(65536, left))
+                        # Taking its time: a twentieth of a second's worth at a go, then that long a rest.
+                        pace = Pace.bytes_a_second if sent >= Pace.HEAD else 0
+                        chunk = f.read(min(max(1024, pace // 20) if pace else 65536, left))
                         if not chunk:
                             break
                         self.wfile.write(chunk)
                         left -= len(chunk)
+                        sent += len(chunk)
+                        if pace:
+                            self.wfile.flush()
+                            time.sleep(len(chunk) / pace)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 

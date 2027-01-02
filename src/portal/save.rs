@@ -11,7 +11,7 @@ use crate::error::{AppError, Result};
 use crate::util::now;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -22,16 +22,102 @@ const KEEP_FREE: u64 = 2 * 1024 * 1024 * 1024;
 /// What a film is reckoned to weigh when the library does not say: two hours at 6 Mbit/s.
 const GUESS: u64 = 6_000_000 / 8 * 7200;
 
+/// How far back a save's speed is reckoned over, in seconds: short, so that it follows the line as it is now.
+const SPEED_OVER: f64 = 10.0;
+/// How far back the time left is reckoned over: longer, so that it does not jump about with every piece that comes.
+const LEFT_OVER: f64 = 60.0;
+
 #[derive(Default)]
 pub struct Saver {
     wake: tokio::sync::Notify,
     /// Saves asked to stop.
     stop: Mutex<HashSet<i64>>,
+    /// How the save under way is coming along.
+    going: Mutex<Option<Going>>,
 }
 
 impl Saver {
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    fn going(&self) -> Option<Going> {
+        *self.going.lock().unwrap()
+    }
+}
+
+/// How a save under way is coming along: what a client is told of it beside what the database keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Going {
+    id: i64,
+    /// Bytes written so far.
+    bytes: u64,
+    /// What the whole film is reckoned to weigh.
+    total: Option<u64>,
+    /// Bytes a second, lately.
+    speed: Option<u64>,
+    /// Seconds left, at the pace the film has come in lately.
+    left: Option<u64>,
+}
+
+/// A moment of a save: how long it had been going, in seconds, what was written by then, and how much of the film
+/// that was (0 to 1), where the film's length is known.
+#[derive(Clone, Copy)]
+struct Moment {
+    at: f64,
+    bytes: u64,
+    done: Option<f64>,
+}
+
+/// The pace of a save: its moments, about a second apart, the oldest first.
+#[derive(Default)]
+struct Pace {
+    seen: VecDeque<Moment>,
+}
+
+impl Pace {
+    fn note(&mut self, at: f64, bytes: u64, done: Option<f64>) {
+        self.seen.push_back(Moment { at, bytes, done });
+        while self.seen.len() > 2 && self.seen.front().is_some_and(|first| at - first.at > LEFT_OVER) {
+            self.seen.pop_front();
+        }
+    }
+
+    /// The oldest moment noted within `over` seconds of the newest, and the newest: nothing until they are far
+    /// enough apart to tell a pace by.
+    fn span(&self, over: f64) -> Option<(Moment, Moment)> {
+        let last = *self.seen.back()?;
+        let first = *self.seen.iter().find(|m| last.at - m.at <= over)?;
+        (last.at - first.at >= 1.5).then_some((first, last))
+    }
+
+    /// Bytes a second, lately.
+    fn speed(&self) -> Option<u64> {
+        let (first, last) = self.span(SPEED_OVER)?;
+        Some((last.bytes.saturating_sub(first.bytes) as f64 / (last.at - first.at)) as u64)
+    }
+
+    /// Seconds left: what is missing of the film, at the pace the film has come in lately. Nothing where the film's
+    /// length is not known, or while nothing comes.
+    fn left(&self) -> Option<u64> {
+        let (first, last) = self.span(LEFT_OVER)?;
+        let (was, is) = (first.done?, last.done?);
+        if is <= was {
+            return None;
+        }
+        let left = ((1.0 - is) * (last.at - first.at) / (is - was)).round();
+        // Days: a line that has all but stopped, which says nothing of when the film will be there.
+        (left < 172_800.0).then_some(left as u64)
+    }
+
+    /// What the whole film will weigh: as it has weighed so far, once enough of it is there to tell by; before
+    /// that, what its bitrate and length come to (`reckoned`).
+    fn total(&self, reckoned: Option<u64>) -> Option<u64> {
+        let last = self.seen.back()?;
+        match last.done {
+            Some(done) if done >= 0.02 && last.bytes > 0 => Some((last.bytes as f64 / done).round() as u64),
+            _ => reckoned,
+        }
     }
 }
 
@@ -51,22 +137,41 @@ fn told(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "created_at": r.get::<_, i64>(10)?,
         "finished_at": r.get::<_, Option<i64>>(11)?,
         "library": r.get::<_, Option<String>>(12)?,
+        "total": null,
+        "speed": null,
+        "eta": null,
     }))
+}
+
+/// A save as a client is told of it, with how it is coming along where it is the one under way: what is written
+/// so far, as of this second and not of the database's last note, what the whole is reckoned to weigh, bytes a
+/// second, and seconds left.
+fn with_pace(mut save: Value, going: Option<Going>) -> Value {
+    if let Some(going) = going.filter(|g| save["id"] == g.id && save["state"] == "saving") {
+        save["bytes"] = json!(going.bytes);
+        save["total"] = json!(going.total);
+        save["speed"] = json!(going.speed);
+        save["eta"] = json!(going.left);
+    }
+    save
 }
 
 const SELECT: &str = "SELECT s.id, s.ref, s.title, s.year, s.version, s.state, s.progress, s.bytes, s.item_id, s.error, s.created_at,
                              s.finished_at, l.name FROM portal_saves s LEFT JOIN libraries l ON l.id=s.library_id";
 
 /// The saves, newest first: what is being saved, what waits, and what was saved or failed lately.
-pub fn list(c: &Connection) -> Result<Value> {
+pub fn list(c: &Connection, saver: &Saver) -> Result<Value> {
     let mut stmt = c.prepare(&format!("{SELECT} ORDER BY s.state IN ('saving', 'waiting') DESC, s.id DESC LIMIT 50"))?;
     let saves: Vec<Value> = stmt.query_map([], told)?.collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "saves": saves }))
+    let going = saver.going();
+    Ok(json!({ "saves": saves.into_iter().map(|save| with_pace(save, going)).collect::<Vec<_>>() }))
 }
 
 /// The latest save of a film of the provider's library, if it was ever saved.
-pub fn of_film(c: &Connection, film: i64) -> Result<Option<Value>> {
-    Ok(c.query_row(&format!("{SELECT} WHERE s.ref=?1 AND s.state<>'cancelled' ORDER BY s.id DESC LIMIT 1"), [film], told).optional()?)
+pub fn of_film(c: &Connection, film: i64, saver: &Saver) -> Result<Option<Value>> {
+    let save =
+        c.query_row(&format!("{SELECT} WHERE s.ref=?1 AND s.state<>'cancelled' ORDER BY s.id DESC LIMIT 1"), [film], told).optional()?;
+    Ok(save.map(|save| with_pace(save, saver.going())))
 }
 
 /// The libraries of films a film can be saved into, the first by default: `(id, name, folder)`.
@@ -118,7 +223,7 @@ pub fn ask(app: &App, film: i64, version: Option<&str>, library: Option<i64>) ->
         )
         .optional()?
     {
-        return Ok(going);
+        return Ok(with_pace(going, app.portal.saver.going()));
     }
     let title = known["title"].as_str().unwrap_or("Film").to_string();
     let year = known["year"].as_i64();
@@ -249,7 +354,9 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
     let name = place.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     // Written under a hidden name, which scans pass over, until it is whole.
     let part = folder.join(format!(".{name}.part"));
-    let expected = if probe.bitrate > 0 && probe.duration > 0.0 { (probe.bitrate as f64 / 8.0 * probe.duration) as u64 } else { GUESS };
+    // What it will weigh, where the portal's file says its bitrate and length.
+    let reckoned = (probe.bitrate > 0 && probe.duration > 0.0).then(|| (probe.bitrate as f64 / 8.0 * probe.duration) as u64);
+    let expected = reckoned.unwrap_or(GUESS);
     if let Some(free) = crate::util::free_space(&folder) {
         if free < expected + KEEP_FREE {
             return Outcome::Failed(format!(
@@ -302,19 +409,35 @@ async fn save_one(app: &Arc<App>, id: i64) -> Outcome {
     });
     let duration = probe.duration;
     let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped")).lines();
-    let mut last_told = 0i64;
+    // ffmpeg says how it stands twice a second, a line to a figure, `progress=` the last of each telling. It is
+    // noted once a second: how much is written, how far into the film that is, and from those the pace.
+    let began = std::time::Instant::now();
+    let mut pace = Pace::default();
+    let (mut film_at, mut written, mut last_told) = (None::<f64>, None::<u64>, -1.0f64);
     let status = loop {
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
-                    if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
-                        let at = now();
-                        if at != last_told && duration > 0.0 {
+                    let line = line.trim();
+                    if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+                        film_at = Some(us / 1_000_000.0);
+                    } else if let Some(bytes) = line.strip_prefix("total_size=").and_then(|v| v.parse::<u64>().ok()) {
+                        written = Some(bytes);
+                    } else if line.starts_with("progress=") {
+                        let at = began.elapsed().as_secs_f64();
+                        if at - last_told >= 1.0 {
                             last_told = at;
-                            let done = (us / 1_000_000.0 / duration).clamp(0.0, 0.999);
-                            let bytes = std::fs::metadata(&part).map(|m| m.len() as i64).unwrap_or(0);
+                            // A film whose length the portal does not say has no share done, and no time left.
+                            let done = film_at.filter(|_| duration > 0.0).map(|at| (at / duration).clamp(0.0, 0.999));
+                            let bytes = written.or_else(|| std::fs::metadata(&part).ok().map(|m| m.len())).unwrap_or(0);
+                            pace.note(at, bytes, done);
+                            let going = Going { id, bytes, total: pace.total(reckoned), speed: pace.speed(), left: pace.left() };
+                            *app.portal.saver.going.lock().unwrap() = Some(going);
                             if let Ok(c) = app.db.get() {
-                                let _ = c.execute("UPDATE portal_saves SET progress=?2, bytes=?3 WHERE id=?1", params![id, done, bytes]);
+                                let _ = c.execute(
+                                    "UPDATE portal_saves SET progress=COALESCE(?2, progress), bytes=?3 WHERE id=?1",
+                                    params![id, done, bytes as i64],
+                                );
                             }
                         }
                     }
@@ -372,6 +495,7 @@ pub async fn keep_saving(app: Arc<App>) {
         }
         tracing::info!("portal: saving film {id}");
         let outcome = save_one(&app, id).await;
+        *app.portal.saver.going.lock().unwrap() = None;
         let Ok(c) = app.db.get() else { continue };
         match outcome {
             Outcome::Saved(path, size) => {
@@ -432,4 +556,97 @@ pub fn after_scan(app: &Arc<App>, rt: &tokio::runtime::Handle) -> Vec<i64> {
         });
     }
     found.into_iter().map(|(_, item)| item).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A megabyte, for figures that read as what they are.
+    const MB: u64 = 1_048_576;
+
+    #[test]
+    fn a_save_says_how_fast_it_goes_and_how_long_is_left() {
+        // A megabyte and a hundredth of the film every second.
+        let mut pace = Pace::default();
+        for n in 0..=20u64 {
+            pace.note(n as f64, n * MB, Some(n as f64 / 100.0));
+        }
+        assert_eq!(pace.speed(), Some(MB));
+        assert_eq!(pace.left(), Some(80), "four fifths of the film at a hundredth a second");
+        assert_eq!(pace.total(Some(7 * MB)), Some(100 * MB), "as it has weighed so far, whatever was reckoned beforehand");
+    }
+
+    #[test]
+    fn nothing_is_said_of_a_pace_before_there_is_one() {
+        let mut pace = Pace::default();
+        assert_eq!((pace.speed(), pace.left(), pace.total(Some(MB))), (None, None, None));
+        pace.note(0.0, 0, Some(0.0));
+        pace.note(1.0, MB, Some(0.001));
+        // A second apart is too little to tell by; and a thousandth of the film says nothing of its weight.
+        assert_eq!((pace.speed(), pace.left()), (None, None));
+        assert_eq!(pace.total(Some(900 * MB)), Some(900 * MB), "what its bitrate and length come to, until enough is there");
+        assert_eq!(pace.total(None), None);
+        pace.note(2.0, 2 * MB, Some(0.002));
+        assert_eq!(pace.speed(), Some(MB));
+        assert_eq!(pace.left(), Some(998));
+    }
+
+    #[test]
+    fn a_line_that_picks_up_is_followed_by_the_speed_sooner_than_by_the_time_left() {
+        let mut pace = Pace::default();
+        // Half a minute at a megabyte a second, then half a minute at four.
+        let (mut bytes, mut done) = (0u64, 0.0f64);
+        for n in 0..=60u64 {
+            pace.note(n as f64, bytes, Some(done));
+            let faster = if n >= 30 { 4 } else { 1 };
+            bytes += faster * MB;
+            done += faster as f64 / 1000.0;
+        }
+        assert_eq!(pace.speed(), Some(4 * MB), "the last ten seconds");
+        // Over the last minute it came in at 2.5 thousandths a second, with 850 of them still to come.
+        assert_eq!(pace.left(), Some(340));
+    }
+
+    #[test]
+    fn a_save_that_stands_still_has_no_speed_and_says_no_time() {
+        let mut pace = Pace::default();
+        for n in 0..=5u64 {
+            pace.note(n as f64, n * MB, Some(n as f64 / 100.0));
+        }
+        for n in 6..=70u64 {
+            pace.note(n as f64, 5 * MB, Some(0.05));
+        }
+        assert_eq!(pace.speed(), Some(0));
+        assert_eq!(pace.left(), None);
+        assert!(pace.seen.len() <= 62, "only the last minute is kept: {}", pace.seen.len());
+        // One that has all but stopped would take days: that is no time to tell anyone.
+        let mut slow = Pace::default();
+        slow.note(0.0, 0, Some(0.0));
+        slow.note(60.0, 1000, Some(0.0001));
+        assert_eq!(slow.left(), None);
+    }
+
+    #[test]
+    fn a_film_of_no_known_length_has_a_speed_and_nothing_else() {
+        let mut pace = Pace::default();
+        for n in 0..=10u64 {
+            pace.note(n as f64, n * 2 * MB, None);
+        }
+        assert_eq!((pace.speed(), pace.left(), pace.total(None)), (Some(2 * MB), None, None));
+    }
+
+    #[test]
+    fn only_the_save_under_way_is_told_with_its_pace() {
+        let row = |id: i64, state: &str| json!({ "id": id, "state": state, "bytes": 5, "total": null, "speed": null, "eta": null });
+        let going = Some(Going { id: 7, bytes: 9 * MB, total: Some(90 * MB), speed: Some(MB), left: Some(81) });
+        let told = with_pace(row(7, "saving"), going);
+        assert_eq!(
+            (&told["bytes"], &told["total"], &told["speed"], &told["eta"]),
+            (&json!(9 * MB), &json!(90 * MB), &json!(MB), &json!(81))
+        );
+        assert_eq!(with_pace(row(8, "saving"), going), row(8, "saving"), "another save");
+        assert_eq!(with_pace(row(7, "placed"), going), row(7, "placed"), "the same one, once it is saved");
+        assert_eq!(with_pace(row(7, "saving"), None), row(7, "saving"));
+    }
 }

@@ -191,10 +191,27 @@ function hero(it, body) {
   return top;
 }
 
+/** How much of a save is done, in hundredths: with a tenth shown while there are few, so that it is seen to move. */
+function percent(share) {
+  const n = Math.max(0, Math.min(100, share * 100));
+  return n < 10 ? (Math.floor(n * 10) / 10).toFixed(1) : String(Math.floor(n));
+}
+
+/** How a save under way is coming along: how much of the film is here, how fast it comes, and how long is left. */
+function savePace(save) {
+  if (save.state !== 'saving') return '';
+  const here = !save.bytes ? '' : save.total > save.bytes ? t('{0} of about {1}', fmt.bytes(save.bytes), fmt.bytes(save.total)) : fmt.bytes(save.bytes);
+  const speed = save.speed ? t('{0}/s', fmt.bytes(save.speed)) : '';
+  const left = save.eta ? t('about {0} left', fmt.duration(save.eta)) : '';
+  return [here, speed, left].filter(Boolean).join(' · ');
+}
+
 /** What a save says of itself, in a few words. */
 function saveState(save) {
   if (save.state === 'waiting') return t('Waiting to be saved');
-  if (save.state === 'saving') return save.progress ? t`Saving: ${Math.round(save.progress * 100)}%` : t('Saving');
+  // All of the film is here: its file is being closed, which for a large one on a share takes a while.
+  if (save.state === 'saving' && save.progress >= 0.999) return t('Saving: finishing the file');
+  if (save.state === 'saving') return save.progress ? t`Saving: ${percent(save.progress)}%` : t('Saving');
   if (save.state === 'placed') return t('Saved: being added to the library');
   if (save.state === 'done') return t`In your library, ${save.library || ''}`.replace(/, $/, '');
   if (save.state === 'failed') return t`Could not be saved: ${tServer(save.error || '')}`;
@@ -246,8 +263,10 @@ function saveControl(it, chosen, ctx) {
       }) }, icon('close'), t('Cancel')));
     }
     if (save && save.state === 'saving' && save.progress) {
-      parts.push(h('span', { class: 'ch-bar' }, h('i', { style: { width: `${Math.round(save.progress * 100)}%` } })));
+      parts.push(h('span', { class: 'ch-bar' }, h('i', { style: { width: `${(save.progress * 100).toFixed(1)}%` } })));
     }
+    const pace = save ? savePace(save) : '';
+    if (pace) parts.push(h('p', { class: 'hint save-pace' }, pace));
     if (!save || save.state === 'failed') {
       parts.push(h('p', { class: 'hint' }, t('It is saved as it is, nothing converted; its details, trailer and extras follow.')));
     }
@@ -365,7 +384,7 @@ export function onlineSection(ctx, data) {
   const paintSaves = (list) => {
     if (!list.length) { saves.replaceChildren(); return; }
     saves.replaceChildren(h('h3', {}, t('Saved to your films')), h('ul', { class: 'list' }, list.map((sv) => h('li', {},
-      h('div', { class: 'main' }, h('b', {}, sv.year ? `${sv.title} (${sv.year})` : sv.title), h('span', { class: sv.state === 'failed' ? 'bad' : '' }, saveState(sv))),
+      h('div', { class: 'main' }, h('b', {}, sv.year ? `${sv.title} (${sv.year})` : sv.title), h('span', { class: sv.state === 'failed' ? 'bad' : 'save-pace' }, [saveState(sv), savePace(sv)].filter(Boolean).join(' · '))),
       sv.state === 'done' && sv.item ? h('a', { class: 'btn small', href: `#/item/${sv.item}` }, t('Open')) : null,
       sv.state === 'placed' ? null : h('button', { class: 'btn small quiet', type: 'button', onclick: (e) => run(e.currentTarget, async () => {
         await api.del(`/portal/saves/${sv.id}`);
